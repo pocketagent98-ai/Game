@@ -106,6 +106,11 @@ def main() -> None:
     start_stage = args.resume_from_stage
     effective_mode = args.input_mode
 
+    # Safety guard: if resuming > 1 without restored design files, start cleanly from Stage 1
+    if start_stage > 1 and not (workspace_dir / "design" / "architecture.json").is_file():
+        logger.warning("[Orchestrator] Checkpoint design files not present on runner; starting cleanly from Stage 1.")
+        start_stage = 1
+
     if args.input_mode == "competitor_re" and start_stage <= 1:
         intel_summary = intel.run(
             reference_package_id=args.reference_package_id,
