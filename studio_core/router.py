@@ -1,8 +1,6 @@
-"""Smart Multi-Model API Router with RPM/TPM/RPD Guardrails & Auto-Fallbacks.
+"""Smart Multi-Model API Router with RPM/TPM/RPD Guardrails, 404 Cache & 503 Circuit-Breaker.
 
-Uses the official `google-genai` SDK (`v1beta` for full Gemma/TTS/Live/Preview support).
-Caches 404/unsupported model slugs per session so fallbacks happen in 0ms on subsequent calls.
-Never logs or prints API keys or secrets.
+Uses the official `google-genai` SDK (v1beta). Never logs or prints API keys or secrets.
 """
 
 from __future__ import annotations
@@ -63,15 +61,18 @@ class ModelRouter:
         self._rr_counters: dict[str, int] = {}
         self._usage: dict[str, ModelUsageWindow] = {}
         self._unavailable_models: set[str] = set()
+        self._cooldown_until: dict[str, float] = {}
         self._load_rpd_state()
 
         resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         self._has_key = bool(resolved_key)
-        self.client = (
-            genai.Client(api_key=resolved_key, http_options={"api_version": "v1beta"})
-            if resolved_key
-            else None
-        )
+        if resolved_key:
+            self.client = genai.Client(
+                api_key=resolved_key,
+                http_options=types.HttpOptions(api_version="v1beta", timeout=60000),
+            )
+        else:
+            self.client = None
 
     @staticmethod
     def _utc_day() -> str:
@@ -144,6 +145,14 @@ class ModelRouter:
         win = self._prune_window(model_name, time.monotonic())
         return win.rpd_count < int(spec.get("rpd", 10))
 
+    def _is_in_cooldown(self, model_name: str) -> bool:
+        until = self._cooldown_until.get(model_name, 0.0)
+        if until > time.monotonic():
+            return True
+        if model_name in self._cooldown_until:
+            del self._cooldown_until[model_name]
+        return False
+
     def _wait_for_budget(self, model_name: str, estimated_tokens: int) -> None:
         spec = self.models[model_name]
         rpm_limit = int(spec.get("rpm", 5))
@@ -183,17 +192,20 @@ class ModelRouter:
         self._persist_rpd_state()
 
     def _select_candidates(self, pool_name: str) -> list[str]:
-        primary = [m for m in self.pools.get(pool_name, []) if m not in self._unavailable_models]
+        primary = list(self.pools.get(pool_name, []))
+        if not primary:
+            raise ValueError(f"Unknown model pool: {pool_name}")
+
         if len(primary) > 1:
             idx = self._rr_counters.get(pool_name, 0) % len(primary)
             self._rr_counters[pool_name] = idx + 1
             primary = primary[idx:] + primary[:idx]
 
-        fallback = [
-            m for m in self.fallbacks.get(pool_name, [])
-            if m not in primary and m not in self._unavailable_models
-        ]
-        return primary + fallback
+        fallback = [m for m in self.fallbacks.get(pool_name, []) if m not in primary]
+        ordered = primary + fallback
+        healthy = [m for m in ordered if m not in self._unavailable_models and not self._is_in_cooldown(m)]
+        cooled = [m for m in ordered if m not in self._unavailable_models and self._is_in_cooldown(m)]
+        return healthy + cooled
 
     def generate_text(
         self,
@@ -204,8 +216,9 @@ class ModelRouter:
         temperature: float = 0.2,
         json_mode: bool = False,
         use_search: bool = False,
-        max_retries: int = 3,
+        max_retries: int = 2,
     ) -> tuple[str, str]:
+        """Generate text/JSON using the specified pool with fast failover & 503 circuit-breaker."""
         if not self._has_key or self.client is None:
             raise RuntimeError("GEMINI_API_KEY is not set in environment.")
 
@@ -214,6 +227,8 @@ class ModelRouter:
 
         for model_name in candidates:
             self.assert_not_blocked(model_name)
+            if model_name in self._unavailable_models:
+                continue
             spec = self.models.get(model_name)
             if not spec:
                 continue
@@ -277,18 +292,22 @@ class ModelRouter:
                 except Exception as exc:
                     last_error = exc
                     err_str = str(exc).lower()
-                    if "404" in err_str or "not_found" in err_str:
+                    if "404" in err_str or "not_found" in err_str or "not found" in err_str:
                         logger.warning("[Router] %s returned 404; caching as unavailable for session.", model_name)
                         self._unavailable_models.add(model_name)
                         break
                     if "429" in err_str or "quota" in err_str or "resource_exhausted" in err_str:
-                        backoff = min(45.0, (2.5 ** attempt) * 4.0)
+                        backoff = min(20.0, (2.0 ** attempt) * 4.0)
                         logger.warning("[Router] 429 on %s; backing off %.1fs", model_name, backoff)
                         time.sleep(backoff)
-                    elif "503" in err_str or "500" in err_str or "unavailable" in err_str:
-                        backoff = min(20.0, (2.0 ** attempt) * 2.0)
-                        logger.warning("[Router] Transient error on %s; retrying in %.1fs", model_name, backoff)
-                        time.sleep(backoff)
+                    elif "503" in err_str or "500" in err_str or "unavailable" in err_str or "timeout" in err_str:
+                        if attempt + 1 < max_retries:
+                            logger.warning("[Router] Transient 503/timeout on %s; quick retry in 2.0s", model_name)
+                            time.sleep(2.0)
+                        else:
+                            logger.warning("[Router] %s repeated 503/timeout; cooling down for 300s & failing over.", model_name)
+                            self._cooldown_until[model_name] = time.monotonic() + 300.0
+                            break
                     else:
                         logger.warning("[Router] Model %s error: %s", model_name, exc)
                         break
@@ -296,6 +315,7 @@ class ModelRouter:
         raise QuotaExhaustedError(f"All candidates failed for pool '{pool_name}': {last_error}")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """Embed text chunks using gemini-embedding-2 with fallback to gemini-embedding-1."""
         if not self._has_key or self.client is None:
             raise RuntimeError("GEMINI_API_KEY is not set in environment.")
 
@@ -314,13 +334,12 @@ class ModelRouter:
                 return [list(e.values) for e in embeddings]
             except Exception as exc:
                 last_error = exc
-                if "404" in str(exc).lower() or "not_found" in str(exc).lower():
-                    self._unavailable_models.add(model_name)
                 logger.warning("[Router] Embedding model %s failed: %s", model_name, exc)
         raise QuotaExhaustedError(f"Embedding failed across pool: {last_error}")
 
     @staticmethod
     def extract_json(raw_text: str) -> dict[str, Any]:
+        """Parse JSON cleanly even if wrapped in Markdown fences."""
         cleaned = raw_text.strip()
         fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
         if fence:
@@ -336,6 +355,7 @@ class ModelRouter:
             raise
 
     def smoke_check(self) -> dict[str, Any]:
+        """Lightweight connectivity + blocklist verification for smoke_test_env.yml."""
         blocked_ok = False
         try:
             self.assert_not_blocked("gemini-4-neon")
