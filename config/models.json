@@ -1,0 +1,243 @@
+{
+  "schema_version": "1.0.0",
+  "hard_blocklist": [
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-3.1-pro",
+    "gemini-2.5-pro",
+    "genie-4",
+    "gemini-omni-*",
+    "gemini-*-image",
+    "deep-research-pro-preview",
+    "computer-use-preview",
+    "lyria-3-*",
+    "gemini-2.0-*"
+  ],
+  "models": {
+    "gemini-4-hydrogen": {
+      "role": "chief_architect",
+      "rpm": 5,
+      "tpm": 250000,
+      "rpd": 20,
+      "max_input_tokens": 120000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-2.5-flash": {
+      "role": "auto_researcher",
+      "rpm": 5,
+      "tpm": 250000,
+      "rpd": 20,
+      "search_rpd": 1500,
+      "max_input_tokens": 100000,
+      "safe_tpm_budget": 220000,
+      "supports_search": true,
+      "supports_vision": true
+    },
+    "antigravity": {
+      "role": "workflow_orchestrator",
+      "rpm": 60,
+      "tpm": 100000,
+      "rpd": 100,
+      "max_input_tokens": 32000,
+      "safe_tpm_budget": 90000,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "gemma-4-31b": {
+      "role": "code_workhorse_primary",
+      "rpm": 30,
+      "tpm": 16000,
+      "rpd": 14400,
+      "max_input_tokens": 5500,
+      "safe_tpm_budget": 14500,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "gemma-4-26b": {
+      "role": "code_workhorse_secondary",
+      "rpm": 30,
+      "tpm": 16000,
+      "rpd": 14400,
+      "max_input_tokens": 5500,
+      "safe_tpm_budget": 14500,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "gemini-decision-1": {
+      "role": "gatekeeper_router",
+      "rpm": 200,
+      "tpm": 50000,
+      "rpd": 10000,
+      "max_input_tokens": 16000,
+      "safe_tpm_budget": 45000,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "gemini-3.8-flash": {
+      "role": "escalation_coder",
+      "rpm": 5,
+      "tpm": 250000,
+      "rpd": 20,
+      "max_input_tokens": 100000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-3.6-flash": {
+      "role": "escalation_coder",
+      "rpm": 5,
+      "tpm": 250000,
+      "rpd": 20,
+      "max_input_tokens": 100000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-3-flash": {
+      "role": "escalation_coder",
+      "rpm": 5,
+      "tpm": 250000,
+      "rpd": 20,
+      "max_input_tokens": 100000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-robotics-er-2-preview": {
+      "role": "spatial_ui_inspector",
+      "rpm": 5,
+      "tpm": 250000,
+      "rpd": 20,
+      "max_input_tokens": 80000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-3.5-flash-lite": {
+      "role": "video_qa_critic",
+      "rpm": 15,
+      "tpm": 250000,
+      "rpd": 500,
+      "max_input_tokens": 120000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-3.1-flash-lite": {
+      "role": "video_qa_critic",
+      "rpm": 15,
+      "tpm": 250000,
+      "rpd": 500,
+      "max_input_tokens": 120000,
+      "safe_tpm_budget": 220000,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "gemini-3.8-live": {
+      "role": "live_observer",
+      "rpm": 999999,
+      "tpm": 65000,
+      "rpd": 999999,
+      "max_input_tokens": 20000,
+      "safe_tpm_budget": 55000,
+      "transport": "websocket",
+      "supports_vision": true
+    },
+    "gemini-3.8-live-extended-thinking": {
+      "role": "live_deep_fallback",
+      "rpm": 999999,
+      "tpm": 65000,
+      "rpd": 999999,
+      "max_input_tokens": 24000,
+      "safe_tpm_budget": 55000,
+      "transport": "websocket",
+      "supports_vision": true
+    },
+    "gemini-embedding-2": {
+      "role": "docs_embedding",
+      "rpm": 100,
+      "tpm": 30000,
+      "rpd": 1000,
+      "max_input_tokens": 2048,
+      "safe_tpm_budget": 27000
+    },
+    "gemini-embedding-1": {
+      "role": "docs_embedding_fallback",
+      "rpm": 100,
+      "tpm": 30000,
+      "rpd": 1000,
+      "max_input_tokens": 2048,
+      "safe_tpm_budget": 27000
+    },
+    "lyria-realtime": {
+      "role": "bgm_generator",
+      "rpm": 15,
+      "tpm": 50000,
+      "rpd": 1500,
+      "max_input_tokens": 4000,
+      "safe_tpm_budget": 45000
+    },
+    "gemini-3.8-flash-lite-tts": {
+      "role": "voice_tts",
+      "rpm": 3,
+      "tpm": 10000,
+      "rpd": 10,
+      "max_input_tokens": 2000,
+      "safe_tpm_budget": 9000
+    },
+    "gemini-3.8-flash-tts": {
+      "role": "voice_tts",
+      "rpm": 3,
+      "tpm": 10000,
+      "rpd": 10,
+      "max_input_tokens": 2000,
+      "safe_tpm_budget": 9000
+    },
+    "gemini-3.1-flash-tts": {
+      "role": "voice_tts",
+      "rpm": 3,
+      "tpm": 10000,
+      "rpd": 10,
+      "max_input_tokens": 2000,
+      "safe_tpm_budget": 9000
+    },
+    "gemini-2.5-flash-tts": {
+      "role": "voice_tts",
+      "rpm": 3,
+      "tpm": 10000,
+      "rpd": 10,
+      "max_input_tokens": 2000,
+      "safe_tpm_budget": 9000
+    }
+  },
+  "pools": {
+    "chief_architect": ["gemini-4-hydrogen"],
+    "auto_researcher": ["gemini-2.5-flash"],
+    "workflow_orchestrator": ["antigravity", "gemini-3.5-flash-lite"],
+    "code_core": ["gemma-4-31b", "gemma-4-26b"],
+    "code_ui_config": ["gemma-4-26b", "gemma-4-31b"],
+    "gatekeeper": ["gemini-decision-1", "gemini-3.5-flash-lite"],
+    "escalation_coder": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash"],
+    "spatial_inspector": ["gemini-robotics-er-2-preview", "gemini-3.5-flash-lite"],
+    "video_qa_critic": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "live_observer": ["gemini-3.8-live"],
+    "live_deep_fallback": ["gemini-3.8-live-extended-thinking"],
+    "embeddings": ["gemini-embedding-2", "gemini-embedding-1"],
+    "bgm": ["lyria-realtime"],
+    "tts": [
+      "gemini-3.8-flash-lite-tts",
+      "gemini-3.8-flash-tts",
+      "gemini-3.1-flash-tts",
+      "gemini-2.5-flash-tts"
+    ]
+  },
+  "fallbacks": {
+    "chief_architect": ["gemini-3.8-live-extended-thinking", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    "auto_researcher": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "live_observer": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "live_deep_fallback": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+  }
+}

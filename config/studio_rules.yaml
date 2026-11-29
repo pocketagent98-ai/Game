@@ -1,0 +1,73 @@
+studio:
+  name: "Autonomous Godot 4.8 Multi-Genre AI Game Studio"
+  target_godot_version: "4.8"
+  offline_first: true
+  family_friendly: true
+  allowed_licenses:
+    - "MIT"
+    - "Apache-2.0"
+    - "BSD-2-Clause"
+    - "BSD-3-Clause"
+    - "CC0-1.0"
+    - "zlib"
+
+content_safety:
+  zero_profanity: true
+  zero_vulgarity: true
+  zero_adult_content: true
+  zero_pay_to_win: true
+  zero_cheating_mechanics: true
+
+godot_4_8_rules:
+  comment_syntax: "Use '#' for all comments. Never use bare string literals as comments (Godot 4.8 strict parser rejects them)."
+  preferred_features:
+    - "Trail3D for nitro, bullet tracers, and motion streaks"
+    - "Screen-Space Contact Shadows in WorldEnvironment"
+    - "Auto Font Sizing on Label and RichTextLabel"
+    - "Theme Sound Items for tactile UI click/hover audio"
+    - "cast_motion_into zero-allocation physics queries"
+    - "RigidBody3D.get_velocity_at_position() for drift/impact telemetry"
+    - "Compatibility Renderer Decals for tire skids and surface marks"
+    - "ASTC 6x6 mobile texture compression"
+  ui_aesthetic_rules:
+    - "Use crisp, high-contrast studio UI with tactile button depth and safe-area notch margins."
+    - "Avoid generic flat purple/magenta AI gradients; match palette to the game's genre and lighting."
+    - "Every screen must handle Android NOTIFICATION_WM_GO_BACK_REQUEST gracefully."
+
+qa_thresholds:
+  max_polish_rounds: 4
+  min_gameplay_score: 8.5
+  min_ui_ux_score: 8.5
+  movie_fps: 30
+  movie_max_frames: 900
+  viewport_width: 1280
+  viewport_height: 720
+  required_screens:
+    - "01_splash.png"
+    - "02_loading.png"
+    - "03_home.png"
+    - "04_garage.png"
+    - "05_settings.png"
+    - "06_gameplay.png"
+    - "07_pause.png"
+    - "08_result.png"
+
+asset_budgets:
+  max_triangles_hero: 12000
+  max_triangles_prop: 3500
+  max_triangles_environment_chunk: 18000
+  target_android_fps: 60
+  texture_max_size: 1024
+
+checkpoints:
+  stages:
+    - id: 1
+      name: "research_and_blueprint"
+    - id: 2
+      name: "assets_and_audio"
+    - id: 3
+      name: "core_build"
+    - id: 4
+      name: "e2e_qa_and_polish"
+    - id: 5
+      name: "package_and_export"

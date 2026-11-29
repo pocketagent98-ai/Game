@@ -1,0 +1,41 @@
+# Secrets & Credentials (Public Repo Safety)
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+secrets/
+
+# Godot Engine
+.godot/
+*.import
+export_credentials.cfg
+
+# Build, QA & Runtime Outputs
+build/
+qa_outputs/
+workspace/
+state/
+docs_xml/
+.rag_cache/
+*.apk
+*.aab
+*.avi
+*.mp4
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

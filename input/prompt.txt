@@ -1,0 +1,8 @@
+# Example Game Prompt Template (replace or override via workflow_dispatch `game_prompt`)
+# Keep this concise (2-5 sentences). When `input_mode=prompt` is used and `input/research.md`
+# is empty, the Auto-Researcher (`gemini-2.5-flash` + Google Search) expands this into `research_brief.md`.
+#
+# Example:
+# "A fast-paced 3D arcade street racer set on sunlit coastal highways and neon tunnels,
+# inspired by Race Master 3D. Features one-thumb drift steering, nitro boost trails,
+# 5 unlockable cars in an offline garage, and 10 escalating tracks."
