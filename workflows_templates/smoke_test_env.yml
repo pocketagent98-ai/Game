@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       godot_version:
-        description: "Godot 4.8 version tag to verify (e.g. 4.8-stable or 4.8-rc1)"
+        description: "Godot 4.8 version tag to verify (verified active: 4.8-rc1)"
         required: true
-        default: "4.8-stable"
+        default: "4.8-rc1"
         type: string
 
 permissions:
@@ -25,7 +25,8 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
-            xvfb mesa-utils libgl1-mesa-dri libglu1-mesa ffmpeg blender unzip wget curl jq
+            xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libglu1-mesa mesa-vulkan-drivers \
+            ffmpeg blender unzip wget curl jq
 
       - name: Set Up Python 3.11 & Dependencies
         uses: actions/setup-python@v5
@@ -45,7 +46,7 @@ jobs:
 
       - name: Install & Verify Godot 4.8 + Movie Maker + FFmpeg
         env:
-          REQ_VERSION: ${{ inputs.godot_version || '4.8-stable' }}
+          REQ_VERSION: ${{ inputs.godot_version || '4.8-rc1' }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
@@ -57,7 +58,8 @@ jobs:
           fi
           echo "Testing Godot release: ${TAG}"
           LINUX_URL=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/tags/${TAG}" \
-            | jq -r '.assets[] | select(.name | test("linux\\.x86_64\\.zip$")) | .browser_download_url' | head -n 1)
+            | jq -r '.assets[] | select(.name | test("^Godot_v.*_linux\\.x86_64\\.zip$")) | .browser_download_url' | head -n 1)
+          echo "Resolved Linux Binary URL: ${LINUX_URL}"
           wget -q "$LINUX_URL" -O /tmp/godot.zip
           unzip -q /tmp/godot.zip -d /tmp/godot_bin
           GODOT_EXE=$(find /tmp/godot_bin -maxdepth 2 -type f -name "Godot_*linux.x86_64" | head -n 1)
@@ -83,9 +85,11 @@ jobs:
       - name: Verify Mirage / Layer 1 Smoke Filter & Multi-Model API Router
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 - << 'EOF'
           import json
+          import os
           from pathlib import Path
           from PIL import Image
           from studio_core.router import ModelRouter
@@ -95,6 +99,7 @@ jobs:
           Image.new("RGB", (320, 180), color=(40, 160, 220)).save(img_path)
 
           router = ModelRouter()
+          print("HF_TOKEN configured:", bool(os.environ.get("HF_TOKEN", "").strip()))
           print("Router Smoke Check:", json.dumps(router.smoke_check(), indent=2))
           qa = VisionQAPipeline(router=router, runner=None, builder=None)
           print("Layer 1 Filter Check:", json.dumps(qa.layer1_local_smoke_filter([img_path]), indent=2))

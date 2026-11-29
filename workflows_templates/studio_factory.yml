@@ -44,9 +44,9 @@ on:
           - combat_tps_3d
           - endless_arcade
       godot_version:
-        description: "Godot 4.8 version tag (e.g. 4.8-stable or 4.8-rc1)"
+        description: "Godot 4.8 version tag (verified active: 4.8-rc1)"
         required: true
-        default: "4.8-stable"
+        default: "4.8-rc1"
         type: string
       resume_from_stage:
         description: "Stage to start or resume from (0-5)"
@@ -95,7 +95,7 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
-            xvfb mesa-utils libgl1-mesa-dri libglu1-mesa libvulkan1 mesa-vulkan-drivers \
+            xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libglu1-mesa libvulkan1 mesa-vulkan-drivers \
             ffmpeg blender openjdk-17-jdk-headless unzip wget curl jq
 
       - name: Install Ephemeral Inspection Tools (apkeep + apktool)
@@ -127,7 +127,7 @@ jobs:
 
       - name: Auto-Resolve & Install Godot 4.8 Binary + Android Export Templates
         env:
-          REQ_VERSION: ${{ inputs.godot_version || '4.8-stable' }}
+          REQ_VERSION: ${{ inputs.godot_version || '4.8-rc1' }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin" "$HOME/.local/share/godot/export_templates"
@@ -158,8 +158,11 @@ jobs:
           echo "Resolved Godot 4.8 release: ${REPO} @ ${TAG}"
 
           REL_JSON=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")
-          LINUX_URL=$(echo "$REL_JSON" | jq -r '.assets[] | select(.name | test("linux\\.x86_64\\.zip$")) | .browser_download_url' | head -n 1)
-          TPZ_URL=$(echo "$REL_JSON" | jq -r '.assets[] | select(.name | test("export_templates\\.tpz$")) | .browser_download_url' | head -n 1)
+          LINUX_URL=$(echo "$REL_JSON" | jq -r '.assets[] | select(.name | test("^Godot_v.*_linux\\.x86_64\\.zip$")) | .browser_download_url' | head -n 1)
+          TPZ_URL=$(echo "$REL_JSON" | jq -r '.assets[] | select(.name | test("^Godot_v[^_]*_export_templates\\.tpz$")) | .browser_download_url' | head -n 1)
+
+          echo "Linux Binary URL: ${LINUX_URL}"
+          echo "Export Templates URL: ${TPZ_URL}"
 
           wget -q "$LINUX_URL" -O /tmp/godot.zip
           unzip -q /tmp/godot.zip -d /tmp/godot_bin
