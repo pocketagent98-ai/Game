@@ -5,8 +5,8 @@
 - Layer 2: 3D Spatial & Mobile UI Layout Gate (`gemini-robotics-er-2-preview`).
 - Layer 3: Full Video QA & Commercial Play Store Critic (`gemini-3.5-flash-lite` /
   `gemini-3.1-flash-lite` + `gemini-3.8-live` UI-Flow Observer).
-- Progression Gate (`gemini-decision-1`): continues until BOTH `gameplay_score >= 8.5`
-  AND `ui_ux_score >= 8.5` (or max rounds reached).
+- Progression Gate (`gemini-decision-1` -> fallback `gemini-3.5-flash-lite`):
+  continues until BOTH `gameplay_score >= 8.5` AND `ui_ux_score >= 8.5` (or max rounds).
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ class VisionQAPipeline:
             desc = ""
             if mirage_model is not None:
                 try:
-                    desc = str(mirage_model.describe(str(img_path), "Describe UI elements and visibility."))
+                    desc = str(mirage_model.describe(str(img_path)))
                     if "black screen" in desc.lower() or "completely empty" in desc.lower():
                         is_blank = True
                 except Exception as exc:
