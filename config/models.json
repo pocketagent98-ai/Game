@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "hard_blocklist": [
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -43,6 +43,26 @@
       "rpd": 100,
       "max_input_tokens": 32000,
       "safe_tpm_budget": 90000,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "gemma-4-31b-it": {
+      "role": "code_workhorse_primary",
+      "rpm": 30,
+      "tpm": 16000,
+      "rpd": 14400,
+      "max_input_tokens": 5500,
+      "safe_tpm_budget": 14500,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "gemma-4-26b-it": {
+      "role": "code_workhorse_secondary",
+      "rpm": 30,
+      "tpm": 16000,
+      "rpd": 14400,
+      "max_input_tokens": 5500,
+      "safe_tpm_budget": 14500,
       "supports_search": false,
       "supports_vision": false
     },
@@ -216,16 +236,16 @@
   "pools": {
     "chief_architect": ["gemini-4-hydrogen"],
     "auto_researcher": ["gemini-2.5-flash"],
-    "workflow_orchestrator": ["antigravity", "gemini-3.5-flash-lite"],
-    "code_core": ["gemma-4-31b", "gemma-4-26b"],
-    "code_ui_config": ["gemma-4-26b", "gemma-4-31b"],
-    "gatekeeper": ["gemini-decision-1", "gemini-3.5-flash-lite"],
+    "workflow_orchestrator": ["gemini-3.5-flash-lite", "antigravity"],
+    "code_core": ["gemma-4-31b-it", "gemma-4-26b-it", "gemma-4-31b", "gemma-4-26b"],
+    "code_ui_config": ["gemma-4-26b-it", "gemma-4-31b-it", "gemma-4-26b", "gemma-4-31b"],
+    "gatekeeper": ["gemini-3.5-flash-lite", "gemini-decision-1"],
     "escalation_coder": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash"],
     "spatial_inspector": ["gemini-robotics-er-2-preview", "gemini-3.5-flash-lite"],
     "video_qa_critic": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "live_observer": ["gemini-3.8-live"],
     "live_deep_fallback": ["gemini-3.8-live-extended-thinking"],
-    "embeddings": ["gemini-embedding-2", "gemini-embedding-1"],
+    "embeddings": ["gemini-embedding-2"],
     "bgm": ["lyria-realtime"],
     "tts": [
       "gemini-3.8-flash-lite-tts",
@@ -237,7 +257,11 @@
   "fallbacks": {
     "chief_architect": ["gemini-3.8-live-extended-thinking", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
     "auto_researcher": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "code_core": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"],
+    "code_ui_config": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
+    "escalation_coder": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "live_observer": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    "live_deep_fallback": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    "live_deep_fallback": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "embeddings": ["gemini-embedding-1"]
   }
 }

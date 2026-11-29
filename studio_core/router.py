@@ -1,6 +1,8 @@
 """Smart Multi-Model API Router with RPM/TPM/RPD Guardrails & Auto-Fallbacks.
 
-Uses the official `google-genai` SDK. Never logs or prints API keys or secrets.
+Uses the official `google-genai` SDK (`v1beta` for full Gemma/TTS/Live/Preview support).
+Caches 404/unsupported model slugs per session so fallbacks happen in 0ms on subsequent calls.
+Never logs or prints API keys or secrets.
 """
 
 from __future__ import annotations
@@ -60,11 +62,16 @@ class ModelRouter:
         self.fallbacks: dict[str, list[str]] = self.config.get("fallbacks", {})
         self._rr_counters: dict[str, int] = {}
         self._usage: dict[str, ModelUsageWindow] = {}
+        self._unavailable_models: set[str] = set()
         self._load_rpd_state()
 
         resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         self._has_key = bool(resolved_key)
-        self.client = genai.Client(api_key=resolved_key) if resolved_key else None
+        self.client = (
+            genai.Client(api_key=resolved_key, http_options={"api_version": "v1beta"})
+            if resolved_key
+            else None
+        )
 
     @staticmethod
     def _utc_day() -> str:
@@ -176,16 +183,16 @@ class ModelRouter:
         self._persist_rpd_state()
 
     def _select_candidates(self, pool_name: str) -> list[str]:
-        primary = list(self.pools.get(pool_name, []))
-        if not primary:
-            raise ValueError(f"Unknown model pool: {pool_name}")
-
+        primary = [m for m in self.pools.get(pool_name, []) if m not in self._unavailable_models]
         if len(primary) > 1:
             idx = self._rr_counters.get(pool_name, 0) % len(primary)
             self._rr_counters[pool_name] = idx + 1
             primary = primary[idx:] + primary[:idx]
 
-        fallback = [m for m in self.fallbacks.get(pool_name, []) if m not in primary]
+        fallback = [
+            m for m in self.fallbacks.get(pool_name, [])
+            if m not in primary and m not in self._unavailable_models
+        ]
         return primary + fallback
 
     def generate_text(
@@ -270,6 +277,10 @@ class ModelRouter:
                 except Exception as exc:
                     last_error = exc
                     err_str = str(exc).lower()
+                    if "404" in err_str or "not_found" in err_str:
+                        logger.warning("[Router] %s returned 404; caching as unavailable for session.", model_name)
+                        self._unavailable_models.add(model_name)
+                        break
                     if "429" in err_str or "quota" in err_str or "resource_exhausted" in err_str:
                         backoff = min(45.0, (2.5 ** attempt) * 4.0)
                         logger.warning("[Router] 429 on %s; backing off %.1fs", model_name, backoff)
@@ -303,6 +314,8 @@ class ModelRouter:
                 return [list(e.values) for e in embeddings]
             except Exception as exc:
                 last_error = exc
+                if "404" in str(exc).lower() or "not_found" in str(exc).lower():
+                    self._unavailable_models.add(model_name)
                 logger.warning("[Router] Embedding model %s failed: %s", model_name, exc)
         raise QuotaExhaustedError(f"Embedding failed across pool: {last_error}")
 
