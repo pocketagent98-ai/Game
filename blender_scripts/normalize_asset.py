@@ -8,22 +8,40 @@ Usage:
         --target-height 1.5 \
         --max-tris 12000 \
         --style neon_metallic
-
-If `--input` is omitted or does not exist, generates a clean, stylized procedural
-3D asset matching `--procedural-kind` (car, character, crate, arch, tree, tile)
-so the pipeline never stalls when an external Hugging Face vault is unconfigured.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import math
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import bpy
 from mathutils import Vector
+
+
+def ensure_blender_numpy() -> None:
+    """Ensure numpy is available to Blender's glTF2 exporter (Ubuntu --no-install-recommends fix)."""
+    try:
+        import numpy  # noqa: F401
+        return
+    except ImportError:
+        pass
+    for pkg_dir in ("/usr/lib/python3/dist-packages", "/usr/local/lib/python3/dist-packages"):
+        if os.path.isdir(pkg_dir) and pkg_dir not in sys.path:
+            sys.path.append(pkg_dir)
+    importlib.invalidate_caches()
+    try:
+        import numpy  # noqa: F401
+        return
+    except ImportError:
+        pass
+    subprocess.run(["sudo", "apt-get", "install", "-y", "python3-numpy"], check=False)
+    importlib.invalidate_caches()
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,7 +86,8 @@ def make_pbr_material(
     emission_strength: float = 0.0,
 ) -> bpy.types.Material:
     mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
+    if not mat.node_tree:
+        mat.use_nodes = True
     nodes = mat.node_tree.nodes
     bsdf = nodes.get("Principled BSDF")
     if bsdf:
@@ -247,6 +266,7 @@ def export_glb(output_path: Path) -> None:
 
 
 def main() -> None:
+    ensure_blender_numpy()
     args = parse_args()
     clear_scene()
     input_path = Path(args.input) if args.input else None

@@ -1,28 +1,42 @@
 """Zero-Bloat 45-Car Headless Blender Factory (`blender_scripts/car_factory.py`).
 
 Generates 45 distinct, lightweight, LOD-optimized `.glb` vehicles (~150-250 KB each)
-from `config/cars_catalog.json` using 9 modular stylized base chassis archetypes
-(or CC0/MIT base meshes from `HF_DATASET_REPO` when provided).
-
-MANDATORY EXPORT HIERARCHY (for Godot 4.8 `CarRigController.gd` shocker/wheel rig):
-- Root (origin at ground contact 0,0,0, facing -Z in Godot)
-  - ChassisBody (sculpted body + cabin + vents + emissive headlights/taillights)
-  - Wheel_FL, Wheel_FR, Wheel_RL, Wheel_RR (exact wheel center pivots + visible coilover shockers/calipers)
-  - Exhaust_L, Exhaust_R (anchor points for Godot 4.8 `Trail3D` nitro ribbons)
-  - Spoiler (tier-matched rear wing/active aero)
-  - UnderglowAnchor (anchor point for neon underglow light/decal)
+from `config/cars_catalog.json` using 9 modular stylized base chassis archetypes.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import bpy
+
+
+def ensure_blender_numpy() -> None:
+    """Ensure numpy is available to Blender's glTF2 exporter (Ubuntu --no-install-recommends fix)."""
+    try:
+        import numpy  # noqa: F401
+        return
+    except ImportError:
+        pass
+    for pkg_dir in ("/usr/lib/python3/dist-packages", "/usr/local/lib/python3/dist-packages"):
+        if os.path.isdir(pkg_dir) and pkg_dir not in sys.path:
+            sys.path.append(pkg_dir)
+    importlib.invalidate_caches()
+    try:
+        import numpy  # noqa: F401
+        return
+    except ImportError:
+        pass
+    subprocess.run(["sudo", "apt-get", "install", "-y", "python3-numpy"], check=False)
+    importlib.invalidate_caches()
 
 
 def parse_args() -> argparse.Namespace:
@@ -50,7 +64,8 @@ def make_mat(
     emission_strength: float = 0.0,
 ) -> bpy.types.Material:
     mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
+    if not mat.node_tree:
+        mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf:
         bsdf.inputs["Base Color"].default_value = rgba
@@ -232,6 +247,7 @@ def build_single_car(car: dict[str, Any], out_glb: Path) -> None:
 
 
 def main() -> None:
+    ensure_blender_numpy()
     args = parse_args()
     catalog = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
     cars = catalog.get("cars", [])[: args.limit]
