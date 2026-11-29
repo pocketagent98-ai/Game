@@ -1,4 +1,4 @@
-"""Smart Multi-Model API Router with RPM/TPM/RPD Guardrails, 404 Cache & 503 Circuit-Breaker.
+"""Smart Multi-Model API Router with RPM/TPM/RPD Guardrails, Gemma 4 Thinking, 404 Cache & 503/504 Circuit-Breaker.
 
 Uses the official `google-genai` SDK (v1beta). Never logs or prints API keys or secrets.
 """
@@ -218,7 +218,7 @@ class ModelRouter:
         use_search: bool = False,
         max_retries: int = 2,
     ) -> tuple[str, str]:
-        """Generate text/JSON using the specified pool with fast failover & 503 circuit-breaker."""
+        """Generate text/JSON using the specified pool with fast failover, Gemma 4 thinking & 503/504 circuit-breaker."""
         if not self._has_key or self.client is None:
             raise RuntimeError("GEMINI_API_KEY is not set in environment.")
 
@@ -272,6 +272,10 @@ class ModelRouter:
                         cfg_kwargs["response_mime_type"] = "application/json"
                     if use_search and spec.get("supports_search"):
                         cfg_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+                    if spec.get("thinking_level"):
+                        cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                            thinking_level=str(spec["thinking_level"])
+                        )
 
                     contents: list[Any] = [safe_prompt]
                     if media_parts:
@@ -300,14 +304,13 @@ class ModelRouter:
                         backoff = min(20.0, (2.0 ** attempt) * 4.0)
                         logger.warning("[Router] 429 on %s; backing off %.1fs", model_name, backoff)
                         time.sleep(backoff)
-                    elif "503" in err_str or "500" in err_str or "unavailable" in err_str or "timeout" in err_str:
-                        if attempt + 1 < max_retries:
-                            logger.warning("[Router] Transient 503/timeout on %s; quick retry in 2.0s", model_name)
-                            time.sleep(2.0)
-                        else:
-                            logger.warning("[Router] %s repeated 503/timeout; cooling down for 300s & failing over.", model_name)
+                    elif any(tok in err_str for tok in ("503", "504", "500", "unavailable", "timeout", "deadline_exceeded")):
+                        if "504" in err_str or "deadline_exceeded" in err_str or attempt + 1 >= max_retries:
+                            logger.warning("[Router] %s 503/504 timeout; cooling down for 300s & failing over.", model_name)
                             self._cooldown_until[model_name] = time.monotonic() + 300.0
                             break
+                        logger.warning("[Router] Transient 503 on %s; quick retry in 2.0s", model_name)
+                        time.sleep(2.0)
                     else:
                         logger.warning("[Router] Model %s error: %s", model_name, exc)
                         break
@@ -315,7 +318,7 @@ class ModelRouter:
         raise QuotaExhaustedError(f"All candidates failed for pool '{pool_name}': {last_error}")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """Embed text chunks using gemini-embedding-2 with fallback to gemini-embedding-1."""
+        """Embed text chunks using gemini-embedding-2 with 404 session caching."""
         if not self._has_key or self.client is None:
             raise RuntimeError("GEMINI_API_KEY is not set in environment.")
 
@@ -323,7 +326,7 @@ class ModelRouter:
         last_error: Exception | None = None
         for model_name in candidates:
             self.assert_not_blocked(model_name)
-            if not self._can_use_today(model_name):
+            if model_name in self._unavailable_models or not self._can_use_today(model_name):
                 continue
             try:
                 est_tokens = sum(self.estimate_tokens(t) for t in texts)
@@ -334,6 +337,8 @@ class ModelRouter:
                 return [list(e.values) for e in embeddings]
             except Exception as exc:
                 last_error = exc
+                if "404" in str(exc).lower() or "not_found" in str(exc).lower():
+                    self._unavailable_models.add(model_name)
                 logger.warning("[Router] Embedding model %s failed: %s", model_name, exc)
         raise QuotaExhaustedError(f"Embedding failed across pool: {last_error}")
 

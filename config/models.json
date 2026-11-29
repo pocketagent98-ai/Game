@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "hard_blocklist": [
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -53,8 +53,9 @@
       "rpd": 14400,
       "max_input_tokens": 5500,
       "safe_tpm_budget": 14500,
+      "thinking_level": "high",
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": true
     },
     "gemma-4-26b-a4b-it": {
       "role": "code_workhorse_fallback",
@@ -63,8 +64,9 @@
       "rpd": 14400,
       "max_input_tokens": 5500,
       "safe_tpm_budget": 14500,
+      "thinking_level": "high",
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": true
     },
     "gemini-decision-1": {
       "role": "gatekeeper_router",
@@ -164,14 +166,6 @@
       "max_input_tokens": 2048,
       "safe_tpm_budget": 27000
     },
-    "gemini-embedding-1": {
-      "role": "docs_embedding_fallback",
-      "rpm": 100,
-      "tpm": 30000,
-      "rpd": 1000,
-      "max_input_tokens": 2048,
-      "safe_tpm_budget": 27000
-    },
     "lyria-realtime": {
       "role": "bgm_generator",
       "rpm": 15,
@@ -225,7 +219,7 @@
     "video_qa_critic": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "live_observer": ["gemini-3.8-live"],
     "live_deep_fallback": ["gemini-3.8-live-extended-thinking"],
-    "embeddings": ["gemini-embedding-2", "gemini-embedding-1"],
+    "embeddings": ["gemini-embedding-2"],
     "bgm": ["lyria-realtime"],
     "tts": [
       "gemini-3.8-flash-lite-tts",
@@ -235,11 +229,11 @@
     ]
   },
   "fallbacks": {
-    "chief_architect": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.8-live-extended-thinking"],
+    "chief_architect": ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.8-live-extended-thinking"],
     "auto_researcher": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    "code_core": ["gemma-4-31b-it", "gemini-3.8-flash", "gemini-3.6-flash"],
-    "code_ui_config": ["gemma-4-31b-it", "gemini-3.8-flash", "gemini-3.6-flash"],
-    "escalation_coder": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    "code_core": ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash"],
+    "code_ui_config": ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.8-flash"],
+    "escalation_coder": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it"],
     "live_observer": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "live_deep_fallback": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
   }
