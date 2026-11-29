@@ -1,11 +1,12 @@
-"""Master Pipeline Orchestrator with 5-Stage Checkpointing & Resume Support.
+"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, Checkpointing & Compliance Gate.
 
 Stages:
+  0: Clean-Room Market Intel (`competitor_intel.py`: REA ephemeral scan + Replica reviews/brand)
   1: Research & Master Blueprint (`research_architect.py`)
-  2: 3D Assets & Audio Pipeline (`asset_pipeline.py`)
+  2: 45-Car Blender Factory, 3D Props & Original Audio Pipeline (`asset_pipeline.py`)
   3: Core Godot 4.8 Build & Fresh Code Shield (`docs_rag.py` + `game_builder.py`)
   4: Virtual Screen E2E Playtest + 3-Layer Vision QA & Polish (`runner_env.py` + `qa_vision.py`)
-  5: Pre-Export Cleanup & Android APK/AAB Packaging (`exporter.py`)
+  5: Pre-Export Cleanup, Mandatory `sweep.py` + `listing.py` Gate & Android APK/AAB Export (`exporter.py`)
 """
 
 from __future__ import annotations
@@ -17,7 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from skills.replica.listing import generate_play_store_listing
+from skills.replica.sweep import run_compliance_sweep
 from studio_core.asset_pipeline import AssetPipeline
+from studio_core.competitor_intel import CompetitorIntelOrchestrator
 from studio_core.docs_rag import GodotDocsRAG
 from studio_core.exporter import AndroidExporter
 from studio_core.game_builder import GameBuilder
@@ -39,13 +43,13 @@ def load_checkpoint(state_file: Path) -> dict[str, Any]:
             return json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return {"completed_stage": 0, "history": []}
+    return {"completed_stage": -1, "stages": {}}
 
 
 def save_checkpoint(state_file: Path, stage_id: int, stage_name: str, summary: dict[str, Any]) -> None:
     state_file.parent.mkdir(parents=True, exist_ok=True)
     cp = load_checkpoint(state_file)
-    cp["completed_stage"] = max(int(cp.get("completed_stage", 0)), stage_id)
+    cp["completed_stage"] = max(int(cp.get("completed_stage", -1)), stage_id)
     cp["updated_at"] = datetime.now(timezone.utc).isoformat()
     cp.setdefault("stages", {})[str(stage_id)] = {
         "name": stage_name,
@@ -70,10 +74,13 @@ def load_blueprint_from_disk(workspace_dir: Path, fallback_genre: str) -> dict[s
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Autonomous Godot 4.8 AI Game Studio Orchestrator")
-    parser.add_argument("--input-mode", choices=["prompt", "research"], default="prompt")
+    parser.add_argument("--input-mode", choices=["competitor_re", "research", "prompt"], default="competitor_re")
     parser.add_argument("--game-prompt", type=str, default="")
-    parser.add_argument("--genre", type=str, default="auto")
-    parser.add_argument("--resume-from-stage", type=int, default=1, choices=[1, 2, 3, 4, 5])
+    parser.add_argument("--genre", type=str, default="racing_3d")
+    parser.add_argument("--reference-package-id", type=str, default="com.doodle.turboracing3d")
+    parser.add_argument("--run-direct-apk-re", type=str, default="true")
+    parser.add_argument("--target-apk-url", type=str, default="")
+    parser.add_argument("--resume-from-stage", type=int, default=1, choices=[0, 1, 2, 3, 4, 5])
     parser.add_argument("--max-polish-rounds", type=int, default=4)
     parser.add_argument("--godot-bin", type=str, default="godot")
     parser.add_argument("--blender-bin", type=str, default="blender")
@@ -87,6 +94,7 @@ def main() -> None:
     state_file = repo_root / "state" / "checkpoint.json"
 
     router = ModelRouter(config_path=repo_root / "config" / "models.json")
+    intel = CompetitorIntelOrchestrator(router=router, repo_root=repo_root)
     docs_rag = GodotDocsRAG(router=router, godot_bin=args.godot_bin)
     architect = ResearchArchitect(router=router, repo_root=repo_root)
     assets = AssetPipeline(router=router, repo_root=repo_root, blender_bin=args.blender_bin)
@@ -96,10 +104,21 @@ def main() -> None:
     exporter = AndroidExporter(runner=runner, godot_bin=args.godot_bin)
 
     start_stage = args.resume_from_stage
+    effective_mode = args.input_mode
+
+    if args.input_mode == "competitor_re" and start_stage <= 1:
+        intel_summary = intel.run(
+            reference_package_id=args.reference_package_id,
+            run_direct_apk_re=(args.run_direct_apk_re.lower() == "true"),
+            target_apk_url=args.target_apk_url,
+            genre=args.genre if args.genre != "auto" else "racing_3d",
+        )
+        save_checkpoint(state_file, 0, "competitor_clean_room_intel", intel_summary)
+        effective_mode = "research"
 
     if start_stage <= 1:
         blueprint = architect.generate_master_blueprint(
-            input_mode=args.input_mode,
+            input_mode=effective_mode,
             game_prompt=args.game_prompt,
             requested_genre=args.genre,
             workspace_dir=workspace_dir,
@@ -110,14 +129,14 @@ def main() -> None:
 
     assets_report_file = workspace_dir / "design" / "assets_report.json"
     if start_stage <= 2:
-        assets_report = assets.run(blueprint["assets_manifest"], game_dir)
+        assets_report = assets.run(blueprint["assets_manifest"], game_dir, genre=blueprint["genre"])
         assets_report_file.write_text(json.dumps(assets_report, indent=2), encoding="utf-8")
         save_checkpoint(state_file, 2, "assets_and_audio", assets_report)
     else:
         assets_report = (
             json.loads(assets_report_file.read_text(encoding="utf-8"))
             if assets_report_file.is_file()
-            else {"models": [], "sfx": [], "bgm": "", "voices": []}
+            else {"models": [], "sfx": [], "bgm_tracks": [], "voices": []}
         )
 
     if start_stage <= 3:
@@ -136,7 +155,14 @@ def main() -> None:
         save_checkpoint(state_file, 4, "e2e_qa_and_polish", qa_summary)
 
     if start_stage <= 5:
+        runner.strip_playtest_harness(game_dir)
+        sweep_report = run_compliance_sweep(game_dir)
+        if not sweep_report["passed"]:
+            raise RuntimeError(f"Compliance sweep BLOCKED export: {json.dumps(sweep_report['violations'])}")
+        listing = generate_play_store_listing(out_path=build_dir / "play_store_listing.json")
         export_summary = exporter.export(game_dir, build_dir, blueprint["architecture"])
+        export_summary["compliance_sweep_passed"] = True
+        export_summary["play_store_title"] = listing["title"]
         save_checkpoint(state_file, 5, "package_and_export", export_summary)
         logger.info("[Orchestrator] Pipeline complete -> %s", json.dumps(export_summary))
 

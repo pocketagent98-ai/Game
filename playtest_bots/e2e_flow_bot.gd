@@ -1,7 +1,7 @@
-# E2E Playtest Flow Bot (Godot 4.8)
-# Boots from the real main_scene (01_SplashScreen), walks all 8 Play Store screens,
-# delegates live gameplay to the active genre bot, captures all 8 PNG screenshots,
-# and writes qa_outputs/telemetry.json.
+# E2E Playtest Flow Bot (Godot 4.8 — Next-Gen 45-Car Racing Edition)
+# Walks all 8 Play Store screens: Splash -> Loading -> Home -> Settings ->
+# 45-Car Garage (browse/upgrade/IAP inspect) -> Play -> Active Race (ramp jumps,
+# shocker compression, Nitro Trail3D, zero mid-race ads check) -> Pause -> Result.
 extends Node
 
 const OUTPUT_DIR := "res://../../qa_outputs"
@@ -17,6 +17,8 @@ var _transitions_ok: Array[String] = []
 var _errors: Array[String] = []
 var _start_pos: Vector3 = Vector3.ZERO
 var _max_travel: float = 0.0
+var _max_shocker_compression: float = 0.0
+var _mid_race_ad_triggered: bool = false
 var _score_start: float = 0.0
 var _score_end: float = 0.0
 var _finished: bool = false
@@ -61,12 +63,12 @@ func _process(delta: float) -> void:
 		"SPLASH":
 			if _phase_timer >= 0.4 and not _captured_screens.has("01_splash.png"):
 				_capture_screen("01_splash.png")
-			if _phase_timer >= 2.2:
+			if _phase_timer >= 2.0:
 				_advance_phase("LOADING")
 		"LOADING":
 			if _phase_timer >= 0.4 and not _captured_screens.has("02_loading.png"):
 				_capture_screen("02_loading.png")
-			if _find_button("PlayButton") != null or _phase_timer >= 3.0:
+			if _find_button("PlayButton") != null or _phase_timer >= 2.8:
 				_advance_phase("HOME")
 		"HOME":
 			if _phase_timer >= 0.5 and not _captured_screens.has("03_home.png"):
@@ -79,16 +81,17 @@ func _process(delta: float) -> void:
 		"SETTINGS":
 			if _phase_timer >= 0.5 and not _captured_screens.has("05_settings.png"):
 				_capture_screen("05_settings.png")
-			if _phase_timer >= 1.1:
+			if _phase_timer >= 1.0:
 				_press_button("CloseSettingsButton")
 				if _press_button("GarageButton"):
 					_advance_phase("GARAGE")
 				else:
 					_advance_phase("START_PLAY")
 		"GARAGE":
-			if _phase_timer >= 0.5 and not _captured_screens.has("04_garage.png"):
+			if _phase_timer >= 0.6 and not _captured_screens.has("04_garage.png"):
 				_capture_screen("04_garage.png")
-			if _phase_timer >= 1.1:
+			if _phase_timer >= 1.3:
+				_press_button("UpgradeButton")
 				_press_button("BuyOrEquipButton")
 				_press_button("BackButton")
 				_advance_phase("START_PLAY")
@@ -98,9 +101,9 @@ func _process(delta: float) -> void:
 				_advance_phase("GAMEPLAY")
 		"GAMEPLAY":
 			_step_gameplay(delta)
-			if _phase_timer >= 2.0 and not _captured_screens.has("06_gameplay.png"):
+			if _phase_timer >= 2.2 and not _captured_screens.has("06_gameplay.png"):
 				_capture_screen("06_gameplay.png")
-			if _phase_timer >= 6.5:
+			if _phase_timer >= 7.0:
 				if _press_button("PauseButton"):
 					_advance_phase("PAUSE")
 				else:
@@ -108,7 +111,7 @@ func _process(delta: float) -> void:
 		"PAUSE":
 			if _phase_timer >= 0.5 and not _captured_screens.has("07_pause.png"):
 				_capture_screen("07_pause.png")
-			if _phase_timer >= 1.1:
+			if _phase_timer >= 1.0:
 				_press_button("ResumeButton")
 				_advance_phase("GAMEPLAY_FINAL")
 		"GAMEPLAY_FINAL":
@@ -123,7 +126,7 @@ func _process(delta: float) -> void:
 		"RESULT":
 			if _phase_timer >= 0.8 and not _captured_screens.has("08_result.png"):
 				_capture_screen("08_result.png")
-			if _phase_timer >= 1.6:
+			if _phase_timer >= 1.5:
 				_press_button("RetryButton")
 				_press_button("ResultHomeButton")
 				_finish_and_write_telemetry()
@@ -142,6 +145,12 @@ func _step_gameplay(delta: float) -> void:
 			if _start_pos == Vector3.ZERO:
 				_start_pos = p3
 			_max_travel = maxf(_max_travel, p3.distance_to(_start_pos))
+	if scene.has_method("get_shocker_compression"):
+		var comp: float = absf(float(scene.call("get_shocker_compression")))
+		_max_shocker_compression = maxf(_max_shocker_compression, comp)
+	if scene.has_method("was_mid_race_ad_shown") and bool(scene.call("was_mid_race_ad_shown")):
+		_mid_race_ad_triggered = true
+		_errors.append("POLICY VIOLATION: Mid-race pop-up ad triggered during gameplay.")
 	if scene.has_method("get_score"):
 		var s: float = float(scene.call("get_score"))
 		if _score_start == 0.0:
@@ -202,6 +211,8 @@ func _finish_and_write_telemetry() -> void:
 		"screens_count": _captured_screens.size(),
 		"transitions": _transitions_ok,
 		"player_travel_delta": snappedf(_max_travel, 0.01),
+		"max_shocker_compression": snappedf(_max_shocker_compression, 0.001),
+		"zero_mid_race_ads": not _mid_race_ad_triggered,
 		"score_delta": snappedf(_score_end - _score_start, 0.01),
 		"stuck_detected": (_max_travel < 0.05 and _score_end <= _score_start and _genre != "puzzle_2d_3d"),
 		"errors": _errors,

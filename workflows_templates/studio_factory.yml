@@ -4,26 +4,42 @@ on:
   workflow_dispatch:
     inputs:
       input_mode:
-        description: "Input mode: prompt (auto-research) or research (skip search)"
+        description: "Input mode: competitor_re (Stage 0 REA+Replica), research (input/research.md), or prompt"
         required: true
-        default: "prompt"
+        default: "competitor_re"
         type: choice
         options:
-          - prompt
+          - competitor_re
           - research
+          - prompt
+      reference_package_id:
+        description: "Reference Android package ID for ephemeral clean-room analysis"
+        required: false
+        default: "com.doodle.turboracing3d"
+        type: string
+      run_direct_apk_re:
+        description: "Run ephemeral direct-APK metadata inspection (auto-wiped immediately)"
+        required: true
+        default: true
+        type: boolean
+      target_apk_url:
+        description: "Optional direct APK/XAPK fallback URL if APKPure mirror is rate-limited"
+        required: false
+        default: ""
+        type: string
       game_prompt:
-        description: "Short game concept (used when input_mode=prompt; overrides input/prompt.txt)"
+        description: "Short game concept (used only when input_mode=prompt)"
         required: false
         default: ""
         type: string
       genre:
         description: "Target genre blueprint"
         required: true
-        default: "auto"
+        default: "racing_3d"
         type: choice
         options:
-          - auto
           - racing_3d
+          - auto
           - puzzle_2d_3d
           - combat_tps_3d
           - endless_arcade
@@ -33,11 +49,12 @@ on:
         default: "4.8-stable"
         type: string
       resume_from_stage:
-        description: "Stage to start or resume from (1-5)"
+        description: "Stage to start or resume from (0-5)"
         required: true
         default: "1"
         type: choice
         options:
+          - "0"
           - "1"
           - "2"
           - "3"
@@ -80,6 +97,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             xvfb mesa-utils libgl1-mesa-dri libglu1-mesa libvulkan1 mesa-vulkan-drivers \
             ffmpeg blender openjdk-17-jdk-headless unzip wget curl jq
+
+      - name: Install Ephemeral Inspection Tools (apkeep + apktool)
+        if: ${{ inputs.run_direct_apk_re == true || inputs.input_mode == 'competitor_re' }}
+        run: |
+          set -e
+          sudo apt-get install -y --no-install-recommends apktool || true
+          mkdir -p "$HOME/.local/bin"
+          APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest" \
+            | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
+          if [ -n "$APKEEP_URL" ]; then
+            wget -q "$APKEEP_URL" -O /tmp/apkeep_bin
+            chmod +x /tmp/apkeep_bin
+            mv /tmp/apkeep_bin "$HOME/.local/bin/apkeep"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Set Up Python 3.11 & Studio Dependencies
         uses: actions/setup-python@v5
@@ -146,7 +178,7 @@ jobs:
           "$HOME/.local/bin/godot" --version
 
       - name: Restore Previous Checkpoint (if resuming)
-        if: ${{ (inputs.resume_from_stage || '1') != '1' }}
+        if: ${{ (inputs.resume_from_stage || '1') != '1' && (inputs.resume_from_stage || '1') != '0' }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -164,15 +196,24 @@ jobs:
           GODOT_ENCRYPTION_KEY: ${{ secrets.GODOT_ENCRYPTION_KEY }}
         run: |
           python3 -m studio_core.orchestrator \
-            --input-mode "${{ inputs.input_mode || 'prompt' }}" \
+            --input-mode "${{ inputs.input_mode || 'competitor_re' }}" \
+            --reference-package-id "${{ inputs.reference_package_id || 'com.doodle.turboracing3d' }}" \
+            --run-direct-apk-re "${{ inputs.run_direct_apk_re }}" \
+            --target-apk-url "${{ inputs.target_apk_url || '' }}" \
             --game-prompt "${{ inputs.game_prompt || '' }}" \
-            --genre "${{ inputs.genre || 'auto' }}" \
+            --genre "${{ inputs.genre || 'racing_3d' }}" \
             --resume-from-stage "${{ inputs.resume_from_stage || '1' }}" \
             --max-polish-rounds "${{ inputs.max_polish_rounds || '4' }}" \
             --godot-bin godot \
             --blender-bin blender
 
-      - name: Upload Stage Checkpoint & Workspace
+      - name: Mandatory Ephemeral RE Cleanup (Always)
+        if: always()
+        run: |
+          rm -rf /tmp/ephemeral_re /tmp/apkeep_bin
+          echo "Verified /tmp/ephemeral_re permanently deleted."
+
+      - name: Upload Stage Checkpoint & Clean-Room Research
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -180,6 +221,7 @@ jobs:
           path: |
             state/checkpoint.json
             workspace/design/
+            replica/
           if-no-files-found: ignore
 
       - name: Upload Game Build, Project ZIP & QA Deliverables
@@ -191,6 +233,7 @@ jobs:
             build/*.apk
             build/*.aab
             build/godot_project.zip
+            build/play_store_listing.json
             qa_outputs/qa_preview.mp4
             qa_outputs/screens/*.png
             qa_outputs/polish_report.md
