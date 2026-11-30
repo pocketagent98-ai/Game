@@ -2,8 +2,8 @@
 
 1. Extracts official XML API docs directly from the Godot 4.8 binary (`--doctool`).
 2. Parses classes/methods/properties into compact Markdown chunks.
-3. Embeds & caches chunks via `gemini-embedding-2` (fallback `gemini-embedding-1`) in SQLite.
-4. Retrieves top 3-5 relevant Godot 4.8 snippets (<2K tokens) before every Gemma 4 call.
+3. Embeds & caches chunks via `gemini-embedding-2` in SQLite.
+4. Retrieves top 3-5 relevant Godot 4.8 snippets (<2K tokens) before every codegen call.
 5. Enforces Godot 4.8 coding rules and hard compiler validation (`--check-only`).
 """
 
@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -25,7 +26,9 @@ logger = logging.getLogger("studio.docs_rag")
 GODOT_4_8_SYSTEM_RULES = """STRICT GODOT 4.8 CODING RULES:
 1. ALWAYS use '#' for all comments. NEVER use bare string literals as comments (Godot 4.8 parser errors on bare strings).
 2. Use strict Godot 4.x / 4.8 syntax only (e.g. `@export`, `@onready`, `super()`, `CharacterBody3D`, `move_and_slide()`, `Callable`, `Tween`). Never use Godot 3 APIs (`KinematicBody`, `Spatial`, `yield`, `OS.window_size`).
-3. Prefer native Godot 4.8 capabilities where relevant:
+3. RigidBody3D continuous collision detection is a boolean property `continuous_cd = true` (NEVER use `CCD_MODE_CAST_RAY` — that constant does not exist on RigidBody3D).
+4. NEVER reference external font files like `res://assets/fonts/default_font.tres` unless you explicitly created them; use Godot's built-in default font with `theme_override_font_sizes/font_size`.
+5. Prefer native Godot 4.8 capabilities where relevant:
    - `Trail3D` for nitro, tracers, and motion ribbons.
    - Screen-Space Contact Shadows in `WorldEnvironment`.
    - Auto Font Sizing on `Label` / `RichTextLabel`.
@@ -34,7 +37,7 @@ GODOT_4_8_SYSTEM_RULES = """STRICT GODOT 4.8 CODING RULES:
    - `RigidBody3D.get_velocity_at_position()` for drift/impact telemetry.
    - Compatibility Renderer `Decal` nodes for tire skids and impacts.
    - `ASTC 6x6` mobile texture compression settings.
-4. Keep scripts self-contained, type-annotated, null-safe, and free of placeholder `pass` stubs.
+6. Keep scripts self-contained, type-annotated, null-safe, and free of placeholder `pass` stubs.
 """
 
 PRIORITY_CLASSES = {
@@ -79,6 +82,7 @@ class GodotDocsRAG:
             conn.commit()
 
     def extract_xml_docs(self) -> int:
+        """Run `godot --doctool ./docs_xml --no-docbase` to dump live 4.8 XML API docs."""
         self.docs_xml_dir.mkdir(parents=True, exist_ok=True)
         cmd = [self.godot_bin, "--headless", "--doctool", str(self.docs_xml_dir), "--no-docbase"]
         try:
@@ -125,6 +129,7 @@ class GodotDocsRAG:
         return name, "\n".join(md)
 
     def build_index(self, include_all_classes: bool = False) -> int:
+        """Parse extracted XML docs, embed priority classes, and cache in SQLite."""
         xml_files = sorted(self.docs_xml_dir.rglob("*.xml"))
         if not xml_files:
             self.extract_xml_docs()
@@ -164,6 +169,7 @@ class GodotDocsRAG:
         return len(chunks)
 
     def query_context(self, query: str, top_k: int = 4, max_chars: int = 6500) -> str:
+        """Retrieve top 3-5 relevant Godot 4.8 class snippets (<2K tokens)."""
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute("SELECT class_name, content, embedding FROM doc_chunks").fetchall()
         if not rows:
@@ -203,6 +209,7 @@ class GodotDocsRAG:
         return "\n\n".join(selected)
 
     def check_script_compile(self, project_dir: str | Path, script_rel_path: str | None = None) -> tuple[bool, str]:
+        """Hard Compiler Gate: run Godot 4.8 `--headless --check-only` on the project/script."""
         proj = Path(project_dir)
         cmd = [self.godot_bin, "--headless", "--path", str(proj), "--check-only"]
         if script_rel_path:

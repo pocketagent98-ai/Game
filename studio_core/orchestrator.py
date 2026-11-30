@@ -1,11 +1,11 @@
-"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, Checkpointing & Compliance Gate.
+"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, Checkpointing, 3-Min Showcase & Compliance Gate.
 
 Stages:
   0: Clean-Room Market Intel (`competitor_intel.py`: REA ephemeral scan + Replica reviews/brand)
   1: Research & Master Blueprint (`research_architect.py`)
   2: 45-Car Blender Factory, 3D Props & Original Audio Pipeline (`asset_pipeline.py`)
   3: Core Godot 4.8 Build & Fresh Code Shield (`docs_rag.py` + `game_builder.py`)
-  4: Virtual Screen E2E Playtest + 3-Layer Vision QA & Polish (`runner_env.py` + `qa_vision.py`)
+  4: Virtual Screen E2E Playtest + 3-Layer Vision QA & Polish + Final 3-Minute Showcase Video (`runner_env.py` + `qa_vision.py`)
   5: Pre-Export Cleanup, Mandatory `sweep.py` + `listing.py` Gate & Android APK/AAB Export (`exporter.py`)
 """
 
@@ -104,13 +104,15 @@ def main() -> None:
     exporter = AndroidExporter(runner=runner, godot_bin=args.godot_bin)
 
     start_stage = args.resume_from_stage
+    if start_stage > 1 and not (workspace_dir / "design" / "architecture.json").is_file():
+        logger.warning(
+            "[Orchestrator] Requested resume_from_stage=%d but workspace/design/architecture.json is absent; auto-falling back to Stage 1.",
+            start_stage,
+        )
+        start_stage = 1
     effective_mode = args.input_mode
 
-    # Safety guard: if resuming > 1 without restored design files, start cleanly from Stage 1
-    if start_stage > 1 and not (workspace_dir / "design" / "architecture.json").is_file():
-        logger.warning("[Orchestrator] Checkpoint design files not present on runner; starting cleanly from Stage 1.")
-        start_stage = 1
-
+    # Stage 0: Clean-Room Competitor Intel (REA + Replica)
     if args.input_mode == "competitor_re" and start_stage <= 1:
         intel_summary = intel.run(
             reference_package_id=args.reference_package_id,
@@ -121,6 +123,7 @@ def main() -> None:
         save_checkpoint(state_file, 0, "competitor_clean_room_intel", intel_summary)
         effective_mode = "research"
 
+    # Stage 1: Research & Master Blueprint
     if start_stage <= 1:
         blueprint = architect.generate_master_blueprint(
             input_mode=effective_mode,
@@ -132,6 +135,7 @@ def main() -> None:
     else:
         blueprint = load_blueprint_from_disk(workspace_dir, args.genre)
 
+    # Stage 2: 45-Car Factory, 3D Props & Original Audio
     assets_report_file = workspace_dir / "design" / "assets_report.json"
     if start_stage <= 2:
         assets_report = assets.run(blueprint["assets_manifest"], game_dir, genre=blueprint["genre"])
@@ -144,12 +148,14 @@ def main() -> None:
             else {"models": [], "sfx": [], "bgm_tracks": [], "voices": []}
         )
 
+    # Stage 3: Fresh Code Shield RAG + Core Build
     if start_stage <= 3:
         indexed = docs_rag.build_index(include_all_classes=False)
         logger.info("[Orchestrator] Indexed %d Godot 4.8 API classes for RAG", indexed)
         build_summary = builder.build_project(blueprint, assets_report, workspace_dir)
         save_checkpoint(state_file, 3, "core_build", build_summary)
 
+    # Stage 4: Virtual Screen E2E Playtest + 3-Layer Vision QA & Polish + Final 3-Minute Showcase Video
     if start_stage <= 4:
         qa_summary = qa_vision.run_qa_polish_loop(
             game_dir=game_dir,
@@ -157,8 +163,20 @@ def main() -> None:
             genre=blueprint["genre"],
             max_rounds=args.max_polish_rounds,
         )
+        logger.info("[Orchestrator] Recording final 3+ minute full walkthrough showcase video (qa_preview.mp4)...")
+        showcase = runner.run_e2e_playtest(
+            game_dir=game_dir,
+            qa_outputs_dir=qa_outputs_dir,
+            genre=blueprint["genre"],
+            fps=15,
+            max_frames=3100,
+            long_preview=True,
+        )
+        qa_summary["showcase_video_mp4"] = showcase.get("preview_mp4", "")
+        qa_summary["showcase_video_mb"] = showcase.get("preview_mp4_mb", 0.0)
         save_checkpoint(state_file, 4, "e2e_qa_and_polish", qa_summary)
 
+    # Stage 5: Strip Playtest Bots -> Mandatory Compliance Sweep -> Play Store Listing -> Android Export
     if start_stage <= 5:
         runner.strip_playtest_harness(game_dir)
         sweep_report = run_compliance_sweep(game_dir)

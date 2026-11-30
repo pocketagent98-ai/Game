@@ -3,8 +3,8 @@
 Runs Godot 4.8 with full GUI rendering on GitHub Actions free runners using:
 - `xvfb-run -a -s "-screen 0 1280x720x24"`
 - `LIBGL_ALWAYS_SOFTWARE=1` (OpenGL3 Compatibility driver; optional Lavapipe Vulkan switch)
-- `--write-movie ./qa_outputs/raw_playtest.avi --fixed-fps 30 --quit-after 900`
-- `ffmpeg` transcoding to compact `qa_outputs/qa_preview.mp4`
+- `--write-movie ./qa_outputs/raw_playtest.avi`
+- `ffmpeg` transcoding to compact mobile-friendly `qa_outputs/qa_preview.mp4`
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ class VirtualRunnerEnv:
         self.use_lavapipe_vulkan = use_lavapipe_vulkan
 
     def inject_playtest_harness(self, game_dir: Path) -> None:
+        """Copy `playtest_bots/` into the game workspace and register `E2EFlowBot` autoload."""
         src = self.repo_root / "playtest_bots"
         dst = game_dir / "playtest_bots"
         if dst.exists():
@@ -52,6 +53,7 @@ class VirtualRunnerEnv:
             proj_file.write_text(text, encoding="utf-8")
 
     def strip_playtest_harness(self, game_dir: Path) -> None:
+        """Pre-export cleanup: remove `playtest_bots/` and test autoload from `project.godot`."""
         dst = game_dir / "playtest_bots"
         if dst.exists():
             shutil.rmtree(dst)
@@ -71,16 +73,22 @@ class VirtualRunnerEnv:
         genre: str,
         fps: int = 30,
         max_frames: int = 900,
+        long_preview: bool = False,
     ) -> dict[str, Any]:
+        """Boot the game under Xvfb + Mesa, record Movie Maker AVI, and transcode to MP4."""
         qa_outputs_dir.mkdir(parents=True, exist_ok=True)
         (qa_outputs_dir / "screens").mkdir(parents=True, exist_ok=True)
         raw_avi = qa_outputs_dir / "raw_playtest.avi"
         preview_mp4 = qa_outputs_dir / "qa_preview.mp4"
 
+        if raw_avi.exists():
+            raw_avi.unlink(missing_ok=True)
+
         self.inject_playtest_harness(game_dir)
 
         env = os.environ.copy()
         env["STUDIO_GENRE"] = genre
+        env["STUDIO_LONG_PREVIEW"] = "1" if long_preview else "0"
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         env["GALLIUM_DRIVER"] = "llvmpipe"
         if self.use_lavapipe_vulkan:
@@ -104,8 +112,14 @@ class VirtualRunnerEnv:
             str(max_frames),
         ]
 
-        logger.info("[Runner] Launching Godot 4.8 Movie Maker playtest...")
-        proc = subprocess.run(godot_cmd, env=env, capture_output=True, text=True, timeout=240, check=False)
+        timeout_sec = 600 if long_preview else 240
+        logger.info(
+            "[Runner] Launching Godot 4.8 Movie Maker playtest (fps=%d, max_frames=%d, long_preview=%s)...",
+            fps,
+            max_frames,
+            long_preview,
+        )
+        proc = subprocess.run(godot_cmd, env=env, capture_output=True, text=True, timeout=timeout_sec, check=False)
 
         mp4_ok = False
         if raw_avi.is_file() and raw_avi.stat().st_size > 1024:
@@ -114,6 +128,8 @@ class VirtualRunnerEnv:
                 "-y",
                 "-i",
                 str(raw_avi),
+                "-vf",
+                "scale=960:540",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -126,8 +142,14 @@ class VirtualRunnerEnv:
                 "+faststart",
                 str(preview_mp4),
             ]
-            ff = subprocess.run(ff_cmd, capture_output=True, text=True, timeout=120, check=False)
+            ff = subprocess.run(ff_cmd, capture_output=True, text=True, timeout=240, check=False)
             mp4_ok = ff.returncode == 0 and preview_mp4.is_file()
+            if mp4_ok:
+                raw_avi.unlink(missing_ok=True)
+                logger.info(
+                    "[Runner] Encoded qa_preview.mp4 (%.2f MB)",
+                    preview_mp4.stat().st_size / (1024 * 1024),
+                )
 
         telemetry_path = qa_outputs_dir / "telemetry.json"
         telemetry: dict[str, Any] = {}
@@ -144,6 +166,7 @@ class VirtualRunnerEnv:
             "stderr_tail": proc.stderr[-1200:],
             "raw_avi_exists": raw_avi.is_file(),
             "preview_mp4": str(preview_mp4) if mp4_ok else "",
+            "preview_mp4_mb": round(preview_mp4.stat().st_size / (1024 * 1024), 2) if mp4_ok else 0.0,
             "screens": [str(p) for p in screens],
             "telemetry": telemetry,
         }
