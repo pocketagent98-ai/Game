@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.3.0",
+  "schema_version": "2.0.0",
   "hard_blocklist": [
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -15,41 +15,119 @@
     "gemini-2.0-*"
   ],
   "models": {
-    "gemma-4-31b-it": {
-      "role": "primary_deep_coder_architect",
+    "moonshotai/kimi-k3.1-pro": {
+      "provider": "nvidia",
+      "role": "flagship_architect_3d",
       "rpm": 30,
-      "tpm": 16000,
-      "rpd": 14400,
-      "max_input_tokens": 5500,
-      "safe_tpm_budget": 14500,
-      "thinking_level": "high",
+      "rpd": 5000,
+      "max_input_tokens": 32000,
+      "max_output_tokens": 4096,
+      "timeout_s": 180.0,
       "supports_search": false,
       "supports_vision": true
     },
-    "gemma-4-26b-a4b-it": {
-      "role": "primary_fast_coder_architect",
+    "nvidia/nemotron-3-ultra-550b-a55b": {
+      "provider": "nvidia",
+      "role": "flagship_reasoning_coder",
       "rpm": 30,
-      "tpm": 16000,
-      "rpd": 14400,
-      "max_input_tokens": 5500,
-      "safe_tpm_budget": 14500,
-      "thinking_level": "high",
+      "rpd": 10000,
+      "max_input_tokens": 32000,
+      "max_output_tokens": 4096,
+      "timeout_s": 60.0,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "mistralai/mistral-large-4-1t-a52b": {
+      "provider": "nvidia",
+      "role": "flagship_1t_coding_vision",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 32000,
+      "max_output_tokens": 4096,
+      "timeout_s": 60.0,
       "supports_search": false,
       "supports_vision": true
+    },
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": {
+      "provider": "nvidia",
+      "role": "flagship_120b_vision_qa",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 24000,
+      "max_output_tokens": 2048,
+      "timeout_s": 45.0,
+      "supports_search": false,
+      "supports_vision": true
+    },
+    "nvidia/nemotron-3.5-lightning-30b-a3b": {
+      "provider": "nvidia",
+      "role": "fast_reasoning_coder",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 24000,
+      "max_output_tokens": 4096,
+      "timeout_s": 45.0,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": {
+      "provider": "nvidia",
+      "role": "fast_ui_reasoning",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 24000,
+      "max_output_tokens": 3072,
+      "timeout_s": 40.0,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "poolside/laguna-xs-2.1": {
+      "provider": "nvidia",
+      "role": "ultra_fast_coder",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 16000,
+      "max_output_tokens": 2048,
+      "timeout_s": 30.0,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "nvidia/nemotron-3.5-bolt-e4b": {
+      "provider": "nvidia",
+      "role": "ultra_fast_gatekeeper",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 16000,
+      "max_output_tokens": 2048,
+      "timeout_s": 30.0,
+      "supports_search": false,
+      "supports_vision": false
+    },
+    "stepfun-ai/step-5-preview": {
+      "provider": "nvidia",
+      "role": "reasoning_backup",
+      "rpm": 30,
+      "rpd": 10000,
+      "max_input_tokens": 24000,
+      "max_output_tokens": 3072,
+      "timeout_s": 45.0,
+      "supports_search": false,
+      "supports_vision": false
     },
     "gemini-2.5-flash": {
-      "role": "auto_researcher",
+      "provider": "gemini",
+      "role": "auto_researcher_search",
       "rpm": 5,
       "tpm": 250000,
       "rpd": 20,
-      "search_rpd": 1500,
       "max_input_tokens": 100000,
       "safe_tpm_budget": 220000,
       "supports_search": true,
       "supports_vision": true
     },
     "gemini-robotics-er-2-preview": {
-      "role": "spatial_ui_inspector",
+      "provider": "gemini",
+      "role": "spatial_ui_fallback",
       "rpm": 5,
       "tpm": 250000,
       "rpd": 20,
@@ -59,7 +137,8 @@
       "supports_vision": true
     },
     "gemini-3.5-flash-lite": {
-      "role": "vision_qa_and_backup",
+      "provider": "gemini",
+      "role": "gemini_backup",
       "rpm": 15,
       "tpm": 250000,
       "rpd": 500,
@@ -69,7 +148,8 @@
       "supports_vision": true
     },
     "gemini-3.1-flash-lite": {
-      "role": "vision_qa_and_backup",
+      "provider": "gemini",
+      "role": "gemini_backup",
       "rpm": 15,
       "tpm": 250000,
       "rpd": 500,
@@ -78,17 +158,8 @@
       "supports_search": false,
       "supports_vision": true
     },
-    "gemini-3.8-flash": {
-      "role": "escalation_coder",
-      "rpm": 5,
-      "tpm": 250000,
-      "rpd": 20,
-      "max_input_tokens": 100000,
-      "safe_tpm_budget": 220000,
-      "supports_search": false,
-      "supports_vision": true
-    },
     "gemini-embedding-2": {
+      "provider": "gemini",
       "role": "docs_embedding",
       "rpm": 100,
       "tpm": 30000,
@@ -97,6 +168,7 @@
       "safe_tpm_budget": 27000
     },
     "lyria-realtime": {
+      "provider": "gemini",
       "role": "bgm_generator",
       "rpm": 15,
       "tpm": 50000,
@@ -105,6 +177,7 @@
       "safe_tpm_budget": 45000
     },
     "gemini-3.8-flash-lite-tts": {
+      "provider": "gemini",
       "role": "voice_tts",
       "rpm": 3,
       "tpm": 10000,
@@ -113,14 +186,7 @@
       "safe_tpm_budget": 9000
     },
     "gemini-3.8-flash-tts": {
-      "role": "voice_tts",
-      "rpm": 3,
-      "tpm": 10000,
-      "rpd": 10,
-      "max_input_tokens": 2000,
-      "safe_tpm_budget": 9000
-    },
-    "gemini-3.1-flash-tts": {
+      "provider": "gemini",
       "role": "voice_tts",
       "rpm": 3,
       "tpm": 10000,
@@ -129,6 +195,7 @@
       "safe_tpm_budget": 9000
     },
     "gemini-2.5-flash-tts": {
+      "provider": "gemini",
       "role": "voice_tts",
       "rpm": 3,
       "tpm": 10000,
@@ -139,47 +206,39 @@
   },
   "pools": {
     "chief_architect": [
-      "gemma-4-31b-it",
-      "gemma-4-26b-a4b-it"
+      "moonshotai/kimi-k3.1-pro",
+      "nvidia/nemotron-3-ultra-550b-a55b"
     ],
     "auto_researcher": [
       "gemini-2.5-flash"
     ],
     "workflow_orchestrator": [
-      "gemma-4-26b-a4b-it",
-      "gemma-4-31b-it"
+      "nvidia/nemotron-3-ultra-550b-a55b",
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
     ],
     "code_core": [
-      "gemma-4-31b-it",
-      "gemma-4-26b-a4b-it"
+      "nvidia/nemotron-3-ultra-550b-a55b",
+      "mistralai/mistral-large-4-1t-a52b"
     ],
     "code_ui_config": [
-      "gemma-4-26b-a4b-it",
-      "gemma-4-31b-it"
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+      "poolside/laguna-xs-2.1"
     ],
     "gatekeeper": [
-      "gemma-4-26b-a4b-it",
-      "gemini-3.5-flash-lite"
+      "nvidia/nemotron-3.5-bolt-e4b",
+      "poolside/laguna-xs-2.1"
     ],
     "escalation_coder": [
-      "gemma-4-31b-it",
-      "gemma-4-26b-a4b-it"
+      "moonshotai/kimi-k3.1-pro",
+      "nvidia/nemotron-3-ultra-550b-a55b"
     ],
     "spatial_inspector": [
-      "gemini-robotics-er-2-preview",
-      "gemini-3.5-flash-lite"
+      "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "mistralai/mistral-large-4-1t-a52b"
     ],
     "video_qa_critic": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite"
-    ],
-    "live_observer": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite"
-    ],
-    "live_deep_fallback": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite"
+      "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "mistralai/mistral-large-4-1t-a52b"
     ],
     "embeddings": [
       "gemini-embedding-2"
@@ -190,40 +249,49 @@
     "tts": [
       "gemini-3.8-flash-lite-tts",
       "gemini-3.8-flash-tts",
-      "gemini-3.1-flash-tts",
       "gemini-2.5-flash-tts"
     ]
   },
   "fallbacks": {
     "chief_architect": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite"
+      "mistralai/mistral-large-4-1t-a52b",
+      "stepfun-ai/step-5-preview",
+      "gemini-3.5-flash-lite"
     ],
     "auto_researcher": [
-      "gemma-4-26b-a4b-it",
+      "nvidia/nemotron-3-ultra-550b-a55b",
       "gemini-3.5-flash-lite"
     ],
     "workflow_orchestrator": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite"
-    ],
-    "code_core": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite",
-      "gemini-3.8-flash"
-    ],
-    "code_ui_config": [
-      "gemini-3.1-flash-lite",
+      "mistralai/mistral-large-4-1t-a52b",
       "gemini-3.5-flash-lite"
     ],
-    "escalation_coder": [
+    "code_core": [
+      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "stepfun-ai/step-5-preview",
       "gemini-3.5-flash-lite",
-      "gemini-3.8-flash"
-    ],
-    "live_observer": [
       "gemini-3.1-flash-lite"
     ],
-    "live_deep_fallback": [
+    "code_ui_config": [
+      "nvidia/nemotron-3.5-bolt-e4b",
+      "nvidia/nemotron-3-ultra-550b-a55b",
+      "gemini-3.1-flash-lite"
+    ],
+    "gatekeeper": [
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite"
+    ],
+    "escalation_coder": [
+      "mistralai/mistral-large-4-1t-a52b",
+      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "gemini-3.5-flash-lite"
+    ],
+    "spatial_inspector": [
+      "gemini-robotics-er-2-preview",
+      "gemini-3.5-flash-lite"
+    ],
+    "video_qa_critic": [
+      "gemini-3.5-flash-lite",
       "gemini-3.1-flash-lite"
     ]
   }

@@ -1,0 +1,255 @@
+name: Autonomous Godot 4.8 Game Studio
+
+on:
+  workflow_dispatch:
+    inputs:
+      input_mode:
+        description: "Input mode: competitor_re (Stage 0 REA+Replica), research (input/research.md), or prompt"
+        required: true
+        default: "competitor_re"
+        type: choice
+        options:
+          - competitor_re
+          - research
+          - prompt
+      reference_package_id:
+        description: "Play Store URL or Android package ID for ephemeral clean-room analysis"
+        required: false
+        default: "com.doodle.turboracing3d"
+        type: string
+      run_direct_apk_re:
+        description: "Run ephemeral direct-APK metadata inspection (auto-wiped immediately)"
+        required: true
+        default: true
+        type: boolean
+      target_apk_url:
+        description: "Optional direct APK/XAPK fallback URL if APKPure mirror is rate-limited"
+        required: false
+        default: ""
+        type: string
+      game_prompt:
+        description: "Short game concept (used only when input_mode=prompt)"
+        required: false
+        default: ""
+        type: string
+      genre:
+        description: "Target genre blueprint"
+        required: true
+        default: "racing_3d"
+        type: choice
+        options:
+          - racing_3d
+          - auto
+          - puzzle_2d_3d
+          - combat_tps_3d
+          - endless_arcade
+      godot_version:
+        description: "Godot 4.8 version tag (e.g. 4.8-stable or 4.8-rc1)"
+        required: true
+        default: "4.8-stable"
+        type: string
+      resume_from_stage:
+        description: "Stage to start or resume from (0-5)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "0"
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+      max_polish_rounds:
+        description: "Maximum 3-Layer Vision QA polish rounds (1-4)"
+        required: true
+        default: "4"
+        type: string
+  push:
+    paths:
+      - "input/prompt.txt"
+      - "input/research.md"
+
+permissions:
+  contents: read
+
+jobs:
+  build-game:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Required Secrets
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$NVIDIA_API_KEY" ] && [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::Neither NVIDIA_API_KEY nor GEMINI_API_KEY is configured."
+            exit 1
+          fi
+          echo "Secrets verified (NVIDIA + Gemini Hybrid Studio Ready)."
+
+      - name: Install System Dependencies (Xvfb, Mesa, FFmpeg, Blender, Java)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            xvfb mesa-utils libgl1-mesa-dri libglu1-mesa libvulkan1 mesa-vulkan-drivers \
+            ffmpeg blender openjdk-17-jdk-headless unzip wget curl jq
+
+      - name: Install Ephemeral Inspection Tools (apkeep + apktool)
+        if: ${{ inputs.run_direct_apk_re == true || inputs.input_mode == 'competitor_re' }}
+        run: |
+          set -e
+          sudo apt-get install -y --no-install-recommends apktool || true
+          mkdir -p "$HOME/.local/bin"
+          APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest" \
+            | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
+          if [ -n "$APKEEP_URL" ]; then
+            wget -q "$APKEEP_URL" -O /tmp/apkeep_bin
+            chmod +x /tmp/apkeep_bin
+            mv /tmp/apkeep_bin "$HOME/.local/bin/apkeep"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Set Up Python 3.11 & Studio Dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python Packages + Optional Mirage (Cactus Compute)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install cactus-compute || echo "cactus-compute wheel unavailable on this runner; PIL fallback active."
+
+      - name: Auto-Resolve & Install Godot 4.8 Binary + Android Export Templates
+        env:
+          REQ_VERSION: ${{ inputs.godot_version || '4.8-stable' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/godot/export_templates"
+
+          resolve_tag() {
+            local desired="$1"
+            for repo in "godotengine/godot-builds" "godotengine/godot"; do
+              local url="https://api.github.com/repos/${repo}/releases/tags/${desired}"
+              if curl -fsSL "$url" | jq -e '.assets | length > 0' >/dev/null 2>&1; then
+                echo "${repo}|${desired}"
+                return 0
+              fi
+            done
+            local latest
+            latest=$(curl -fsSL "https://api.github.com/repos/godotengine/godot-builds/releases?per_page=30" \
+              | jq -r '[.[] | select(.tag_name | startswith("4.8"))][0].tag_name // empty')
+            if [ -n "$latest" ]; then
+              echo "godotengine/godot-builds|${latest}"
+              return 0
+            fi
+            echo "::error::Could not resolve Godot 4.8 release binary."
+            exit 1
+          }
+
+          RESOLVED=$(resolve_tag "$REQ_VERSION")
+          REPO="${RESOLVED%%|*}"
+          TAG="${RESOLVED##*|}"
+          echo "Resolved Godot 4.8 release: ${REPO} @ ${TAG}"
+
+          REL_JSON=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")
+          LINUX_URL=$(echo "$REL_JSON" | jq -r '.assets[] | select(.name | test("linux\\.x86_64\\.zip$")) | .browser_download_url' | head -n 1)
+          TPZ_URL=$(echo "$REL_JSON" | jq -r '.assets[] | select(.name | test("export_templates\\.tpz$")) | .browser_download_url' | head -n 1)
+
+          wget -q "$LINUX_URL" -O /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot_bin
+          GODOT_EXE=$(find /tmp/godot_bin -maxdepth 2 -type f -name "Godot_*linux.x86_64" | head -n 1)
+          chmod +x "$GODOT_EXE"
+          mv "$GODOT_EXE" "$HOME/.local/bin/godot"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          if [ -n "$TPZ_URL" ]; then
+            wget -q "$TPZ_URL" -O /tmp/templates.tpz
+            TPL_DIR="$HOME/.local/share/godot/export_templates/${TAG/-/.}"
+            mkdir -p "$TPL_DIR"
+            unzip -q /tmp/templates.tpz -d /tmp/tpl_extract
+            mv /tmp/tpl_extract/templates/* "$TPL_DIR/" || true
+          fi
+          "$HOME/.local/bin/godot" --version
+
+      - name: Restore Previous Checkpoint (if resuming)
+        if: ${{ (inputs.resume_from_stage || '1') != '1' && (inputs.resume_from_stage || '1') != '0' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: studio-checkpoint-workspace
+          path: .
+
+      - name: Run Autonomous Godot 4.8 Game Studio Orchestrator
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GODOT_ENCRYPTION_KEY: ${{ secrets.GODOT_ENCRYPTION_KEY }}
+        run: |
+          python3 -m studio_core.orchestrator \
+            --input-mode "${{ inputs.input_mode || 'competitor_re' }}" \
+            --reference-package-id "${{ inputs.reference_package_id || 'com.doodle.turboracing3d' }}" \
+            --run-direct-apk-re "${{ inputs.run_direct_apk_re }}" \
+            --target-apk-url "${{ inputs.target_apk_url || '' }}" \
+            --game-prompt "${{ inputs.game_prompt || '' }}" \
+            --genre "${{ inputs.genre || 'racing_3d' }}" \
+            --resume-from-stage "${{ inputs.resume_from_stage || '1' }}" \
+            --max-polish-rounds "${{ inputs.max_polish_rounds || '4' }}" \
+            --godot-bin godot \
+            --blender-bin blender
+
+      - name: Mandatory Ephemeral RE Cleanup (Always)
+        if: always()
+        run: |
+          rm -rf /tmp/ephemeral_re /tmp/apkeep_bin
+          echo "Verified /tmp/ephemeral_re permanently deleted."
+
+      - name: Upload Stage Checkpoint & Clean-Room Research
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-checkpoint-workspace
+          path: |
+            state/checkpoint.json
+            workspace/design/
+            replica/
+          if-no-files-found: ignore
+
+      - name: Upload Lightweight 3-Min Gameplay Video Only (~3.5 MB for Mobile)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-preview-video
+          path: |
+            qa_outputs/qa_preview.mp4
+            qa_outputs/craft_check_report.json
+          if-no-files-found: ignore
+
+      - name: Upload Game Build, Project ZIP & QA Deliverables
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: autonomous-game-deliverables
+          path: |
+            build/*.apk
+            build/*.aab
+            build/godot_project.zip
+            build/play_store_listing.json
+            qa_outputs/qa_preview.mp4
+            qa_outputs/screens/*.png
+            qa_outputs/polish_report.md
+            qa_outputs/telemetry.json
+            qa_outputs/craft_check_report.json
+          if-no-files-found: warn

@@ -1,28 +1,26 @@
-"""3-Layer Visual QA & Commercial Polish Loop (Max 4 Rounds).
+"""3-Layer Visual QA & Commercial Polish Loop (V2.0 — NVIDIA 120B VL + Mistral 1T Vision + Gemini Fallback).
 
 - Layer 1: Zero-cost local CPU Smoke Filter (`Mirage` by Cactus Compute, Apache-2.0)
   with graceful PIL brightness/variance fallback.
-- Layer 2: 3D Spatial & Mobile UI Layout Gate (`gemini-robotics-er-2-preview`).
-- Layer 3: Full Video QA & Commercial Play Store Critic (`gemini-3.5-flash-lite` /
-  `gemini-3.1-flash-lite` + `gemini-3.8-live` UI-Flow Observer).
-- Progression Gate (`gemini-decision-1` -> fallback `gemini-3.5-flash-lite`):
-  continues until BOTH `gameplay_score >= 8.5` AND `ui_ux_score >= 8.5` (or max rounds).
+- Layer 2: 3D Spatial & Mobile UI Ergonomics (`nvidia/nemotron-3.5-super-vl-120b-a12b` ->
+  `mistralai/mistral-large-4-1t-a52b` -> `gemini-robotics-er-2-preview`).
+- Layer 3: Full Rendered Screens & Commercial Play Store Critic (`nemotron-3.5-super-vl-120b-a12b` ->
+  `mistral-large-4-1t-a52b` -> `gemini-3.5-flash-lite`).
+- Progression Gate (`nvidia/nemotron-3.5-bolt-e4b` -> `poolside/laguna-xs-2.1`): continues until
+  BOTH `gameplay_score >= 8.5` AND `ui_ux_score >= 8.5` (or max rounds reached).
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from google.genai import types
 from PIL import Image
 
 from studio_core.game_builder import GameBuilder
-from studio_core.live_client import LiveAPIClient
 from studio_core.router import ModelRouter
 from studio_core.runner_env import VirtualRunnerEnv
 
@@ -31,8 +29,8 @@ logger = logging.getLogger("studio.qa_vision")
 COMMERCIAL_RUBRIC = """Evaluate this Godot 4.8 mobile game against our 10-point Play Store Commercial Rubric:
 1. Visual Polish: ACES Tonemapping, Contact Shadows (4.8), Bloom/Glow, Fog, PBR speculars, Trail3D, Decals.
 2. Game Feel (Juice): Dynamic camera FOV/tilt, micro screen-shake, hit/drift particles, responsive audio feedback.
-3. Play Store UI/UX: Clean high-contrast typography, Godot 4.8 Auto Font Sizing, Theme Sounds, zero clipping,
-   safe-area notch clearance, thumb-reachable touch controls, smooth 8-screen flow.
+3. Play Store UI/UX: Clean high-contrast typography, Godot 4.8 Auto Font Sizing, zero clipping,
+   safe-area notch clearance, thumb-reachable touch controls, smooth screen flow.
 Return strict JSON:
 {
   "gameplay_score": 0.0-10.0,
@@ -56,9 +54,9 @@ class VisionQAPipeline:
         self.router = router
         self.runner = runner
         self.builder = builder
-        self.live_client = LiveAPIClient(router=router)
 
     def layer1_local_smoke_filter(self, screen_paths: list[Path]) -> dict[str, Any]:
+        """Layer 1: Cactus Compute Mirage local CPU vision filter with PIL fallback."""
         mirage_model = None
         engine_used = "pil_fallback"
         try:
@@ -82,7 +80,7 @@ class VisionQAPipeline:
             desc = ""
             if mirage_model is not None:
                 try:
-                    desc = str(mirage_model.describe(str(img_path)))
+                    desc = str(mirage_model.describe(str(img_path), "Describe UI elements and visibility."))
                     if "black screen" in desc.lower() or "completely empty" in desc.lower():
                         is_blank = True
                 except Exception as exc:
@@ -107,10 +105,11 @@ class VisionQAPipeline:
         }
 
     def layer2_spatial_and_ergonomics(self, screen_paths: list[Path]) -> dict[str, Any]:
-        selected = [p for p in screen_paths if any(k in p.name for k in ("03_home", "06_gameplay", "08_result"))]
+        """Layer 2: 3D grounding & mobile touch ergonomics via NVIDIA 120B VL / Gemini Robotics."""
+        selected = [p for p in screen_paths if any(k in p.name for k in ("03_home", "04_garage", "06_gameplay", "08_result"))]
         if not selected:
-            selected = screen_paths[:3]
-        parts = [types.Part.from_bytes(data=p.read_bytes(), mime_type="image/png") for p in selected if p.is_file()]
+            selected = screen_paths[:4]
+        parts = [Image.open(p) for p in selected if p.is_file()]
         if not parts:
             return {"spatial_issues": ["No screenshots available for spatial inspection."], "patches": []}
 
@@ -137,24 +136,12 @@ class VisionQAPipeline:
         screen_paths: list[Path],
         telemetry: dict[str, Any],
     ) -> dict[str, Any]:
-        live_obs = asyncio.run(
-            self.live_client.observe_screen_flow(
-                screen_paths=screen_paths,
-                rubric_prompt="Check UI alignment, Auto Font Sizing, contrast, and zero clipping.",
-            )
-        )
-
-        media_parts: list[Any] = []
-        for p in screen_paths[:8]:
-            if p.is_file():
-                media_parts.append(types.Part.from_bytes(data=p.read_bytes(), mime_type="image/png"))
-        if preview_mp4 and preview_mp4.is_file() and preview_mp4.stat().st_size < 18 * 1024 * 1024:
-            media_parts.append(types.Part.from_bytes(data=preview_mp4.read_bytes(), mime_type="video/mp4"))
-
+        """Layer 3: Full rendered screen suite & commercial Play Store critic via NVIDIA 120B VL."""
+        media_parts: list[Any] = [Image.open(p) for p in screen_paths[:6] if p.is_file()]
         prompt = (
             f"{COMMERCIAL_RUBRIC}\n\n"
-            f"Telemetry:\n{json.dumps(telemetry, indent=2)}\n\n"
-            f"Live Screen-Flow Notes:\n{json.dumps(live_obs, indent=2)[:2500]}"
+            f"Telemetry:\n{json.dumps(telemetry, indent=2)}\n"
+            f"Captured Screens: {[p.name for p in screen_paths]}"
         )
         raw, used = self.router.generate_text(
             pool_name="video_qa_critic",
@@ -164,10 +151,10 @@ class VisionQAPipeline:
         )
         parsed = self.router.extract_json(raw)
         parsed["model_used"] = used
-        parsed["live_observer_fallback"] = live_obs.get("used_rest_fallback", False)
         return parsed
 
     def gate_decision(self, gameplay_score: float, ui_ux_score: float, round_idx: int, max_rounds: int) -> bool:
+        """Gate progression (both scores >= 8.5)."""
         if gameplay_score >= 8.5 and ui_ux_score >= 8.5:
             return True
         if round_idx >= max_rounds:
@@ -190,6 +177,7 @@ class VisionQAPipeline:
         genre: str,
         max_rounds: int = 4,
     ) -> dict[str, Any]:
+        """Run up to `max_rounds` of Playtest -> 3-Layer QA -> Polish Patches."""
         history: list[dict[str, Any]] = []
         final_scores = {"gameplay_score": 0.0, "ui_ux_score": 0.0}
 

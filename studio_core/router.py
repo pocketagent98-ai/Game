@@ -1,16 +1,20 @@
-"""Smart Multi-Model API Router with Official Google GenAI HttpRetryOptions, Gemma 4 High Thinking & Quota Guardrails.
+"""Hybrid NVIDIA NIM + Google GenAI Multi-Model Router (V2.0 — Future-Proof Dynamic Discovery).
 
-Uses the official `google-genai` SDK (v1beta) with:
-- 5-minute HTTP timeout (300,000 ms) so Gemma 4 `thinking_level="high"` completes deep reasoning without 504 timeouts.
-- Built-in SDK `HttpRetryOptions(attempts=5, initial_delay=3.0, max_delay=60.0, http_status_codes=[408, 429, 500, 502, 503, 504])`.
-- Automatic rotation between `gemma-4-31b-it` and `gemma-4-26b-a4b-it` before falling back to Gemini Flash-Lite,
-  protecting Gemini daily quotas.
+Features:
+- Dynamically fetches live models from `GET https://integrate.api.nvidia.com/v1/models` on startup,
+  automatically skipping retired NVIDIA models (zero 404 waste) and supporting future additions.
+- Native OpenAI-compatible NVIDIA NIM calls (text, JSON, reasoning with `max_tokens=4096`, and
+  base64 Vision for `nemotron-3.5-super-vl-120b-a12b` & `mistral-large-4-1t-a52b`) paced safely
+  at <=30 RPM (under NVIDIA's 40 RPM free limit).
+- Seamless multi-tier fallback: NVIDIA Primary -> NVIDIA Backup -> Google Gemini (`google-genai`
+  SDK with `HttpRetryOptions`).
 """
 
 from __future__ import annotations
 
-import asyncio
+import base64
 import fnmatch
+import io
 import json
 import logging
 import os
@@ -22,11 +26,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import requests
 from google import genai
 from google.genai import errors
 from google.genai import types
 
 logger = logging.getLogger("studio.router")
+
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 
 class ModelBlockedError(RuntimeError):
@@ -46,13 +53,14 @@ class ModelUsageWindow:
 
 
 class ModelRouter:
-    """Rate-limit-aware router for Gemma 4 (High Thinking), Gemini, Live API, Lyria, and TTS models."""
+    """Rate-limit-aware hybrid router across NVIDIA NIM (40 RPM free) and Google Gemini."""
 
     def __init__(
         self,
         config_path: str | Path = "config/models.json",
         state_path: str | Path = "state/quota_usage.json",
         api_key: str | None = None,
+        nvidia_api_key: str | None = None,
     ) -> None:
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
@@ -67,28 +75,61 @@ class ModelRouter:
         self._usage: dict[str, ModelUsageWindow] = {}
         self._unavailable_models: set[str] = set()
         self._cooldown_until: dict[str, float] = {}
+        self._nvidia_global_timestamps: deque[float] = deque()
         self._load_rpd_state()
 
-        resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
-        self._has_key = bool(resolved_key)
-        if resolved_key:
+        # 1. Google Gemini Client (used for Search Grounding, Embeddings, TTS & Vision/Code fallback)
+        resolved_gemini_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+        self._has_gemini_key = bool(resolved_gemini_key)
+        if resolved_gemini_key:
             http_opts_kwargs: dict[str, Any] = {
                 "api_version": "v1beta",
-                "timeout": 300 * 1000,  # 5 minutes for Gemma 4 High Thinking
+                "timeout": 120 * 1000,
             }
             if hasattr(types, "HttpRetryOptions"):
                 http_opts_kwargs["retry_options"] = types.HttpRetryOptions(
-                    attempts=5,
-                    initial_delay=3.0,
-                    max_delay=60.0,
+                    attempts=3,
+                    initial_delay=2.0,
+                    max_delay=20.0,
                     http_status_codes=[408, 429, 500, 502, 503, 504],
                 )
             self.client = genai.Client(
-                api_key=resolved_key,
+                api_key=resolved_gemini_key,
                 http_options=types.HttpOptions(**http_opts_kwargs),
             )
         else:
             self.client = None
+
+        # 2. NVIDIA NIM Client (Primary workhorse: 40 RPM free, dynamic catalog discovery)
+        self.nvidia_api_key = (
+            nvidia_api_key
+            or os.environ.get("NVIDIA_API_KEY")
+            or os.environ.get("NVAPI_KEY")
+            or ""
+        ).strip()
+        self._has_nvidia_key = bool(self.nvidia_api_key)
+        self._has_key = self._has_gemini_key or self._has_nvidia_key
+        self.live_nvidia_models: set[str] = set()
+        if self._has_nvidia_key:
+            self._discover_live_nvidia_models()
+
+    def _discover_live_nvidia_models(self) -> None:
+        """Query NVIDIA /v1/models once at startup so retired models are skipped cleanly."""
+        try:
+            resp = requests.get(
+                f"{NVIDIA_BASE_URL}/models",
+                headers={"Authorization": f"Bearer {self.nvidia_api_key}", "Accept": "application/json"},
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                data = resp.json().get("data", [])
+                self.live_nvidia_models = {str(m.get("id", "")).strip() for m in data if m.get("id")}
+                logger.info(
+                    "[Router] Discovered %d live NVIDIA NIM models at startup.",
+                    len(self.live_nvidia_models),
+                )
+        except Exception as exc:
+            logger.warning("[Router] NVIDIA live catalog check skipped (%s); using configured models.", exc)
 
     @staticmethod
     def _utc_day() -> str:
@@ -159,7 +200,7 @@ class ModelRouter:
     def _can_use_today(self, model_name: str) -> bool:
         spec = self.models.get(model_name, {})
         win = self._prune_window(model_name, time.monotonic())
-        return win.rpd_count < int(spec.get("rpd", 10))
+        return win.rpd_count < int(spec.get("rpd", 100))
 
     def _is_in_cooldown(self, model_name: str) -> bool:
         until = self._cooldown_until.get(model_name, 0.0)
@@ -169,34 +210,37 @@ class ModelRouter:
             del self._cooldown_until[model_name]
         return False
 
+    def _wait_nvidia_global_rpm(self, max_rpm: int = 30) -> None:
+        """Enforce safe <=30 RPM globally across all NVIDIA calls (free cap is 40 RPM)."""
+        now = time.monotonic()
+        while self._nvidia_global_timestamps and (now - self._nvidia_global_timestamps[0]) >= 60.0:
+            self._nvidia_global_timestamps.popleft()
+        if len(self._nvidia_global_timestamps) >= max_rpm:
+            wait_s = max(0.5, 60.5 - (now - self._nvidia_global_timestamps[0]))
+            logger.info("[Router] NVIDIA global RPM guard sleeping %.1fs (%d/%d RPM)", wait_s, len(self._nvidia_global_timestamps), max_rpm)
+            time.sleep(wait_s)
+        self._nvidia_global_timestamps.append(time.monotonic())
+
     def _wait_for_budget(self, model_name: str, estimated_tokens: int) -> None:
         spec = self.models[model_name]
+        if spec.get("provider") == "nvidia":
+            self._wait_nvidia_global_rpm(max_rpm=30)
+            return
+
         rpm_limit = int(spec.get("rpm", 5))
         safe_tpm = int(spec.get("safe_tpm_budget", spec.get("tpm", 16000)))
-
         for _ in range(12):
             now = time.monotonic()
             win = self._prune_window(model_name, now)
             used_tpm = sum(tok for _, tok in win.tpm_entries)
             rpm_ok = len(win.rpm_timestamps) < rpm_limit
             tpm_ok = (used_tpm + estimated_tokens) <= safe_tpm or len(win.tpm_entries) == 0
-
             if rpm_ok and tpm_ok:
                 return
-
             sleep_rpm = (60.5 - (now - win.rpm_timestamps[0])) if (not rpm_ok and win.rpm_timestamps) else 0.0
             sleep_tpm = (60.5 - (now - win.tpm_entries[0][0])) if (not tpm_ok and win.tpm_entries) else 0.0
             sleep_sec = max(1.0, min(61.0, max(sleep_rpm, sleep_tpm)))
-            logger.info(
-                "[Router] Micro-sleep %.1fs for %s (RPM=%d/%d, TPM=%d+%d/%d)",
-                sleep_sec,
-                model_name,
-                len(win.rpm_timestamps),
-                rpm_limit,
-                used_tpm,
-                estimated_tokens,
-                safe_tpm,
-            )
+            logger.info("[Router] Micro-sleep %.1fs for %s", sleep_sec, model_name)
             time.sleep(sleep_sec)
 
     def _record_usage(self, model_name: str, tokens_used: int) -> None:
@@ -212,7 +256,7 @@ class ModelRouter:
         if not primary:
             raise ValueError(f"Unknown model pool: {pool_name}")
 
-        if len(primary) > 1:
+        if len(primary) > 1 and not primary[0].startswith("moonshotai/"):
             idx = self._rr_counters.get(pool_name, 0) % len(primary)
             self._rr_counters[pool_name] = idx + 1
             primary = primary[idx:] + primary[:idx]
@@ -222,6 +266,97 @@ class ModelRouter:
         healthy = [m for m in ordered if m not in self._unavailable_models and not self._is_in_cooldown(m)]
         cooled = [m for m in ordered if m not in self._unavailable_models and self._is_in_cooldown(m)]
         return healthy + cooled
+
+    @staticmethod
+    def _encode_media_for_nvidia(media_parts: list[Any]) -> list[dict[str, Any]]:
+        """Convert PIL.Image, Path, or google.genai types.Part image bytes into OpenAI image_url parts."""
+        encoded: list[dict[str, Any]] = []
+        for item in media_parts:
+            try:
+                if hasattr(item, "save"):  # PIL.Image
+                    buf = io.BytesIO()
+                    img = item.convert("RGB")
+                    img.thumbnail((960, 540))
+                    img.save(buf, format="JPEG", quality=82)
+                    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                    encoded.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                elif isinstance(item, Path) and item.is_file() and item.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                    mime = "image/png" if item.suffix.lower() == ".png" else "image/jpeg"
+                    b64 = base64.b64encode(item.read_bytes()).decode("ascii")
+                    encoded.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+                elif hasattr(item, "inline_data") and item.inline_data is not None:
+                    mime = getattr(item.inline_data, "mime_type", "") or ""
+                    raw_bytes = getattr(item.inline_data, "data", None)
+                    if mime.startswith("image/") and raw_bytes:
+                        b64 = base64.b64encode(raw_bytes).decode("ascii")
+                        encoded.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+            except Exception as exc:
+                logger.warning("[Router] Skipped non-image media part for NVIDIA Vision: %s", exc)
+        return encoded
+
+    def _call_nvidia(
+        self,
+        model_name: str,
+        spec: dict[str, Any],
+        prompt: str,
+        system_instruction: str,
+        media_parts: list[Any] | None,
+        temperature: float,
+        json_mode: bool,
+    ) -> str:
+        messages: list[dict[str, Any]] = []
+        sys_text = system_instruction.strip()
+        if json_mode:
+            sys_text = (sys_text + "\nReturn ONLY valid JSON without markdown commentary.").strip()
+        if sys_text:
+            messages.append({"role": "system", "content": sys_text})
+
+        if media_parts and spec.get("supports_vision"):
+            img_parts = self._encode_media_for_nvidia(media_parts)
+            user_content: Any = [{"type": "text", "text": prompt}] + img_parts if img_parts else prompt
+        else:
+            user_content = prompt
+        messages.append({"role": "user", "content": user_content})
+
+        timeout_s = float(spec.get("timeout_s", 45.0))
+        max_tokens = int(spec.get("max_output_tokens", 4096))
+        payload: dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+
+        resp = requests.post(
+            f"{NVIDIA_BASE_URL}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.nvidia_api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json=payload,
+            timeout=(15.0, timeout_s),
+        )
+        if resp.status_code == 404:
+            self._unavailable_models.add(model_name)
+            raise RuntimeError(f"NVIDIA 404 model unavailable: {model_name}")
+        if resp.status_code in (429, 500, 502, 503, 504):
+            self._cooldown_until[model_name] = time.monotonic() + 120.0
+            raise RuntimeError(f"NVIDIA HTTP {resp.status_code}: {resp.text[:180]}")
+        resp.raise_for_status()
+
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"NVIDIA empty choices from {model_name}")
+        msg = choices[0].get("message") or {}
+        content = (msg.get("content") or "").strip()
+        # Strip any inline <think>...</think> blocks if present
+        content = re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.IGNORECASE).strip()
+        if not content:
+            raise RuntimeError(f"NVIDIA empty content from {model_name} (reasoning consumed budget)")
+        return content
 
     def generate_text(
         self,
@@ -234,9 +369,9 @@ class ModelRouter:
         use_search: bool = False,
         max_retries: int = 2,
     ) -> tuple[str, str]:
-        """Generate text/JSON using the specified pool with SDK HttpRetryOptions & Gemma 4 High Thinking."""
-        if not self._has_key or self.client is None:
-            raise RuntimeError("GEMINI_API_KEY is not set in environment.")
+        """Generate text/JSON/Vision across NVIDIA NIM (Primary) and Gemini (Specialized/Fallback)."""
+        if not self._has_key:
+            raise RuntimeError("Neither NVIDIA_API_KEY nor GEMINI_API_KEY is set in environment.")
 
         candidates = self._select_candidates(pool_name)
         last_error: Exception | None = None
@@ -248,29 +383,26 @@ class ModelRouter:
             spec = self.models.get(model_name)
             if not spec:
                 continue
-            if not self._can_use_today(model_name):
-                logger.warning("[Router] %s daily RPD limit reached; trying next candidate.", model_name)
-                continue
 
-            if spec.get("transport") == "websocket":
-                try:
-                    from studio_core.live_client import LiveAPIClient
-
-                    live = LiveAPIClient(router=self)
-                    text = asyncio.run(
-                        live.generate_reasoning_text(
-                            prompt=prompt,
-                            system_instruction=system_instruction,
-                            model_name=model_name,
-                        )
-                    )
-                    return text, model_name
-                except Exception as exc:
-                    logger.warning("[Router] Live fallback %s failed (%s); continuing.", model_name, exc)
-                    last_error = exc
+            provider = spec.get("provider", "gemini")
+            if provider == "nvidia":
+                if not self._has_nvidia_key:
+                    continue
+                if self.live_nvidia_models and model_name not in self.live_nvidia_models:
+                    logger.info("[Router] Skipping retired/absent NVIDIA model: %s", model_name)
+                    self._unavailable_models.add(model_name)
+                    continue
+                if use_search:
+                    continue  # Route Google Search Grounding strictly to Gemini 2.5 Flash
+            else:
+                if not self._has_gemini_key or self.client is None:
                     continue
 
-            max_in = int(spec.get("max_input_tokens", 5500))
+            if not self._can_use_today(model_name):
+                logger.warning("[Router] %s daily RPD limit reached; switching candidate.", model_name)
+                continue
+
+            max_in = int(spec.get("max_input_tokens", 24000))
             safe_prompt = self.truncate_to_token_budget(prompt, max_in)
             est_tokens = self.estimate_tokens(
                 safe_prompt,
@@ -281,6 +413,20 @@ class ModelRouter:
             for attempt in range(max_retries):
                 self._wait_for_budget(model_name, est_tokens)
                 try:
+                    if provider == "nvidia":
+                        out_text = self._call_nvidia(
+                            model_name=model_name,
+                            spec=spec,
+                            prompt=safe_prompt,
+                            system_instruction=system_instruction,
+                            media_parts=media_parts,
+                            temperature=temperature,
+                            json_mode=json_mode,
+                        )
+                        self._record_usage(model_name, est_tokens)
+                        return out_text, model_name
+
+                    # Google Gemini call
                     cfg_kwargs: dict[str, Any] = {"temperature": temperature}
                     if system_instruction:
                         cfg_kwargs["system_instruction"] = system_instruction
@@ -311,48 +457,35 @@ class ModelRouter:
                     out_text = (response.text or "").strip()
                     if out_text:
                         return out_text, model_name
-                    logger.warning("[Router] Empty response from %s; switching candidate.", model_name)
                     break
                 except errors.APIError as e:
                     last_error = e
                     code = getattr(e, "code", None)
-                    logger.warning("[Router] APIError on %s -> Code: %s, Message: %s", model_name, code, getattr(e, "message", str(e)))
+                    logger.warning("[Router] Gemini APIError on %s -> Code: %s", model_name, code)
                     if code in [401, 403]:
                         raise e
                     if code == 404:
-                        logger.warning("[Router] %s returned 404; caching as unavailable for session.", model_name)
                         self._unavailable_models.add(model_name)
-                        break
-                    if code == 400:
-                        logger.warning("[Router] 400 Bad Request on %s; trying next candidate.", model_name)
                         break
                     if code in [429, 500, 502, 503, 504]:
-                        if code in [503, 504] or attempt + 1 >= max_retries:
-                            logger.warning("[Router] %s returned %s after SDK retries; cooling down 180s & switching model.", model_name, code)
-                            self._cooldown_until[model_name] = time.monotonic() + 180.0
-                            break
-                        time.sleep(5.0)
-                    else:
-                        break
-                except Exception as exc:
-                    last_error = exc
-                    err_str = str(exc).lower()
-                    if "404" in err_str or "not_found" in err_str or "not found" in err_str:
-                        self._unavailable_models.add(model_name)
-                        break
-                    if any(tok in err_str for tok in ("503", "504", "500", "unavailable", "timeout", "deadline_exceeded")):
-                        logger.warning("[Router] %s transient timeout/503 (%s); cooling down 180s & switching model.", model_name, exc)
                         self._cooldown_until[model_name] = time.monotonic() + 180.0
                         break
-                    logger.warning("[Router] Model %s error: %s", model_name, exc)
                     break
+                except Exception as exc:
+                    last_error = exc
+                    logger.warning("[Router] %s attempt %d failed: %s", model_name, attempt + 1, exc)
+                    if "404" in str(exc).lower():
+                        self._unavailable_models.add(model_name)
+                        break
+                    if attempt + 1 < max_retries:
+                        time.sleep(2.0)
 
         raise QuotaExhaustedError(f"All candidates failed for pool '{pool_name}': {last_error}")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Embed text chunks using gemini-embedding-2 with 404 session caching."""
-        if not self._has_key or self.client is None:
-            raise RuntimeError("GEMINI_API_KEY is not set in environment.")
+        if not self._has_gemini_key or self.client is None:
+            raise RuntimeError("GEMINI_API_KEY is not set for embeddings.")
 
         candidates = self._select_candidates("embeddings")
         last_error: Exception | None = None
@@ -392,7 +525,7 @@ class ModelRouter:
             raise
 
     def smoke_check(self) -> dict[str, Any]:
-        """Lightweight connectivity + blocklist verification for smoke_test_env.yml."""
+        """Lightweight connectivity + blocklist verification."""
         blocked_ok = False
         try:
             self.assert_not_blocked("gemini-4-neon")
@@ -403,7 +536,9 @@ class ModelRouter:
             "config_loaded": bool(self.models),
             "models_registered": len(self.models),
             "blocklist_enforced": blocked_ok,
-            "api_key_present": self._has_key,
+            "nvidia_key_present": self._has_nvidia_key,
+            "nvidia_live_models_discovered": len(self.live_nvidia_models),
+            "gemini_key_present": self._has_gemini_key,
             "live_ping_ok": False,
             "ping_model": None,
         }
