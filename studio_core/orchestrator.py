@@ -1,11 +1,11 @@
-"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, Checkpointing, 3-Min Showcase & Compliance Gate.
+"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, Checkpointing, 3-Min Showcase, Craft Visual Check & Compliance Gate.
 
 Stages:
   0: Clean-Room Market Intel (`competitor_intel.py`: REA ephemeral scan + Replica reviews/brand)
   1: Research & Master Blueprint (`research_architect.py`)
   2: 45-Car Blender Factory, 3D Props & Original Audio Pipeline (`asset_pipeline.py`)
   3: Core Godot 4.8 Build & Fresh Code Shield (`docs_rag.py` + `game_builder.py`)
-  4: Virtual Screen E2E Playtest + 3-Layer Vision QA & Polish + Final 3-Minute Showcase Video (`runner_env.py` + `qa_vision.py`)
+  4: Virtual Screen E2E Playtest + 3-Layer Vision QA + Final 3-Min Showcase Video + Craft Visual Verifier
   5: Pre-Export Cleanup, Mandatory `sweep.py` + `listing.py` Gate & Android APK/AAB Export (`exporter.py`)
 """
 
@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from skills.craft_check.visual_verifier import run_craft_visual_check
 from skills.replica.listing import generate_play_store_listing
 from skills.replica.sweep import run_compliance_sweep
 from studio_core.asset_pipeline import AssetPipeline
@@ -148,14 +149,14 @@ def main() -> None:
             else {"models": [], "sfx": [], "bgm_tracks": [], "voices": []}
         )
 
-    # Stage 3: Fresh Code Shield RAG + Core Build
+    # Stage 3: Fresh Code Shield RAG + Verified Playable Core + Gemma 4 Build
     if start_stage <= 3:
         indexed = docs_rag.build_index(include_all_classes=False)
         logger.info("[Orchestrator] Indexed %d Godot 4.8 API classes for RAG", indexed)
         build_summary = builder.build_project(blueprint, assets_report, workspace_dir)
         save_checkpoint(state_file, 3, "core_build", build_summary)
 
-    # Stage 4: Virtual Screen E2E Playtest + 3-Layer Vision QA & Polish + Final 3-Minute Showcase Video
+    # Stage 4: Virtual Screen E2E Playtest + 3-Layer Vision QA + Final 3-Min Showcase + Craft Visual Check
     if start_stage <= 4:
         qa_summary = qa_vision.run_qa_polish_loop(
             game_dir=game_dir,
@@ -174,6 +175,8 @@ def main() -> None:
         )
         qa_summary["showcase_video_mp4"] = showcase.get("preview_mp4", "")
         qa_summary["showcase_video_mb"] = showcase.get("preview_mp4_mb", 0.0)
+        craft_report = run_craft_visual_check(router, qa_outputs_dir, showcase.get("telemetry", {}))
+        qa_summary["craft_check"] = craft_report
         save_checkpoint(state_file, 4, "e2e_qa_and_polish", qa_summary)
 
     # Stage 5: Strip Playtest Bots -> Mandatory Compliance Sweep -> Play Store Listing -> Android Export

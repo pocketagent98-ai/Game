@@ -1,10 +1,10 @@
 """Atomic Single-File Godot 4.8 Game Builder with .gd + .tscn Compiler Gates & project.godot Integrity Guard.
 
 - Plans ordered atomic file tasks via workflow_orchestrator.
-- Generates Godot 4.8 scripts/scenes with Fresh Code Shield RAG snippets (<2K tokens).
-- Protects `project.godot` from accidental LLM overwrites (preserving ETC2/ASTC & valid autoloads).
-- Runs `godot --headless --path ./workspace/game --check-only` after every `.gd` file.
-- Runs a real Godot 4.8 headless ResourceLoader check after every `.tscn` file to prevent parse errors.
+- Deploys verified playable 8-screen 3D racing core contract for racing_3d so scenes never get stuck on Splash.
+- Generates additional Godot 4.8 scripts/scenes with Gemma 4 (thinking_level=high) + Fresh Code Shield RAG snippets.
+- Protects `project.godot` and core transition scenes from destructive overwrites.
+- Runs `godot --headless --path ./workspace/game --check-only` after every `.gd` file and ResourceLoader check after `.tscn`.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from studio_core.docs_rag import GODOT_4_8_SYSTEM_RULES, GodotDocsRAG
+from studio_core.racing_scaffold import deploy_verified_racing_core
 from studio_core.router import ModelRouter
 
 logger = logging.getLogger("studio.builder")
@@ -28,6 +29,7 @@ class GameBuilder:
     def __init__(self, router: ModelRouter, docs_rag: GodotDocsRAG) -> None:
         self.router = router
         self.docs_rag = docs_rag
+        self._protected_paths: set[str] = set()
 
     @staticmethod
     def _strip_code_fences(raw: str, res_path: str = "") -> str:
@@ -328,6 +330,16 @@ textures/vram_compression/astc_format=1
         workspace_dir: Path,
     ) -> dict[str, Any]:
         game_dir = workspace_dir / "game"
+        protected_paths: set[str] = set()
+        if blueprint.get("genre") == "racing_3d":
+            protected_paths = set(deploy_verified_racing_core(game_dir, workspace_dir.parent))
+            blueprint["architecture"]["main_scene"] = "res://scenes/ui/01_splash_screen.tscn"
+            blueprint["architecture"]["autoloads"] = [
+                {"name": "SaveManager", "path": "res://scripts/autoload/save_manager.gd"},
+                {"name": "SceneFlow", "path": "res://scripts/autoload/scene_flow.gd"},
+                {"name": "AudioManager", "path": "res://scripts/autoload/audio_manager.gd"},
+            ]
+        self._protected_paths = protected_paths
         self.write_project_godot(
             game_dir=game_dir,
             architecture=blueprint["architecture"],
@@ -344,7 +356,7 @@ textures/vram_compression/astc_format=1
         failed_files: list[str] = []
         for task in tasks:
             res_path = str(task.get("path", "")).strip()
-            if not res_path.startswith("res://") or res_path.endswith("project.godot"):
+            if not res_path.startswith("res://") or res_path.endswith("project.godot") or res_path in protected_paths:
                 continue
             local_path = self._generate_single_file(
                 task=task,
@@ -375,6 +387,7 @@ textures/vram_compression/astc_format=1
         project_ok, project_log = self.docs_rag.check_script_compile(game_dir)
         return {
             "files_generated": len(tasks),
+            "verified_core_files": len(protected_paths),
             "scripts_compiled_ok": compiled_ok,
             "scenes_validated_ok": scenes_ok,
             "failed_files": failed_files,
@@ -388,7 +401,12 @@ textures/vram_compression/astc_format=1
         for patch in patches[:6]:
             res_path = str(patch.get("file", "")).strip()
             instructions = str(patch.get("instructions", "")).strip()
-            if not res_path.startswith("res://") or res_path.endswith("project.godot") or not instructions:
+            if (
+                not res_path.startswith("res://")
+                or res_path.endswith("project.godot")
+                or res_path in getattr(self, "_protected_paths", set())
+                or not instructions
+            ):
                 continue
             local_path = self._res_to_local(res_path, game_dir)
             existing = local_path.read_text(encoding="utf-8") if local_path.is_file() else ""
