@@ -47,7 +47,7 @@
       "supports_vision": false
     },
     "gemma-4-31b-it": {
-      "role": "code_workhorse_fallback",
+      "role": "code_workhorse_primary",
       "rpm": 30,
       "tpm": 16000,
       "rpd": 14400,
@@ -58,7 +58,7 @@
       "supports_vision": true
     },
     "gemma-4-26b-a4b-it": {
-      "role": "code_workhorse_fallback",
+      "role": "code_workhorse_primary",
       "rpm": 30,
       "tpm": 16000,
       "rpd": 14400,
@@ -211,8 +211,8 @@
     "chief_architect": ["gemini-4-hydrogen"],
     "auto_researcher": ["gemini-2.5-flash"],
     "workflow_orchestrator": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    "code_core": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    "code_ui_config": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+    "code_core": ["gemma-4-26b-a4b-it", "gemma-4-31b-it"],
+    "code_ui_config": ["gemma-4-26b-a4b-it", "gemma-4-31b-it"],
     "gatekeeper": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "escalation_coder": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash"],
     "spatial_inspector": ["gemini-robotics-er-2-preview", "gemini-3.5-flash-lite"],
@@ -231,8 +231,8 @@
   "fallbacks": {
     "chief_architect": ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.8-live-extended-thinking"],
     "auto_researcher": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    "code_core": ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash"],
-    "code_ui_config": ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.8-flash"],
+    "code_core": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"],
+    "code_ui_config": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
     "escalation_coder": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it"],
     "live_observer": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
     "live_deep_fallback": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]

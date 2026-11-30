@@ -35,8 +35,9 @@ def _fetch_package(package_id: str, target_apk_url: str = "") -> Path | None:
     download_dir = EPHEMERAL_DIR / "downloads"
     download_dir.mkdir(parents=True, exist_ok=True)
 
+    # 1. Try EFForg/apkeep (APKPure source with explicit research flag)
     if shutil.which("apkeep"):
-        cmd = ["apkeep", "-a", package_id, "-d", "apk-pure", str(download_dir)]
+        cmd = ["apkeep", "-a", package_id, "-d", "apk-pure", "-o", "acknowledge_dangers=true", str(download_dir)]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
             if proc.returncode == 0:
@@ -51,6 +52,7 @@ def _fetch_package(package_id: str, target_apk_url: str = "") -> Path | None:
         except Exception as exc:
             logger.warning("[REA] apkeep execution failed: %s", exc)
 
+    # 2. Fallback to optional user-provided target_apk_url
     if target_apk_url.strip():
         out_path = download_dir / "reference.apk"
         try:
@@ -67,6 +69,7 @@ def _fetch_package(package_id: str, target_apk_url: str = "") -> Path | None:
 
 
 def _resolve_base_apk(archive_path: Path) -> Path:
+    """If the archive is an .xapk bundle, extract and locate the primary base .apk."""
     if archive_path.suffix.lower() != ".xapk":
         return archive_path
     unpack_dir = EPHEMERAL_DIR / "xapk_unpacked"
@@ -78,6 +81,7 @@ def _resolve_base_apk(archive_path: Path) -> Path:
 
 
 def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
+    """Run metadata-only structural scan (counts & SDK categories only; zero asset copying)."""
     summary: dict[str, Any] = {
         "archive_size_mb": round(apk_path.stat().st_size / (1024 * 1024), 2),
         "activities_count": 0,
@@ -156,6 +160,7 @@ def run_ephemeral_inspection(
     package_id: str,
     target_apk_url: str = "",
 ) -> dict[str, Any]:
+    """Run ephemeral inspection and guarantee permanent wipe of `/tmp/ephemeral_re/`."""
     result: dict[str, Any] = {
         "mode": "ephemeral_direct_apk",
         "apk_analyzed": False,
