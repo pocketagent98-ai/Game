@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -35,8 +36,42 @@ class VirtualRunnerEnv:
         self.godot_bin = godot_bin
         self.use_lavapipe_vulkan = use_lavapipe_vulkan
 
+    def _sanitize_project_godot(self, game_dir: Path) -> None:
+        """Ensure ETC2/ASTC is enabled and remove any broken autoload entries missing on disk."""
+        proj_file = game_dir / "project.godot"
+        if not proj_file.is_file():
+            return
+        lines = proj_file.read_text(encoding="utf-8").splitlines()
+        cleaned: list[str] = []
+        in_autoload = False
+        has_etc2 = False
+        for ln in lines:
+            stripped = ln.strip()
+            if stripped.startswith("["):
+                in_autoload = (stripped == "[autoload]")
+            if "import_etc2_astc=true" in stripped:
+                has_etc2 = True
+            if in_autoload and '="*res://' in stripped and "E2EFlowBot" not in stripped:
+                m = re.search(r'"\*res://([^"]+)"', stripped)
+                if m and not (game_dir / m.group(1)).is_file():
+                    logger.warning("[Runner] Stripping missing autoload before launch: %s", stripped)
+                    continue
+            cleaned.append(ln)
+        text = "\n".join(cleaned) + "\n"
+        if not has_etc2:
+            if "[rendering]" in text:
+                text = text.replace(
+                    "[rendering]\n",
+                    "[rendering]\ntextures/vram_compression/import_etc2_astc=true\ntextures/vram_compression/astc_format=1\n",
+                    1,
+                )
+            else:
+                text += "\n[rendering]\ntextures/vram_compression/import_etc2_astc=true\ntextures/vram_compression/astc_format=1\n"
+        proj_file.write_text(text, encoding="utf-8")
+
     def inject_playtest_harness(self, game_dir: Path) -> None:
         """Copy `playtest_bots/` into the game workspace and register `E2EFlowBot` autoload."""
+        self._sanitize_project_godot(game_dir)
         src = self.repo_root / "playtest_bots"
         dst = game_dir / "playtest_bots"
         if dst.exists():
@@ -64,7 +99,8 @@ class VirtualRunnerEnv:
                 if "E2EFlowBot" not in ln and "playtest_bots/" not in ln
             ]
             proj_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        logger.info("[Runner] Stripped playtest_bots/ and test autoloads for clean export.")
+        self._sanitize_project_godot(game_dir)
+        logger.info("[Runner] Stripped playtest_bots/ and verified project.godot for clean export.")
 
     def run_e2e_playtest(
         self,
@@ -150,6 +186,12 @@ class VirtualRunnerEnv:
                     "[Runner] Encoded qa_preview.mp4 (%.2f MB)",
                     preview_mp4.stat().st_size / (1024 * 1024),
                 )
+        else:
+            logger.warning(
+                "[Runner] raw_playtest.avi not produced (rc=%d, stderr=%s)",
+                proc.returncode,
+                proc.stderr[-400:],
+            )
 
         telemetry_path = qa_outputs_dir / "telemetry.json"
         telemetry: dict[str, Any] = {}

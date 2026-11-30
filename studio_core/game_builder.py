@@ -1,8 +1,8 @@
-"""Atomic Single-File Godot 4.8 Game Builder with .gd + .tscn Compiler Gates & Escalation.
+"""Atomic Single-File Godot 4.8 Game Builder with .gd + .tscn Compiler Gates & project.godot Integrity Guard.
 
 - Plans ordered atomic file tasks via workflow_orchestrator.
 - Generates Godot 4.8 scripts/scenes with Fresh Code Shield RAG snippets (<2K tokens).
-- Sanitizes markdown fences, stray prose, and invalid Color("#") literals.
+- Protects `project.godot` from accidental LLM overwrites (preserving ETC2/ASTC & valid autoloads).
 - Runs `godot --headless --path ./workspace/game --check-only` after every `.gd` file.
 - Runs a real Godot 4.8 headless ResourceLoader check after every `.tscn` file to prevent parse errors.
 """
@@ -60,6 +60,7 @@ class GameBuilder:
         architecture: dict[str, Any],
         economy: dict[str, Any],
         levels: list[dict[str, Any]],
+        prune_missing_autoloads: bool = False,
     ) -> None:
         game_dir.mkdir(parents=True, exist_ok=True)
         (game_dir / "data").mkdir(parents=True, exist_ok=True)
@@ -68,13 +69,28 @@ class GameBuilder:
 
         title = str(architecture.get("game_title", "Autonomous Studio Game")).replace('"', "'")
         main_scene = str(architecture.get("main_scene", "res://scenes/ui/01_splash_screen.tscn"))
+        if prune_missing_autoloads and not self._res_to_local(main_scene, game_dir).is_file():
+            candidates = sorted((game_dir / "scenes" / "ui").glob("*.tscn")) if (game_dir / "scenes" / "ui").is_dir() else []
+            if candidates:
+                main_scene = "res://" + candidates[0].relative_to(game_dir).as_posix()
+
         autoloads = architecture.get("autoloads") or [
             {"name": "SaveManager", "path": "res://scripts/autoload/save_manager.gd"},
             {"name": "SceneFlow", "path": "res://scripts/autoload/scene_flow.gd"},
             {"name": "AudioManager", "path": "res://scripts/autoload/audio_manager.gd"},
         ]
 
-        autoload_lines = [f'{a["name"]}="*{a["path"]}"' for a in autoloads if a.get("name") and a.get("path")]
+        autoload_lines: list[str] = []
+        for a in autoloads:
+            name = str(a.get("name", "")).strip()
+            path = str(a.get("path", "")).strip()
+            if not name or not path:
+                continue
+            if prune_missing_autoloads and not self._res_to_local(path, game_dir).is_file():
+                logger.warning("[Builder] Removing missing autoload from project.godot: %s -> %s", name, path)
+                continue
+            autoload_lines.append(f'{name}="*{path}"')
+
         project_cfg = f"""config_version=5
 
 [application]
@@ -104,7 +120,8 @@ textures/vram_compression/astc_format=1
         """Order and validate single-file coding tasks."""
         prompt = (
             f"Order these Godot 4.8 `{genre}` files for dependency-safe atomic generation "
-            "(autoloads first, then core gameplay scripts, then 8 UI screens and scenes).\n"
+            "(autoloads first, then core gameplay scripts, then 8 UI screens and scenes). "
+            "Do NOT include project.godot.\n"
             f"File tree:\n{json.dumps(file_tree, indent=2)}\n"
             'Return strict JSON: {"tasks": [{"path": "res://...", "role": "core|ui|config|scene", "description": "..."}]}'
         )
@@ -145,7 +162,7 @@ textures/vram_compression/astc_format=1
                 "- Use ONLY valid `Color(r, g, b, a)` floats between 0.0 and 1.0 (NEVER `Color(\"#\")`).\n"
                 "- Every UI screen MUST include a full-rect non-black background `ColorRect` (e.g., `Color(0.08, 0.11, 0.19, 1.0)`) "
                 "and high-contrast styled `Label` / `Button` controls so the screen is immediately readable and never blank.\n"
-                "- NEVER reference missing external textures or scripts that do not exist.\n"
+                "- NEVER reference missing external textures, fonts, or scripts that do not exist.\n"
             )
 
         rag_context = self.docs_rag.query_context(f"{genre} {res_path} {desc}", top_k=4)
@@ -326,8 +343,8 @@ textures/vram_compression/astc_format=1
         scenes_ok = 0
         failed_files: list[str] = []
         for task in tasks:
-            res_path = str(task.get("path", ""))
-            if not res_path.startswith("res://"):
+            res_path = str(task.get("path", "")).strip()
+            if not res_path.startswith("res://") or res_path.endswith("project.godot"):
                 continue
             local_path = self._generate_single_file(
                 task=task,
@@ -347,6 +364,14 @@ textures/vram_compression/astc_format=1
                 else:
                     failed_files.append(res_path)
 
+        self.write_project_godot(
+            game_dir=game_dir,
+            architecture=blueprint["architecture"],
+            economy=blueprint["economy"],
+            levels=blueprint["levels"],
+            prune_missing_autoloads=True,
+        )
+
         project_ok, project_log = self.docs_rag.check_script_compile(game_dir)
         return {
             "files_generated": len(tasks),
@@ -363,7 +388,7 @@ textures/vram_compression/astc_format=1
         for patch in patches[:6]:
             res_path = str(patch.get("file", "")).strip()
             instructions = str(patch.get("instructions", "")).strip()
-            if not res_path.startswith("res://") or not instructions:
+            if not res_path.startswith("res://") or res_path.endswith("project.godot") or not instructions:
                 continue
             local_path = self._res_to_local(res_path, game_dir)
             existing = local_path.read_text(encoding="utf-8") if local_path.is_file() else ""
