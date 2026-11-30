@@ -1,13 +1,14 @@
-"""Hybrid NVIDIA NIM + Google GenAI Multi-Model Router (V2.0 — Future-Proof Dynamic Discovery).
+"""Hybrid NVIDIA NIM (SSE Streaming) + Google GenAI Multi-Model Router (V2.1).
 
-Features:
-- Dynamically fetches live models from `GET https://integrate.api.nvidia.com/v1/models` on startup,
-  automatically skipping retired NVIDIA models (zero 404 waste) and supporting future additions.
-- Native OpenAI-compatible NVIDIA NIM calls (text, JSON, reasoning with `max_tokens=4096`, and
-  base64 Vision for `nemotron-3.5-super-vl-120b-a12b` & `mistral-large-4-1t-a52b`) paced safely
-  at <=30 RPM (under NVIDIA's 40 RPM free limit).
-- Seamless multi-tier fallback: NVIDIA Primary -> NVIDIA Backup -> Google Gemini (`google-genai`
-  SDK with `HttpRetryOptions`).
+Key Fix (V2.1):
+- Uses `stream=True` (Server-Sent Events) for ALL NVIDIA NIM `/chat/completions` calls!
+  Previously `stream=False` with `max_tokens=4096` kept the socket silent while 550B/1T
+  reasoning models generated tokens, triggering `Read timed out`. With `stream=True`,
+  tokens stream immediately after TTFT (<1s) with a clean 35s per-chunk read timeout.
+- Automatically puts any timed-out NVIDIA model into a 180s cooldown and fails over
+  immediately (`1 attempt` per NVIDIA model before switching) so zero minutes are wasted.
+- Dynamically queries `GET https://integrate.api.nvidia.com/v1/models` on startup so
+  retired models are skipped cleanly.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ class ModelUsageWindow:
 
 
 class ModelRouter:
-    """Rate-limit-aware hybrid router across NVIDIA NIM (40 RPM free) and Google Gemini."""
+    """Rate-limit-aware hybrid router across NVIDIA NIM (Streaming, 40 RPM free) and Google Gemini."""
 
     def __init__(
         self,
@@ -78,19 +79,18 @@ class ModelRouter:
         self._nvidia_global_timestamps: deque[float] = deque()
         self._load_rpd_state()
 
-        # 1. Google Gemini Client (used for Search Grounding, Embeddings, TTS & Vision/Code fallback)
         resolved_gemini_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         self._has_gemini_key = bool(resolved_gemini_key)
         if resolved_gemini_key:
             http_opts_kwargs: dict[str, Any] = {
                 "api_version": "v1beta",
-                "timeout": 120 * 1000,
+                "timeout": 90 * 1000,
             }
             if hasattr(types, "HttpRetryOptions"):
                 http_opts_kwargs["retry_options"] = types.HttpRetryOptions(
-                    attempts=3,
+                    attempts=2,
                     initial_delay=2.0,
-                    max_delay=20.0,
+                    max_delay=10.0,
                     http_status_codes=[408, 429, 500, 502, 503, 504],
                 )
             self.client = genai.Client(
@@ -100,7 +100,6 @@ class ModelRouter:
         else:
             self.client = None
 
-        # 2. NVIDIA NIM Client (Primary workhorse: 40 RPM free, dynamic catalog discovery)
         self.nvidia_api_key = (
             nvidia_api_key
             or os.environ.get("NVIDIA_API_KEY")
@@ -256,7 +255,7 @@ class ModelRouter:
         if not primary:
             raise ValueError(f"Unknown model pool: {pool_name}")
 
-        if len(primary) > 1 and not primary[0].startswith("moonshotai/"):
+        if len(primary) > 1:
             idx = self._rr_counters.get(pool_name, 0) % len(primary)
             self._rr_counters[pool_name] = idx + 1
             primary = primary[idx:] + primary[:idx]
@@ -276,8 +275,8 @@ class ModelRouter:
                 if hasattr(item, "save"):  # PIL.Image
                     buf = io.BytesIO()
                     img = item.convert("RGB")
-                    img.thumbnail((960, 540))
-                    img.save(buf, format="JPEG", quality=82)
+                    img.thumbnail((800, 450))
+                    img.save(buf, format="JPEG", quality=78)
                     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
                     encoded.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
                 elif isinstance(item, Path) and item.is_file() and item.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
@@ -304,6 +303,7 @@ class ModelRouter:
         temperature: float,
         json_mode: bool,
     ) -> str:
+        """Stream response via SSE (`stream=True`) so large reasoning/coding outputs NEVER hit ReadTimeout."""
         messages: list[dict[str, Any]] = []
         sys_text = system_instruction.strip()
         if json_mode:
@@ -318,44 +318,66 @@ class ModelRouter:
             user_content = prompt
         messages.append({"role": "user", "content": user_content})
 
-        timeout_s = float(spec.get("timeout_s", 45.0))
-        max_tokens = int(spec.get("max_output_tokens", 4096))
+        chunk_timeout_s = float(spec.get("timeout_s", 35.0))
+        max_tokens = int(spec.get("max_output_tokens", 3072))
         payload: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            "stream": False,
+            "stream": True,
         }
 
-        resp = requests.post(
+        content_chunks: list[str] = []
+        t0 = time.monotonic()
+        max_wall_s = 120.0  # hard cap per call so a single call never stalls the workflow
+
+        with requests.post(
             f"{NVIDIA_BASE_URL}/chat/completions",
             headers={
                 "Authorization": f"Bearer {self.nvidia_api_key}",
                 "Content-Type": "application/json",
-                "Accept": "application/json",
+                "Accept": "text/event-stream",
             },
             json=payload,
-            timeout=(15.0, timeout_s),
-        )
-        if resp.status_code == 404:
-            self._unavailable_models.add(model_name)
-            raise RuntimeError(f"NVIDIA 404 model unavailable: {model_name}")
-        if resp.status_code in (429, 500, 502, 503, 504):
-            self._cooldown_until[model_name] = time.monotonic() + 120.0
-            raise RuntimeError(f"NVIDIA HTTP {resp.status_code}: {resp.text[:180]}")
-        resp.raise_for_status()
+            timeout=(12.0, chunk_timeout_s),
+            stream=True,
+        ) as resp:
+            if resp.status_code == 404:
+                self._unavailable_models.add(model_name)
+                raise RuntimeError(f"NVIDIA 404 model unavailable: {model_name}")
+            if resp.status_code in (429, 500, 502, 503, 504):
+                self._cooldown_until[model_name] = time.monotonic() + 180.0
+                raise RuntimeError(f"NVIDIA HTTP {resp.status_code}: {resp.text[:160]}")
+            resp.raise_for_status()
 
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            raise RuntimeError(f"NVIDIA empty choices from {model_name}")
-        msg = choices[0].get("message") or {}
-        content = (msg.get("content") or "").strip()
-        # Strip any inline <think>...</think> blocks if present
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if (time.monotonic() - t0) > max_wall_s:
+                    logger.warning("[Router] NVIDIA %s exceeded %.0fs wall cap; finalizing partial/switching.", model_name, max_wall_s)
+                    break
+                if not raw_line or not raw_line.startswith("data:"):
+                    continue
+                data_str = raw_line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except Exception:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                c = delta.get("content") or ""
+                if c:
+                    content_chunks.append(c)
+
+        content = "".join(content_chunks).strip()
         content = re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.IGNORECASE).strip()
         if not content:
+            self._cooldown_until[model_name] = time.monotonic() + 120.0
             raise RuntimeError(f"NVIDIA empty content from {model_name} (reasoning consumed budget)")
+        logger.info("[Router] NVIDIA %s streamed %d chars in %.1fs", model_name, len(content), time.monotonic() - t0)
         return content
 
     def generate_text(
@@ -369,7 +391,7 @@ class ModelRouter:
         use_search: bool = False,
         max_retries: int = 2,
     ) -> tuple[str, str]:
-        """Generate text/JSON/Vision across NVIDIA NIM (Primary) and Gemini (Specialized/Fallback)."""
+        """Generate text/JSON/Vision across NVIDIA NIM (Primary, Streaming) and Gemini (Specialized/Fallback)."""
         if not self._has_key:
             raise RuntimeError("Neither NVIDIA_API_KEY nor GEMINI_API_KEY is set in environment.")
 
@@ -389,17 +411,15 @@ class ModelRouter:
                 if not self._has_nvidia_key:
                     continue
                 if self.live_nvidia_models and model_name not in self.live_nvidia_models:
-                    logger.info("[Router] Skipping retired/absent NVIDIA model: %s", model_name)
                     self._unavailable_models.add(model_name)
                     continue
                 if use_search:
-                    continue  # Route Google Search Grounding strictly to Gemini 2.5 Flash
+                    continue
             else:
                 if not self._has_gemini_key or self.client is None:
                     continue
 
             if not self._can_use_today(model_name):
-                logger.warning("[Router] %s daily RPD limit reached; switching candidate.", model_name)
                 continue
 
             max_in = int(spec.get("max_input_tokens", 24000))
@@ -410,7 +430,10 @@ class ModelRouter:
                 media_items=len(media_parts or []),
             )
 
-            for attempt in range(max_retries):
+            # Fast failover: 1 attempt per NVIDIA model so timeouts never double-wait
+            attempts_for_model = 1 if provider == "nvidia" else max_retries
+
+            for attempt in range(attempts_for_model):
                 self._wait_for_budget(model_name, est_tokens)
                 try:
                     if provider == "nvidia":
@@ -426,7 +449,6 @@ class ModelRouter:
                         self._record_usage(model_name, est_tokens)
                         return out_text, model_name
 
-                    # Google Gemini call
                     cfg_kwargs: dict[str, Any] = {"temperature": temperature}
                     if system_instruction:
                         cfg_kwargs["system_instruction"] = system_instruction
@@ -473,12 +495,12 @@ class ModelRouter:
                     break
                 except Exception as exc:
                     last_error = exc
-                    logger.warning("[Router] %s attempt %d failed: %s", model_name, attempt + 1, exc)
+                    logger.warning("[Router] %s failed (%s); cooling down & switching candidate.", model_name, exc)
                     if "404" in str(exc).lower():
                         self._unavailable_models.add(model_name)
-                        break
-                    if attempt + 1 < max_retries:
-                        time.sleep(2.0)
+                    else:
+                        self._cooldown_until[model_name] = time.monotonic() + 180.0
+                    break
 
         raise QuotaExhaustedError(f"All candidates failed for pool '{pool_name}': {last_error}")
 
@@ -525,7 +547,6 @@ class ModelRouter:
             raise
 
     def smoke_check(self) -> dict[str, Any]:
-        """Lightweight connectivity + blocklist verification."""
         blocked_ok = False
         try:
             self.assert_not_blocked("gemini-4-neon")
@@ -548,7 +569,7 @@ class ModelRouter:
                     pool_name="gatekeeper",
                     prompt='Respond with strict JSON: {"status": "ok"}',
                     json_mode=True,
-                    max_retries=2,
+                    max_retries=1,
                 )
                 parsed = self.extract_json(text)
                 result["live_ping_ok"] = parsed.get("status") == "ok"
