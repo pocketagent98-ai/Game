@@ -90,6 +90,7 @@ class AssetPipeline:
         return None
 
     def generate_45_cars(self, game_dir: Path) -> list[str]:
+        """Run Headless Blender `car_factory.py` to build all 45 rigged `.glb` cars."""
         catalog_src = self.repo_root / "config" / "cars_catalog.json"
         if not catalog_src.is_file():
             return []
@@ -201,6 +202,7 @@ class AssetPipeline:
             wf.writeframes(pcm.tobytes())
 
     def synthesize_procedural_sfx(self, sfx_names: list[str], audio_dir: Path) -> list[str]:
+        """Generate crisp procedural WAV SFX including engine loop, shocker landing, drift, near-miss."""
         sr = 22050
         required = [
             "ui_click",
@@ -225,6 +227,7 @@ class AssetPipeline:
                 freq = np.where(t < 0.09, 987.77, 1318.51)
                 sig = np.sin(2 * math.pi * freq * t) * np.exp(-t * 9)
             elif "engine" in slug:
+                # Seamless 2-second multi-harmonic engine RPM base loop (pitch-modulated by Godot AudioBus)
                 t = np.linspace(0, 2.0, int(sr * 2.0), endpoint=False)
                 sig = (
                     0.45 * np.sin(2 * math.pi * 85.0 * t)
@@ -232,6 +235,7 @@ class AssetPipeline:
                     + 0.15 * np.sin(2 * math.pi * 255.0 * t)
                 ) * (0.85 + 0.15 * np.sin(2 * math.pi * 12.0 * t))
             elif "shocker" in slug:
+                # Heavy suspension compression thud + damped spring rebound
                 t = np.linspace(0, 0.34, int(sr * 0.34), endpoint=False)
                 thud = np.sin(2 * math.pi * (120 * np.exp(-t * 16) + 38) * t) * np.exp(-t * 10)
                 spring = 0.22 * np.sin(2 * math.pi * 210 * t) * np.exp(-t * 14)
@@ -241,6 +245,7 @@ class AssetPipeline:
                 rng = np.random.default_rng(19)
                 sig = (0.45 * np.sin(2 * math.pi * (1450 + 180 * np.sin(18 * t)) * t) + rng.normal(0, 0.18, len(t))) * np.exp(-t * 3.5)
             elif "near_miss" in slug:
+                # Doppler whoosh sweep
                 t = np.linspace(0, 0.35, int(sr * 0.35), endpoint=False)
                 env = np.sin(math.pi * t / 0.35)
                 freq = 520 - 340 * (t / 0.35)
@@ -262,6 +267,7 @@ class AssetPipeline:
         return created
 
     def generate_bgm_suite(self, bgm_prompt: str, audio_dir: Path, genre: str = "racing_3d") -> list[str]:
+        """Generate 3 looping BGM tracks via Lyria Realtime with seamless procedural synth fallback."""
         tracks = RACING_BGM_TRACKS if genre == "racing_3d" else [("bgm_main.wav", bgm_prompt)]
         created: list[str] = []
         sr = 22050
@@ -345,9 +351,41 @@ class AssetPipeline:
                     logger.warning("[Assets] TTS %s failed for '%s': %s", model_name, vid, exc)
         return created
 
+    def generate_app_icon(self, game_dir: Path) -> str:
+        """Generate a crisp 512x512 racing emblem App Icon (`res://assets/icon.png`) for Android export."""
+        icon_path = game_dir / "assets" / "icon.png"
+        icon_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            from PIL import Image, ImageDraw
+
+            img = Image.new("RGBA", (512, 512), (12, 18, 34, 255))
+            draw = ImageDraw.Draw(img)
+            # Sunset racing horizon gradient bands
+            for y in range(512):
+                r = int(16 + (y / 512.0) * 35)
+                g = int(24 + (y / 512.0) * 18)
+                b = int(56 + (1.0 - y / 512.0) * 40)
+                draw.line([(0, y), (512, y)], fill=(r, g, b, 255))
+            # Outer neon cyan shield ring
+            draw.rounded_rectangle([24, 24, 488, 488], radius=96, outline=(0, 229, 255, 255), width=14)
+            # Crimson speed chevron / apex 'A' emblem
+            draw.polygon([(256, 84), (420, 412), (344, 412), (256, 226), (168, 412), (92, 412)], fill=(230, 57, 70, 255))
+            # Gold turbo stripe
+            draw.polygon([(190, 326), (322, 326), (348, 372), (164, 372)], fill=(255, 195, 0, 255))
+            # Cyan speed streaks
+            draw.rectangle([76, 132, 170, 148], fill=(0, 229, 255, 255))
+            draw.rectangle([342, 132, 436, 148], fill=(0, 229, 255, 255))
+            img.save(icon_path, format="PNG")
+            logger.info("[Assets] Generated 512x512 App Icon -> %s", icon_path)
+            return "res://assets/icon.png"
+        except Exception as exc:
+            logger.warning("[Assets] App icon generation warning: %s", exc)
+            return ""
+
     def run(self, assets_manifest: dict[str, Any], game_dir: Path, genre: str = "racing_3d") -> dict[str, Any]:
         audio_dir = game_dir / "assets" / "audio"
         audio_dir.mkdir(parents=True, exist_ok=True)
+        app_icon = self.generate_app_icon(game_dir)
         cars = self.generate_45_cars(game_dir) if genre == "racing_3d" else []
         models = self.process_3d_models(assets_manifest, game_dir)
         sfx = self.synthesize_procedural_sfx(assets_manifest.get("sfx", []), audio_dir)
@@ -358,6 +396,7 @@ class AssetPipeline:
         )
         voices = self.generate_voice_lines(assets_manifest.get("voice_lines", []), audio_dir, genre=genre)
         return {
+            "app_icon": app_icon,
             "cars_count": len(cars),
             "cars": cars[:10],
             "models": models,

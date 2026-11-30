@@ -1,12 +1,12 @@
-"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, Checkpointing, 3-Min Showcase, Craft Visual Check & Compliance Gate.
+"""Master Pipeline Orchestrator with Stage 0 Clean-Room Intel, HF Vault Sync, 3-Min Showcase & Compliance Gate.
 
-Stages:
-  0: Clean-Room Market Intel (`competitor_intel.py`: REA ephemeral scan + Replica reviews/brand)
-  1: Research & Master Blueprint (`research_architect.py`)
-  2: 45-Car Blender Factory, 3D Props & Original Audio Pipeline (`asset_pipeline.py`)
-  3: Core Godot 4.8 Build & Fresh Code Shield (`docs_rag.py` + `game_builder.py`)
-  4: Virtual Screen E2E Playtest + 3-Layer Vision QA + Final 3-Min Showcase Video + Craft Visual Verifier
-  5: Pre-Export Cleanup, Mandatory `sweep.py` + `listing.py` Gate & Android APK/AAB Export (`exporter.py`)
+Stages (Exact Sequence):
+  0: Clean-Room Market Intel (`competitor_intel.py`: REA ephemeral APK scan + Replica A-to-Z postmortem + HF backup + wipe)
+  1: Research & Master Blueprint (`research_architect.py` via Gemma 4 High Thinking)
+  2: Blender 45-Car Factory FIRST, 3D Props, 512x512 App Icon & Original Audio (`asset_pipeline.py`)
+  3: Core Godot 4.8 Build & Fresh Code Shield (`docs_rag.py` + `game_builder.py` via Gemma 4 High Thinking)
+  4: Virtual Screen E2E Playtest + Vision QA + Final 3-Minute Showcase Video + CraftCheck (`runner_env.py` + `qa_vision.py` + `skills/craft_check/`)
+  5: Strip Playtest Bots -> Mandatory `sweep.py` + `listing.py` Gate -> Android APK/AAB Export -> HF Final Vault Sync (`exporter.py` + `hf_sync.py`)
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from studio_core.competitor_intel import CompetitorIntelOrchestrator
 from studio_core.docs_rag import GodotDocsRAG
 from studio_core.exporter import AndroidExporter
 from studio_core.game_builder import GameBuilder
+from studio_core.hf_sync import HFSyncManager
 from studio_core.qa_vision import VisionQAPipeline
 from studio_core.research_architect import ResearchArchitect
 from studio_core.router import ModelRouter
@@ -103,6 +104,7 @@ def main() -> None:
     runner = VirtualRunnerEnv(repo_root=repo_root, godot_bin=args.godot_bin)
     qa_vision = VisionQAPipeline(router=router, runner=runner, builder=builder)
     exporter = AndroidExporter(runner=runner, godot_bin=args.godot_bin)
+    hf_sync = HFSyncManager()
 
     start_stage = args.resume_from_stage
     if start_stage > 1 and not (workspace_dir / "design" / "architecture.json").is_file():
@@ -113,7 +115,7 @@ def main() -> None:
         start_stage = 1
     effective_mode = args.input_mode
 
-    # Stage 0: Clean-Room Competitor Intel (REA + Replica)
+    # Stage 0: Clean-Room Competitor Intel (REA + Replica + A-to-Z Postmortem + HF Backup)
     if args.input_mode == "competitor_re" and start_stage <= 1:
         intel_summary = intel.run(
             reference_package_id=args.reference_package_id,
@@ -124,7 +126,7 @@ def main() -> None:
         save_checkpoint(state_file, 0, "competitor_clean_room_intel", intel_summary)
         effective_mode = "research"
 
-    # Stage 1: Research & Master Blueprint
+    # Stage 1: Research & Master Blueprint (Gemma 4 High Thinking)
     if start_stage <= 1:
         blueprint = architect.generate_master_blueprint(
             input_mode=effective_mode,
@@ -136,7 +138,7 @@ def main() -> None:
     else:
         blueprint = load_blueprint_from_disk(workspace_dir, args.genre)
 
-    # Stage 2: 45-Car Factory, 3D Props & Original Audio
+    # Stage 2: Blender 45-Car Factory FIRST, 3D Props, App Icon & Original Audio
     assets_report_file = workspace_dir / "design" / "assets_report.json"
     if start_stage <= 2:
         assets_report = assets.run(blueprint["assets_manifest"], game_dir, genre=blueprint["genre"])
@@ -149,14 +151,14 @@ def main() -> None:
             else {"models": [], "sfx": [], "bgm_tracks": [], "voices": []}
         )
 
-    # Stage 3: Fresh Code Shield RAG + Verified Playable Core + Gemma 4 Build
+    # Stage 3: Fresh Code Shield RAG + Core Godot 4.8 Build (Gemma 4 High Thinking)
     if start_stage <= 3:
         indexed = docs_rag.build_index(include_all_classes=False)
         logger.info("[Orchestrator] Indexed %d Godot 4.8 API classes for RAG", indexed)
         build_summary = builder.build_project(blueprint, assets_report, workspace_dir)
         save_checkpoint(state_file, 3, "core_build", build_summary)
 
-    # Stage 4: Virtual Screen E2E Playtest + 3-Layer Vision QA + Final 3-Min Showcase + Craft Visual Check
+    # Stage 4: Virtual Screen E2E Playtest + Vision QA + Final 3-Minute Showcase Video + CraftCheck
     if start_stage <= 4:
         qa_summary = qa_vision.run_qa_polish_loop(
             game_dir=game_dir,
@@ -179,7 +181,7 @@ def main() -> None:
         qa_summary["craft_check"] = craft_report
         save_checkpoint(state_file, 4, "e2e_qa_and_polish", qa_summary)
 
-    # Stage 5: Strip Playtest Bots -> Mandatory Compliance Sweep -> Play Store Listing -> Android Export
+    # Stage 5: Strip Playtest Bots -> Mandatory Compliance Sweep -> Play Store Listing -> Android Export -> HF Final Vault Sync
     if start_stage <= 5:
         runner.strip_playtest_harness(game_dir)
         sweep_report = run_compliance_sweep(game_dir)
@@ -189,6 +191,7 @@ def main() -> None:
         export_summary = exporter.export(game_dir, build_dir, blueprint["architecture"])
         export_summary["compliance_sweep_passed"] = True
         export_summary["play_store_title"] = listing["title"]
+        export_summary["hf_final_sync"] = hf_sync.sync_final_deliverables(repo_root)
         save_checkpoint(state_file, 5, "package_and_export", export_summary)
         logger.info("[Orchestrator] Pipeline complete -> %s", json.dumps(export_summary))
 

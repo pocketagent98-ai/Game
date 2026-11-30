@@ -1,6 +1,10 @@
-"""Smart Multi-Model API Router with RPM/TPM/RPD Guardrails, Gemma 4 Thinking, 404 Cache & 503/504 Circuit-Breaker.
+"""Smart Multi-Model API Router with Official Google GenAI HttpRetryOptions, Gemma 4 High Thinking & Quota Guardrails.
 
-Uses the official `google-genai` SDK (v1beta). Never logs or prints API keys or secrets.
+Uses the official `google-genai` SDK (v1beta) with:
+- 5-minute HTTP timeout (300,000 ms) so Gemma 4 `thinking_level="high"` completes deep reasoning without 504 timeouts.
+- Built-in SDK `HttpRetryOptions(attempts=5, initial_delay=3.0, max_delay=60.0, http_status_codes=[408, 429, 500, 502, 503, 504])`.
+- Automatic rotation between `gemma-4-31b-it` and `gemma-4-26b-a4b-it` before falling back to Gemini Flash-Lite,
+  protecting Gemini daily quotas.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from google import genai
+from google.genai import errors
 from google.genai import types
 
 logger = logging.getLogger("studio.router")
@@ -41,7 +46,7 @@ class ModelUsageWindow:
 
 
 class ModelRouter:
-    """Rate-limit-aware router for Gemini, Gemma 4, Live API, Lyria, and TTS models."""
+    """Rate-limit-aware router for Gemma 4 (High Thinking), Gemini, Live API, Lyria, and TTS models."""
 
     def __init__(
         self,
@@ -67,9 +72,20 @@ class ModelRouter:
         resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         self._has_key = bool(resolved_key)
         if resolved_key:
+            http_opts_kwargs: dict[str, Any] = {
+                "api_version": "v1beta",
+                "timeout": 300 * 1000,  # 5 minutes for Gemma 4 High Thinking
+            }
+            if hasattr(types, "HttpRetryOptions"):
+                http_opts_kwargs["retry_options"] = types.HttpRetryOptions(
+                    attempts=5,
+                    initial_delay=3.0,
+                    max_delay=60.0,
+                    http_status_codes=[408, 429, 500, 502, 503, 504],
+                )
             self.client = genai.Client(
                 api_key=resolved_key,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=60000),
+                http_options=types.HttpOptions(**http_opts_kwargs),
             )
         else:
             self.client = None
@@ -218,7 +234,7 @@ class ModelRouter:
         use_search: bool = False,
         max_retries: int = 2,
     ) -> tuple[str, str]:
-        """Generate text/JSON using the specified pool with fast failover, Gemma 4 thinking & 503/504 circuit-breaker."""
+        """Generate text/JSON using the specified pool with SDK HttpRetryOptions & Gemma 4 High Thinking."""
         if not self._has_key or self.client is None:
             raise RuntimeError("GEMINI_API_KEY is not set in environment.")
 
@@ -292,28 +308,44 @@ class ModelRouter:
                         if isinstance(total, int) and total > 0:
                             actual_tokens = total
                     self._record_usage(model_name, actual_tokens)
-                    return (response.text or "").strip(), model_name
+                    out_text = (response.text or "").strip()
+                    if out_text:
+                        return out_text, model_name
+                    logger.warning("[Router] Empty response from %s; switching candidate.", model_name)
+                    break
+                except errors.APIError as e:
+                    last_error = e
+                    code = getattr(e, "code", None)
+                    logger.warning("[Router] APIError on %s -> Code: %s, Message: %s", model_name, code, getattr(e, "message", str(e)))
+                    if code in [401, 403]:
+                        raise e
+                    if code == 404:
+                        logger.warning("[Router] %s returned 404; caching as unavailable for session.", model_name)
+                        self._unavailable_models.add(model_name)
+                        break
+                    if code == 400:
+                        logger.warning("[Router] 400 Bad Request on %s; trying next candidate.", model_name)
+                        break
+                    if code in [429, 500, 502, 503, 504]:
+                        if code in [503, 504] or attempt + 1 >= max_retries:
+                            logger.warning("[Router] %s returned %s after SDK retries; cooling down 180s & switching model.", model_name, code)
+                            self._cooldown_until[model_name] = time.monotonic() + 180.0
+                            break
+                        time.sleep(5.0)
+                    else:
+                        break
                 except Exception as exc:
                     last_error = exc
                     err_str = str(exc).lower()
                     if "404" in err_str or "not_found" in err_str or "not found" in err_str:
-                        logger.warning("[Router] %s returned 404; caching as unavailable for session.", model_name)
                         self._unavailable_models.add(model_name)
                         break
-                    if "429" in err_str or "quota" in err_str or "resource_exhausted" in err_str:
-                        backoff = min(20.0, (2.0 ** attempt) * 4.0)
-                        logger.warning("[Router] 429 on %s; backing off %.1fs", model_name, backoff)
-                        time.sleep(backoff)
-                    elif any(tok in err_str for tok in ("503", "504", "500", "unavailable", "timeout", "deadline_exceeded")):
-                        if "504" in err_str or "deadline_exceeded" in err_str or attempt + 1 >= max_retries:
-                            logger.warning("[Router] %s 503/504 timeout; cooling down for 300s & failing over.", model_name)
-                            self._cooldown_until[model_name] = time.monotonic() + 300.0
-                            break
-                        logger.warning("[Router] Transient 503 on %s; quick retry in 2.0s", model_name)
-                        time.sleep(2.0)
-                    else:
-                        logger.warning("[Router] Model %s error: %s", model_name, exc)
+                    if any(tok in err_str for tok in ("503", "504", "500", "unavailable", "timeout", "deadline_exceeded")):
+                        logger.warning("[Router] %s transient timeout/503 (%s); cooling down 180s & switching model.", model_name, exc)
+                        self._cooldown_until[model_name] = time.monotonic() + 180.0
                         break
+                    logger.warning("[Router] Model %s error: %s", model_name, exc)
+                    break
 
         raise QuotaExhaustedError(f"All candidates failed for pool '{pool_name}': {last_error}")
 

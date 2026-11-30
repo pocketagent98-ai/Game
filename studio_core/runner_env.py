@@ -67,6 +67,13 @@ class VirtualRunnerEnv:
                 )
             else:
                 text += "\n[rendering]\ntextures/vram_compression/import_etc2_astc=true\ntextures/vram_compression/astc_format=1\n"
+        if (game_dir / "assets" / "icon.png").is_file() and "config/icon=" not in text:
+            if "[application]" in text:
+                text = text.replace(
+                    "[application]\n",
+                    '[application]\nconfig/icon="res://assets/icon.png"\n',
+                    1,
+                )
         proj_file.write_text(text, encoding="utf-8")
 
     def inject_playtest_harness(self, game_dir: Path) -> None:
