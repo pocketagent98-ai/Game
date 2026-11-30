@@ -21,7 +21,7 @@
       "rpm": 30,
       "rpd": 10000,
       "max_input_tokens": 24000,
-      "max_output_tokens": 3072,
+      "max_output_tokens": 8192,
       "timeout_s": 35.0,
       "supports_search": false,
       "supports_vision": false
@@ -32,7 +32,7 @@
       "rpm": 30,
       "rpd": 10000,
       "max_input_tokens": 32000,
-      "max_output_tokens": 3500,
+      "max_output_tokens": 8192,
       "timeout_s": 35.0,
       "supports_search": false,
       "supports_vision": false
@@ -43,7 +43,7 @@
       "rpm": 30,
       "rpd": 10000,
       "max_input_tokens": 32000,
-      "max_output_tokens": 3500,
+      "max_output_tokens": 8192,
       "timeout_s": 35.0,
       "supports_search": false,
       "supports_vision": true
@@ -65,7 +65,7 @@
       "rpm": 30,
       "rpd": 10000,
       "max_input_tokens": 24000,
-      "max_output_tokens": 3500,
+      "max_output_tokens": 8192,
       "timeout_s": 30.0,
       "supports_search": false,
       "supports_vision": false

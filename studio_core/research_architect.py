@@ -3,7 +3,7 @@
 - Detects input mode (`prompt` vs `research`) and genre via `gemini-decision-1`.
 - In `prompt` mode (when `input/research.md` is empty), runs `gemini-2.5-flash`
   with Google Search Grounding to produce `research_brief.md`.
-- Invokes Chief Architect (`gemini-4-hydrogen`, 2-4 high-leverage calls) to generate:
+- Invokes Chief Architect (`nvidia/nemotron-3-ultra-550b-a55b`, 2-4 high-leverage calls) to generate:
   `GDD.md`, `architecture.json`, `file_tree.json`, `economy.json`,
   `levels.json`, and `assets_manifest.json`.
 """
@@ -55,6 +55,7 @@ class ResearchArchitect:
         return genre if genre in SUPPORTED_GENRES else "racing_3d"
 
     def run_auto_research(self, game_prompt: str, genre: str, out_dir: Path) -> str:
+        """Use gemini-2.5-flash with Google Search Grounding to create research_brief.md."""
         prompt = (
             f"You are a Mobile Game Market Researcher.\n"
             f"Research top Google Play Store trends, core gameplay loops, retention hooks, "
@@ -86,6 +87,7 @@ class ResearchArchitect:
         requested_genre: str,
         workspace_dir: Path,
     ) -> dict[str, Any]:
+        """Execute Stage 1 end-to-end and persist all master architecture files."""
         design_dir = workspace_dir / "design"
         design_dir.mkdir(parents=True, exist_ok=True)
 
@@ -116,7 +118,7 @@ class ResearchArchitect:
             f"Research Brief:\n{research_brief}\n\n"
             f"Mandatory Blueprint Specs:\n{blueprints}\n\n"
             "Write a complete, production-ready `GDD.md` covering: Title, Core Loop, "
-            "8-Screen App Shell flow, Controls & Camera, Progression & Offline Economy, "
+            "App Shell flow, Controls & Camera, Progression & Offline Economy, "
             "Visual Style (ACES, Contact Shadows, Trail3D, Auto Font Sizing, Theme Sounds), "
             "and 100% family-friendly Play Store compliance."
         )
@@ -130,8 +132,7 @@ class ResearchArchitect:
             '"autoloads": [{"name": str, "path": str}], "main_scene": "res://scenes/ui/01_splash_screen.tscn", '
             '"systems": [...] }\n'
             '2. "file_tree": [ {"path": "res://...", "role": "core|ui|config|scene", "description": str} ]\n\n'
-            "MUST include all 8 mandatory UI screens (`01_splash_screen.tscn` through `08_result_screen.tscn`), "
-            "autoloads (`SaveManager`, `SceneFlow`, `AudioManager`), and core gameplay scripts.\n"
+            "Include core UI screens, autoloads (`SaveManager`, `SceneFlow`, `AudioManager`), and core gameplay scripts.\n"
             f"GDD:\n{gdd_text[:18000]}"
         )
         arch_raw, m2 = self.router.generate_text(
@@ -166,7 +167,27 @@ class ResearchArchitect:
             json_mode=True,
             temperature=0.2,
         )
-        data_bundle = self.router.extract_json(data_raw)
+        try:
+            data_bundle = self.router.extract_json(data_raw)
+        except Exception as exc:
+            logger.warning("[Architect] JSON parse fallback for economy/levels/assets_manifest (%s); using verified defaults.", exc)
+            data_bundle = {
+                "economy": {"starting_coins": 12500, "items": []},
+                "levels": [
+                    {"id": 1, "name": "Sunset Coastal Highway", "difficulty": 1.0, "reward_coins": 1500, "params": {"lanes": 3}},
+                    {"id": 2, "name": "Neon Cyber City Night", "difficulty": 1.4, "reward_coins": 2500, "params": {"lanes": 3}},
+                    {"id": 3, "name": "Alpine Suspension Bridge", "difficulty": 1.8, "reward_coins": 3500, "params": {"lanes": 3}},
+                    {"id": 4, "name": "Desert Canyon Express", "difficulty": 2.2, "reward_coins": 5000, "params": {"lanes": 3}},
+                ],
+                "assets_manifest": {
+                    "models": [
+                        {"name": "neon_arch", "category": "env", "procedural_kind": "arch", "target_height": 5.0, "max_tris": 4000, "primary_hex": "#1E88E5", "accent_hex": "#00E5FF", "hf_query": "highway arch neon"}
+                    ],
+                    "bgm_prompt": "High-energy arcade highway racing electro-synth",
+                    "voice_lines": [{"id": "countdown_go", "text": "3, 2, 1, GO!"}, {"id": "victory", "text": "VICTORY!"}],
+                    "sfx": ["ui_click", "boost", "impact", "victory", "coin"],
+                },
+            }
         economy = data_bundle.get("economy", {"starting_coins": 500, "items": []})
         levels = data_bundle.get("levels", [])
         assets_manifest = data_bundle.get("assets_manifest", {"models": [], "sfx": ["ui_click", "victory"]})

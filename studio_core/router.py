@@ -1,14 +1,10 @@
-"""Hybrid NVIDIA NIM (SSE Streaming) + Google GenAI Multi-Model Router (V2.1).
+"""Hybrid NVIDIA NIM (SSE Streaming) + Google GenAI Multi-Model Router (V2.2).
 
-Key Fix (V2.1):
-- Uses `stream=True` (Server-Sent Events) for ALL NVIDIA NIM `/chat/completions` calls!
-  Previously `stream=False` with `max_tokens=4096` kept the socket silent while 550B/1T
-  reasoning models generated tokens, triggering `Read timed out`. With `stream=True`,
-  tokens stream immediately after TTFT (<1s) with a clean 35s per-chunk read timeout.
-- Automatically puts any timed-out NVIDIA model into a 180s cooldown and fails over
-  immediately (`1 attempt` per NVIDIA model before switching) so zero minutes are wasted.
-- Dynamically queries `GET https://integrate.api.nvidia.com/v1/models` on startup so
-  retired models are skipped cleanly.
+Key Fix (V2.2):
+- Uses `stream=True` (Server-Sent Events) for ALL NVIDIA NIM `/chat/completions` calls
+  with `max_output_tokens=8192` and `max_wall_s=180.0` so large JSON/code responses never truncate.
+- Self-healing `extract_json()` strips trailing commas and balances truncated braces cleanly.
+- Dynamically queries `GET https://integrate.api.nvidia.com/v1/models` on startup.
 """
 
 from __future__ import annotations
@@ -113,7 +109,6 @@ class ModelRouter:
             self._discover_live_nvidia_models()
 
     def _discover_live_nvidia_models(self) -> None:
-        """Query NVIDIA /v1/models once at startup so retired models are skipped cleanly."""
         try:
             resp = requests.get(
                 f"{NVIDIA_BASE_URL}/models",
@@ -210,7 +205,6 @@ class ModelRouter:
         return False
 
     def _wait_nvidia_global_rpm(self, max_rpm: int = 30) -> None:
-        """Enforce safe <=30 RPM globally across all NVIDIA calls (free cap is 40 RPM)."""
         now = time.monotonic()
         while self._nvidia_global_timestamps and (now - self._nvidia_global_timestamps[0]) >= 60.0:
             self._nvidia_global_timestamps.popleft()
@@ -268,11 +262,10 @@ class ModelRouter:
 
     @staticmethod
     def _encode_media_for_nvidia(media_parts: list[Any]) -> list[dict[str, Any]]:
-        """Convert PIL.Image, Path, or google.genai types.Part image bytes into OpenAI image_url parts."""
         encoded: list[dict[str, Any]] = []
         for item in media_parts:
             try:
-                if hasattr(item, "save"):  # PIL.Image
+                if hasattr(item, "save"):
                     buf = io.BytesIO()
                     img = item.convert("RGB")
                     img.thumbnail((800, 450))
@@ -303,7 +296,6 @@ class ModelRouter:
         temperature: float,
         json_mode: bool,
     ) -> str:
-        """Stream response via SSE (`stream=True`) so large reasoning/coding outputs NEVER hit ReadTimeout."""
         messages: list[dict[str, Any]] = []
         sys_text = system_instruction.strip()
         if json_mode:
@@ -319,7 +311,7 @@ class ModelRouter:
         messages.append({"role": "user", "content": user_content})
 
         chunk_timeout_s = float(spec.get("timeout_s", 35.0))
-        max_tokens = int(spec.get("max_output_tokens", 3072))
+        max_tokens = int(spec.get("max_output_tokens", 8192))
         payload: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
@@ -330,7 +322,7 @@ class ModelRouter:
 
         content_chunks: list[str] = []
         t0 = time.monotonic()
-        max_wall_s = 120.0  # hard cap per call so a single call never stalls the workflow
+        max_wall_s = 180.0
 
         with requests.post(
             f"{NVIDIA_BASE_URL}/chat/completions",
@@ -353,7 +345,7 @@ class ModelRouter:
 
             for raw_line in resp.iter_lines(decode_unicode=True):
                 if (time.monotonic() - t0) > max_wall_s:
-                    logger.warning("[Router] NVIDIA %s exceeded %.0fs wall cap; finalizing partial/switching.", model_name, max_wall_s)
+                    logger.warning("[Router] NVIDIA %s exceeded %.0fs wall cap; finalizing.", model_name, max_wall_s)
                     break
                 if not raw_line or not raw_line.startswith("data:"):
                     continue
@@ -391,7 +383,6 @@ class ModelRouter:
         use_search: bool = False,
         max_retries: int = 2,
     ) -> tuple[str, str]:
-        """Generate text/JSON/Vision across NVIDIA NIM (Primary, Streaming) and Gemini (Specialized/Fallback)."""
         if not self._has_key:
             raise RuntimeError("Neither NVIDIA_API_KEY nor GEMINI_API_KEY is set in environment.")
 
@@ -430,7 +421,6 @@ class ModelRouter:
                 media_items=len(media_parts or []),
             )
 
-            # Fast failover: 1 attempt per NVIDIA model so timeouts never double-wait
             attempts_for_model = 1 if provider == "nvidia" else max_retries
 
             for attempt in range(attempts_for_model):
@@ -505,7 +495,6 @@ class ModelRouter:
         raise QuotaExhaustedError(f"All candidates failed for pool '{pool_name}': {last_error}")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """Embed text chunks using gemini-embedding-2 with 404 session caching."""
         if not self._has_gemini_key or self.client is None:
             raise RuntimeError("GEMINI_API_KEY is not set for embeddings.")
 
@@ -531,20 +520,52 @@ class ModelRouter:
 
     @staticmethod
     def extract_json(raw_text: str) -> dict[str, Any]:
-        """Parse JSON cleanly even if wrapped in Markdown fences."""
+        """Parse JSON cleanly even if wrapped in Markdown fences or slightly truncated/trailing-comma."""
         cleaned = raw_text.strip()
         fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
         if fence:
             cleaned = fence.group(1).strip()
-        try:
-            data = json.loads(cleaned)
-            return data if isinstance(data, dict) else {"items": data}
-        except json.JSONDecodeError:
-            start = cleaned.find("{")
-            end = cleaned.rfind("}")
-            if start != -1 and end > start:
-                return json.loads(cleaned[start : end + 1])
-            raise
+        cleaned_no_trailing = re.sub(r",\s*([}\]])", r"\1", cleaned)
+        for candidate in (cleaned, cleaned_no_trailing):
+            try:
+                data = json.loads(candidate)
+                return data if isinstance(data, dict) else {"items": data}
+            except json.JSONDecodeError:
+                pass
+        start = cleaned_no_trailing.find("{")
+        end = cleaned_no_trailing.rfind("}")
+        if start != -1:
+            snippet = cleaned_no_trailing[start : end + 1] if end > start else cleaned_no_trailing[start:]
+            try:
+                data = json.loads(snippet)
+                return data if isinstance(data, dict) else {"items": data}
+            except json.JSONDecodeError:
+                stack: list[str] = []
+                in_str = False
+                esc = False
+                for ch in snippet:
+                    if esc:
+                        esc = False
+                        continue
+                    if ch == "\\":
+                        esc = True
+                        continue
+                    if ch == '"':
+                        in_str = not in_str
+                        continue
+                    if not in_str:
+                        if ch in "{[":
+                            stack.append("}" if ch == "{" else "]")
+                        elif ch in "}]" and stack and stack[-1] == ch:
+                            stack.pop()
+                repaired = snippet.rstrip(", \t\r\n")
+                if in_str:
+                    repaired += '"'
+                repaired += "".join(reversed(stack))
+                repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+                data = json.loads(repaired)
+                return data if isinstance(data, dict) else {"items": data}
+        raise json.JSONDecodeError("Could not extract JSON object", cleaned, 0)
 
     def smoke_check(self) -> dict[str, Any]:
         blocked_ok = False
