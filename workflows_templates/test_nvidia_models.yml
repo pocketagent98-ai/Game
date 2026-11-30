@@ -1,0 +1,52 @@
+name: NVIDIA NIM Models Live Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      rpm:
+        description: "Requests per minute (safe default 30, NVIDIA free cap is 40)"
+        required: true
+        default: "30"
+        type: string
+      max_models:
+        description: "Max models to test (0 = test ALL models in NVIDIA catalog)"
+        required: true
+        default: "0"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-nvidia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Requests
+        run: pip install -U requests
+
+      - name: Run NVIDIA NIM Live Model Benchmark (30 RPM)
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          python3 tools/test_nvidia_models.py \
+            --rpm "${{ inputs.rpm || '30' }}" \
+            --max-models "${{ inputs.max_models || '0' }}" \
+            --out-dir nvidia_reports
+
+      - name: Upload NVIDIA Model Benchmark Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvidia-models-benchmark-report
+          path: nvidia_reports/
+          if-no-files-found: warn
