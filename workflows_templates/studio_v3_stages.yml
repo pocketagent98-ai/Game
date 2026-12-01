@@ -1,0 +1,79 @@
+name: Studio V3.1 Modular Stage Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Select individual stage to verify (or all_end_to_end once all stages pass)"
+        required: true
+        default: "stage0_verify_apis"
+        type: choice
+        options:
+          - stage0_verify_apis
+          - stage1_2_postmortem
+          - stage3_blender_audio
+          - stage4_5_godot_preview
+          - stage6_security_release
+          - all_end_to_end
+      target_input:
+        description: "Play Store URL, Android package ID, or text prompt"
+        required: false
+        default: "com.doodle.turboracing3d"
+        type: string
+      hf_repo:
+        description: "Optional Private Hugging Face Dataset Vault (default: <user>/apex-drift-studio-vault)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run-stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Studio V3.1 Python Dependencies (google-genai >= 2.3.0)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -U "google-genai>=2.3.0" requests numpy pillow huggingface_hub websockets
+
+      - name: Execute Selected Studio V3.1 Stage
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GODOT_ENCRYPTION_KEY: ${{ secrets.GODOT_ENCRYPTION_KEY }}
+        run: |
+          python3 -m studio_v3.run_stage \
+            --stage "${{ inputs.stage }}" \
+            --target-input "${{ inputs.target_input }}" \
+            --hf-repo "${{ inputs.hf_repo }}"
+
+      - name: Upload Stage Verification Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v3-${{ inputs.stage }}-outputs
+          path: |
+            stage0_outputs/
+            stage1_2_outputs/
+            stage3_outputs/
+            stage4_5_outputs/
+            stage6_outputs/
+          if-no-files-found: ignore
