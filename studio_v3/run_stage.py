@@ -49,6 +49,12 @@ def main() -> int:
         res = run_stage1_2(target_input=args.target_input, out_dir="stage1_2_outputs", hf_repo=args.hf_repo)
         return 0 if res.get("status") == "PASS" else 1
 
+    if args.stage == "stage3_blender_audio":
+        from studio_v3.stage3_blender_audio import run_stage3
+
+        res = run_stage3(out_dir="stage3_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
     logger.error("Stage '%s' is queued for next modular build phase.", args.stage)
     return 2
 
