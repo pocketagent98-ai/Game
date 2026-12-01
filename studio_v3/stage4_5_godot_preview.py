@@ -10,7 +10,6 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -222,7 +221,7 @@ config_version=5
 config/name="Velocity Apex: World Circuit"
 config/version="1.0.0"
 run/main_scene="res://scenes/home_screen.tscn"
-config/features=PackedStringArray("4.8", "Mobile")
+config/features=PackedStringArray("4.8", "GL Compatibility")
 config/icon="res://icon.png"
 
 [autoload]
@@ -1138,23 +1137,27 @@ def run_stage4_5(out_dir: str | Path = "stage4_5_outputs", hf_repo: str = "") ->
 
     avi_path = out / "raw_showcase.avi"
     mp4_path = out / "qa_preview.mp4"
-    logger.info("[Stage 5] Recording live 3D showcase video via Xvfb + Godot 4.8 Movie Maker...")
+    logger.info("[Stage 5] Recording live 3D showcase video via Xvfb + Godot 4.8 Movie Maker (opengl3)...")
     rec = subprocess.run(
         [
             "xvfb-run", "-a", "-s", "-screen 0 1280x720x24",
             godot_bin, "--path", str(game_dir),
+            "--rendering-driver", "opengl3",
+            "--audio-driver", "Dummy",
             "--write-movie", str(avi_path),
             "--fixed-fps", "24",
-            "--quit-after", "680",
+            "--quit-after", "660",
             "--", "--auto-demo",
         ],
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
-        env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1"},
+        env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1", "MESA_GL_VERSION_OVERRIDE": "3.3"},
     )
     logger.info("[Stage 5] Movie Maker rc=%d | avi_exists=%s", rec.returncode, avi_path.is_file())
+    if rec.returncode != 0:
+        logger.warning("[Stage 5] Movie Maker stderr=%s", rec.stderr[-400:])
 
     if avi_path.is_file() and avi_path.stat().st_size > 10_000:
         subprocess.run(
