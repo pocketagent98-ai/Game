@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import subprocess
 import sys
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -41,7 +42,14 @@ def main() -> int:
         )
         return 0 if core_ok else 1
 
-    logger.error("Stage '%s' is queued for next modular build phase after Stage 0 passes.", args.stage)
+    if args.stage == "stage1_2_postmortem":
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "google-play-scraper"], check=False)
+        from studio_v3.stage1_2_postmortem import run_stage1_2
+
+        res = run_stage1_2(target_input=args.target_input, out_dir="stage1_2_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
+    logger.error("Stage '%s' is queued for next modular build phase.", args.stage)
     return 2
 
 

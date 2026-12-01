@@ -1,23 +1,23 @@
 {
-  "version": "3.1.0",
+  "version": "3.1.1",
   "nvidia_base_url": "https://integrate.api.nvidia.com/v1",
   "nvidia_rpm_limit": 30,
   "failure_cooldown_s": 180,
   "roles": {
     "innovation_architect": {
-      "description": "Stage 2->3 Original extra features, copyright-safe gameplay twist, and master GDD",
-      "max_wall_s": 180.0,
+      "description": "Stage 2->3 Original extra features, copyright-safe gameplay twist, 45+ lang plan, EOS multiplayer & master GDD",
+      "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
         {"provider": "nvidia", "id": "moonshotai/kimi-k3.1-pro"},
+        {"provider": "gemini", "id": "gemini-4-hydrogen", "thinking": "high"},
         {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"},
-        {"provider": "gemini", "id": "gemini-4-hydrogen", "thinking": "high"}
+        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"}
       ]
     },
     "postmortem_analyst": {
       "description": "Stage 2 REA + Replica A-to-Z mechanics, ads, IAP, level & dynamic screen-flow analysis",
-      "max_wall_s": 150.0,
+      "max_wall_s": 120.0,
       "max_tokens": 8192,
       "models": [
         {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
@@ -48,7 +48,7 @@
       ]
     },
     "godot_coder": {
-      "description": "Stage 4 Godot 4.8 GDScript, shaders, physics, HUD & modular AdManager code",
+      "description": "Stage 4 Latest Godot 4.8 GDScript, shaders, physics, HUD, 45+ i18n, EOS multiplayer & AdManager",
       "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
@@ -59,7 +59,7 @@
       ]
     },
     "game_feel_polisher": {
-      "description": "Stage 4 Studio-level game feel, juice, lighting, camera feedback & UI polish",
+      "description": "Stage 4 Studio-level game feel, crash VFX/SFX, lighting, camera feedback & UI polish",
       "max_wall_s": 90.0,
       "max_tokens": 8192,
       "models": [
@@ -81,7 +81,7 @@
     },
     "security_auditor": {
       "description": "Stage 6 Cloudflare security-audit-skill vulnerability hunting & patching",
-      "max_wall_s": 150.0,
+      "max_wall_s": 120.0,
       "max_tokens": 8192,
       "models": [
         {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
