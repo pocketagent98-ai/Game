@@ -211,7 +211,6 @@ for idx, spec in enumerate(CARS):
             scene.render.resolution_y = 540
             scene.render.filepath = str(render_out)
 
-            # Studio world + key/rim lighting + floor
             world = bpy.data.worlds.new("StudioWorld")
             scene.world = world
             world.use_nodes = True
@@ -254,10 +253,10 @@ def _ensure_blender() -> str:
     found = shutil.which("blender")
     if found:
         return found
-    logger.info("[Stage 3] Installing headless Blender via apt-get...")
+    logger.info("[Stage 3] Installing headless Blender + python3-numpy via apt-get...")
     subprocess.run(["sudo", "apt-get", "update", "-y"], check=False, stdout=subprocess.DEVNULL)
     subprocess.run(
-        ["sudo", "apt-get", "install", "-y", "--no-install-recommends", "blender"],
+        ["sudo", "apt-get", "install", "-y", "--no-install-recommends", "blender", "python3-numpy"],
         check=False,
     )
     return shutil.which("blender") or "blender"
