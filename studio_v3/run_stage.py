@@ -55,7 +55,33 @@ def main() -> int:
         res = run_stage3(out_dir="stage3_outputs", hf_repo=args.hf_repo)
         return 0 if res.get("status") == "PASS" else 1
 
-    logger.error("Stage '%s' is queued for next modular build phase.", args.stage)
+    if args.stage == "stage4_5_godot_preview":
+        from studio_v3.stage4_5_godot_preview import run_stage4_5
+
+        res = run_stage4_5(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
+    if args.stage == "stage6_security_release":
+        from studio_v3.stage6_security_release import run_stage6
+
+        res = run_stage6(out_dir="stage6_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
+    if args.stage == "all_end_to_end":
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "google-play-scraper"], check=False)
+        from studio_v3.stage1_2_postmortem import run_stage1_2
+        from studio_v3.stage3_blender_audio import run_stage3
+        from studio_v3.stage4_5_godot_preview import run_stage4_5
+
+        r12 = run_stage1_2(target_input=args.target_input, out_dir="stage1_2_outputs", hf_repo=args.hf_repo)
+        if r12.get("status") != "PASS":
+            return 1
+        r3 = run_stage3(out_dir="stage3_outputs", hf_repo=args.hf_repo)
+        if r3.get("status") != "PASS":
+            return 1
+        r45 = run_stage4_5(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
+        return 0 if r45.get("status") == "PASS" else 1
+
     return 2
 
 
