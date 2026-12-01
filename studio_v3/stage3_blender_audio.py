@@ -1,13 +1,5 @@
-"""Stage 3: Headless Blender Sculpted 3D Asset Factory + PBR Texture Generator +
+"""Stage 3: Headless Blender 5.0 Sculpted 3D Asset Factory + PBR Texture Generator +
 Lyria Original BGM + Gemini 3.8 Flash TTS (v1beta) + Crisp Tactile SFX.
-
-Reads `v3/latest_project.json` from Private HF Vault, installs Blender + 3D skill repos
-(`blender-game-skills`, `ai-3d-animator-skill`, `blender-cli`), generates sculpted
-aerodynamic `.glb` supercars (with wheel pivots, curved cabin, bevels, rims, calipers,
-exhausts, spoilers — NO boxy cubes!), 1024x1024 PBR asphalt/building/UI textures,
-multi-angle render proof PNGs, 3 Lyria BGM tracks, 4 crisp standalone TTS announcer
-lines ("Three! Two! One! GO!"), and 9 detailed SFX (including car crash crunch).
-Uploads everything to `v3/games/<game_slug>/original_assets/` and wipes temp disk.
 """
 
 from __future__ import annotations
@@ -18,13 +10,12 @@ import math
 import os
 import shutil
 import subprocess
-import time
 import wave
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 from studio_v3.router_v3 import StudioRouterV3
 
@@ -36,7 +27,9 @@ import bmesh
 import math
 import json
 import sys
+import traceback
 from pathlib import Path
+from mathutils import Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 out_dir = Path(argv[0]) if argv else Path("stage3_outputs/models")
@@ -69,31 +62,19 @@ def make_mat(name, rgba, metallic=0.75, roughness=0.18, emission=None, em_streng
                 bsdf.inputs["Emission Strength"].default_value = em_strength
     return m
 
-def create_sculpted_body(name, length, width, body_mat, glass_mat, trim_mat, accent_mat, hl_mat, tl_mat, spoiler_h):
+def add_lofted_mesh(name, stations, mat, bevel_w=0.07, subsurf_lvl=1):
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
     bm = bmesh.new()
-
-    hw = width * 0.5
-    hl = length * 0.5
-    stations = [
-        (-hl,        hw * 0.76, hw * 0.68, 0.24, 0.44),
-        (-hl * 0.72, hw * 0.98, hw * 0.92, 0.22, 0.68),
-        (-hl * 0.30, hw * 1.00, hw * 0.94, 0.22, 0.76),
-        ( hl * 0.05, hw * 1.02, hw * 0.95, 0.22, 0.78),
-        ( hl * 0.58, hw * 1.04, hw * 0.96, 0.24, 0.84),
-        ( hl,        hw * 0.90, hw * 0.82, 0.28, 0.76),
-    ]
-
     rings = []
     for y, wb, wt, zb, zt in stations:
-        v0 = bm.verts.new((-wb, y, zb))
-        v1 = bm.verts.new(( wb, y, zb))
-        v2 = bm.verts.new(( wt, y, zt))
-        v3 = bm.verts.new((-wt, y, zt))
-        rings.append((v0, v1, v2, v3))
-
+        rings.append((
+            bm.verts.new((-wb, y, zb)),
+            bm.verts.new(( wb, y, zb)),
+            bm.verts.new(( wt, y, zt)),
+            bm.verts.new((-wt, y, zt)),
+        ))
     bm.faces.new((rings[0][0], rings[0][3], rings[0][2], rings[0][1]))
     bm.faces.new((rings[-1][0], rings[-1][1], rings[-1][2], rings[-1][3]))
     for i in range(len(rings) - 1):
@@ -101,129 +82,52 @@ def create_sculpted_body(name, length, width, body_mat, glass_mat, trim_mat, acc
         for j in range(4):
             jn = (j + 1) % 4
             bm.faces.new((r0[j], r1[j], r1[jn], r0[jn]))
-
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()
 
     bev = obj.modifiers.new("Bevel", "BEVEL")
-    bev.width = 0.08
-    bev.segments = 3
-    sub = obj.modifiers.new("Subsurf", "SUBSURF")
-    sub.levels = 1
-    sub.render_levels = 1
-    for p in obj.data.polygons:
-        p.use_smooth = True
-    obj.data.materials.append(body_mat)
-
-    cmesh = bpy.data.meshes.new(name + "_Canopy")
-    canopy = bpy.data.objects.new(name + "_Canopy", cmesh)
-    bpy.context.collection.objects.link(canopy)
-    cbm = bmesh.new()
-    c_stations = [
-        (-hl * 0.34, hw * 0.76, hw * 0.62, 0.72, 0.80),
-        (-hl * 0.05, hw * 0.78, hw * 0.60, 0.74, 1.18),
-        ( hl * 0.35, hw * 0.76, hw * 0.58, 0.76, 1.14),
-        ( hl * 0.72, hw * 0.70, hw * 0.56, 0.76, 0.84),
-    ]
-    c_rings = []
-    for y, wb, wt, zb, zt in c_stations:
-        c_rings.append((
-            cbm.verts.new((-wb, y, zb)),
-            cbm.verts.new(( wb, y, zb)),
-            cbm.verts.new(( wt, y, zt)),
-            cbm.verts.new((-wt, y, zt)),
-        ))
-    cbm.faces.new((c_rings[0][0], c_rings[0][3], c_rings[0][2], c_rings[0][1]))
-    cbm.faces.new((c_rings[-1][0], c_rings[-1][1], c_rings[-1][2], c_rings[-1][3]))
-    for i in range(len(c_rings) - 1):
-        r0, r1 = c_rings[i], c_rings[i + 1]
-        for j in range(4):
-            jn = (j + 1) % 4
-            cbm.faces.new((r0[j], r1[j], r1[jn], r0[jn]))
-    bmesh.ops.recalc_face_normals(cbm, faces=cbm.faces)
-    cbm.to_mesh(cmesh)
-    cbm.free()
-    cbev = canopy.modifiers.new("Bevel", "BEVEL")
-    cbev.width = 0.05
-    cbev.segments = 2
-    for p in canopy.data.polygons:
-        p.use_smooth = True
-    canopy.data.materials.append(glass_mat)
-    canopy.parent = obj
-
-    for sx in (-hw * 0.58, hw * 0.58):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(sx, -hl + 0.04, 0.44))
-        hl_obj = bpy.context.active_object
-        hl_obj.scale = (0.38, 0.14, 0.08)
-        hl_obj.data.materials.append(hl_mat)
-        hl_obj.parent = obj
-
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, hl - 0.03, 0.62))
-    tl_bar = bpy.context.active_object
-    tl_bar.scale = (width * 0.80, 0.08, 0.09)
-    tl_bar.data.materials.append(tl_mat)
-    tl_bar.parent = obj
-
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -hl - 0.03, 0.22))
-    sp = bpy.context.active_object
-    sp.scale = (width * 0.92, 0.26, 0.05)
-    sp.data.materials.append(accent_mat)
-    sp.parent = obj
-
-    for ex in (-0.42, 0.42):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.07, depth=0.22, location=(ex, hl + 0.02, 0.32), rotation=(math.radians(90), 0, 0))
-        ex_obj = bpy.context.active_object
-        ex_obj.data.materials.append(trim_mat)
-        ex_obj.parent = obj
-
-    if spoiler_h > 0.01:
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, hl - 0.22, 0.78 + spoiler_h))
-        wing = bpy.context.active_object
-        wing.scale = (width * 0.96, 0.34, 0.05)
-        wing.rotation_euler = (math.radians(-8), 0, 0)
-        wing.data.materials.append(trim_mat)
-        wing.parent = obj
-        for sx in (-hw * 0.45, hw * 0.45):
-            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(sx, hl - 0.22, 0.78 + spoiler_h * 0.5))
-            strut = bpy.context.active_object
-            strut.scale = (0.05, 0.20, spoiler_h)
-            strut.data.materials.append(accent_mat)
-            strut.parent = obj
-
+    bev.width = bevel_w
+    bev.segments = 2
+    if subsurf_lvl > 0:
+        sub = obj.modifiers.new("Subsurf", "SUBSURF")
+        sub.levels = subsurf_lvl
+        sub.render_levels = subsurf_lvl
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    obj.data.materials.append(mat)
     return obj
 
-def create_wheel(name, loc, tire_mat, rim_mat, caliper_mat):
-    pivot = bpy.data.objects.new(name, None)
-    pivot.location = loc
-    bpy.context.collection.objects.link(pivot)
+def add_box(name, loc, scale, mat, parent, rot=(0.0, 0.0, 0.0)):
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj.location = loc
+    obj.scale = scale
+    obj.rotation_euler = rot
+    obj.data.materials.append(mat)
+    obj.parent = parent
+    return obj
 
-    bpy.ops.mesh.primitive_cylinder_add(vertices=28, radius=0.37, depth=0.28, location=(0, 0, 0), rotation=(0, math.radians(90), 0))
-    tire = bpy.context.active_object
-    tire.name = name + "_Tire"
-    bev = tire.modifiers.new("Bevel", "BEVEL")
-    bev.width = 0.04
-    bev.segments = 2
-    for p in tire.data.polygons:
-        p.use_smooth = True
-    tire.data.materials.append(tire_mat)
-    tire.parent = pivot
+def add_cyl(name, loc, radius, depth, mat, parent, rot=(0.0, 0.0, 0.0), segs=24):
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segs, radius1=radius, radius2=radius, depth=depth)
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    obj.location = loc
+    obj.rotation_euler = rot
+    obj.data.materials.append(mat)
+    obj.parent = parent
+    return obj
 
-    bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=0.25, depth=0.29, location=(0, 0, 0), rotation=(0, math.radians(90), 0))
-    rim = bpy.context.active_object
-    rim.name = name + "_Rim"
-    rim.data.materials.append(rim_mat)
-    rim.parent = pivot
-
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, -0.10, 0.06))
-    cal = bpy.context.active_object
-    cal.scale = (0.14, 0.14, 0.18)
-    cal.data.materials.append(caliper_mat)
-    cal.parent = pivot
-    return pivot
-
-exported = []
-for idx, spec in enumerate(CARS):
+def build_car_scene(spec):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     body_mat = make_mat("BodyPaint", spec["color"], metallic=0.82, roughness=0.16)
     accent_mat = make_mat("Accent", spec["accent"], metallic=0.65, roughness=0.22)
@@ -237,11 +141,41 @@ for idx, spec in enumerate(CARS):
     root = bpy.data.objects.new("Root", None)
     bpy.context.collection.objects.link(root)
 
-    body = create_sculpted_body(
-        "ChassisBody", spec["len"], spec["wid"],
-        body_mat, glass_mat, trim_mat, accent_mat, hl_mat, tl_mat, spec["spoiler_h"]
-    )
+    hw = spec["wid"] * 0.5
+    hl = spec["len"] * 0.5
+    body_stations = [
+        (-hl,        hw * 0.76, hw * 0.68, 0.24, 0.44),
+        (-hl * 0.72, hw * 0.98, hw * 0.92, 0.22, 0.68),
+        (-hl * 0.30, hw * 1.00, hw * 0.94, 0.22, 0.76),
+        ( hl * 0.05, hw * 1.02, hw * 0.95, 0.22, 0.78),
+        ( hl * 0.58, hw * 1.04, hw * 0.96, 0.24, 0.84),
+        ( hl,        hw * 0.90, hw * 0.82, 0.28, 0.76),
+    ]
+    body = add_lofted_mesh("ChassisBody", body_stations, body_mat, bevel_w=0.08, subsurf_lvl=1)
     body.parent = root
+
+    canopy_stations = [
+        (-hl * 0.34, hw * 0.76, hw * 0.62, 0.72, 0.80),
+        (-hl * 0.05, hw * 0.78, hw * 0.60, 0.74, 1.18),
+        ( hl * 0.35, hw * 0.76, hw * 0.58, 0.76, 1.14),
+        ( hl * 0.72, hw * 0.70, hw * 0.56, 0.76, 0.84),
+    ]
+    canopy = add_lofted_mesh("CabinCanopy", canopy_stations, glass_mat, bevel_w=0.04, subsurf_lvl=1)
+    canopy.parent = body
+
+    for sx in (-hw * 0.58, hw * 0.58):
+        add_box("Headlight", (sx, -hl + 0.04, 0.44), (0.38, 0.14, 0.08), hl_mat, body)
+    add_box("TaillightBar", (0.0, hl - 0.03, 0.62), (spec["wid"] * 0.80, 0.08, 0.09), tl_mat, body)
+    add_box("FrontSplitter", (0.0, -hl - 0.03, 0.22), (spec["wid"] * 0.92, 0.26, 0.05), accent_mat, body)
+
+    for ex in (-0.42, 0.42):
+        add_cyl("Exhaust", (ex, hl + 0.02, 0.32), 0.07, 0.22, trim_mat, body, rot=(math.radians(90), 0, 0), segs=16)
+
+    sh = spec["spoiler_h"]
+    if sh > 0.01:
+        add_box("SpoilerWing", (0.0, hl - 0.22, 0.78 + sh), (spec["wid"] * 0.96, 0.34, 0.05), trim_mat, body, rot=(math.radians(-8), 0, 0))
+        for sx in (-hw * 0.45, hw * 0.45):
+            add_box("SpoilerStrut", (sx, hl - 0.22, 0.78 + sh * 0.5), (0.05, 0.20, sh), accent_mat, body)
 
     wx = spec["wid"] * 0.49
     wy = spec["len"] * 0.31
@@ -251,31 +185,66 @@ for idx, spec in enumerate(CARS):
         ("Wheel_RL", (-wx,  wy, 0.37)),
         ("Wheel_RR", ( wx,  wy, 0.37)),
     ]:
-        w = create_wheel(wname, loc, tire_mat, rim_mat, accent_mat)
-        w.parent = root
+        pivot = bpy.data.objects.new(wname, None)
+        pivot.location = loc
+        bpy.context.collection.objects.link(pivot)
+        pivot.parent = root
+        add_cyl(wname + "_Tire", (0, 0, 0), 0.37, 0.28, tire_mat, pivot, rot=(0, math.radians(90), 0), segs=28)
+        add_cyl(wname + "_Rim", (0, 0, 0), 0.25, 0.29, rim_mat, pivot, rot=(0, math.radians(90), 0), segs=20)
+        add_box(wname + "_Caliper", (0, -0.10, 0.06), (0.14, 0.14, 0.18), accent_mat, pivot)
 
+exported = []
+for idx, spec in enumerate(CARS):
+    build_car_scene(spec)
     out_glb = out_dir / f"{spec['id']}.glb"
     bpy.ops.export_scene.gltf(filepath=str(out_glb), export_format="GLB", export_apply=True)
     exported.append(str(out_glb))
 
     if idx == 0:
-        scene = bpy.context.scene
-        scene.render.engine = "BLENDER_WORKBENCH"
-        scene.render.resolution_x = 960
-        scene.render.resolution_y = 540
-        scene.render.filepath = str(render_out)
-        scene.display.shading.light = "STUDIO"
-        scene.display.shading.color_type = "MATERIAL"
+        try:
+            scene = bpy.context.scene
+            scene.render.engine = "CYCLES"
+            scene.cycles.device = "CPU"
+            scene.cycles.samples = 16
+            scene.cycles.use_denoising = False
+            scene.render.resolution_x = 960
+            scene.render.resolution_y = 540
+            scene.render.filepath = str(render_out)
 
-        cam_data = bpy.data.cameras.new("Cam")
-        cam = bpy.data.objects.new("Cam", cam_data)
-        bpy.context.collection.objects.link(cam)
-        cam.location = (4.2, -5.2, 2.3)
-        direction = (0.0 - cam.location.x, 0.0 - cam.location.y, 0.65 - cam.location.z)
-        from mathutils import Vector
-        cam.rotation_euler = Vector(direction).to_track_quat('-Z', 'Y').to_euler()
-        scene.camera = cam
-        bpy.ops.render.render(write_still=True)
+            # Studio world + key/rim lighting + floor
+            world = bpy.data.worlds.new("StudioWorld")
+            scene.world = world
+            world.use_nodes = True
+            bg = world.node_tree.nodes.get("Background")
+            if bg:
+                bg.inputs["Color"].default_value = (0.08, 0.11, 0.18, 1.0)
+                bg.inputs["Strength"].default_value = 1.2
+
+            floor_mat = make_mat("StudioFloor", (0.12, 0.14, 0.18, 1.0), metallic=0.2, roughness=0.35)
+            add_box("StudioFloor", (0, 0, -0.05), (18, 18, 0.1), floor_mat, None)
+
+            for lname, lloc, energy, color in [
+                ("KeyLight", (5.0, -6.0, 6.0), 1200.0, (1.0, 0.96, 0.90)),
+                ("RimLight", (-5.5, 4.5, 4.5), 900.0, (0.35, 0.80, 1.0)),
+            ]:
+                ld = bpy.data.lights.new(lname, type="AREA")
+                ld.energy = energy
+                ld.size = 4.0
+                ld.color = color
+                lo = bpy.data.objects.new(lname, ld)
+                lo.location = lloc
+                lo.rotation_euler = (Vector((0, 0, 0.6)) - Vector(lloc)).to_track_quat('-Z', 'Y').to_euler()
+                bpy.context.collection.objects.link(lo)
+
+            cam_data = bpy.data.cameras.new("Cam")
+            cam = bpy.data.objects.new("Cam", cam_data)
+            bpy.context.collection.objects.link(cam)
+            cam.location = (4.4, -5.4, 2.2)
+            cam.rotation_euler = (Vector((0.0, 0.0, 0.65)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+            scene.camera = cam
+            bpy.ops.render.render(write_still=True)
+        except Exception:
+            traceback.print_exc()
 
 print("BLENDER_SCULPT_EXPORTED:" + json.dumps(exported))
 '''
@@ -468,14 +437,14 @@ def run_stage3(out_dir: str | Path = "stage3_outputs", hf_repo: str = "") -> dic
     script_file.write_text(BLENDER_SCULPT_SCRIPT, encoding="utf-8")
     render_preview = out / "car_render_preview.png"
     proc = subprocess.run(
-        [blender_bin, "--background", "--factory-startup", "--python", str(script_file), "--", str(models_dir), str(render_preview)],
+        [blender_bin, "--background", "--factory-startup", "--python-exit-code", "1", "--python", str(script_file), "--", str(models_dir), str(render_preview)],
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
     )
     if proc.returncode != 0:
-        logger.warning("[Stage 3] Blender rc=%d stderr=%s", proc.returncode, proc.stderr[-400:])
+        logger.warning("[Stage 3] Blender rc=%d stderr=%s stdout=%s", proc.returncode, proc.stderr[-600:], proc.stdout[-400:])
     glb_files = sorted(models_dir.glob("*.glb"))
     logger.info("[Stage 3] Blender exported %d sculpted .glb models | render_preview=%s", len(glb_files), render_preview.is_file())
 
