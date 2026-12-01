@@ -66,7 +66,7 @@ LOCALES_48: list[tuple[str, str, str, str, str, str, str, str]] = [
     ("my", "မြန်မာ", "ပြိုင်ပွဲ", "ဂိုဒေါင်", "အွန်လိုင်း", "ဆက်တင်", "နိုက်ထရို", "ကပ်လွဲ!"),
     ("gu", "ગુજરાતી", "રેસ શરૂ", "ગેરેજ", "ઓનલાઇન 1V1", "સેટિંગ્સ", "નાઇટ્રો", "નિયર મિસ!"),
     ("kn", "ಕನ್ನಡ", "ರೇಸ್", "ಗ್ಯಾರೇಜ್", "ಆನ್‌ಲೈನ್", "ಸೆಟ್ಟಿಂಗ್ಸ್", "ನೈಟ್ರೋ", "ನಿಯರ್ ಮಿಸ್!"),
-    ("ml", "മലയാളം", "റേസ്", "ഗാരേജ്", "ഓൺലൈൻ", "സെറ്റിംഗ്സ്", "നൈട്രോ", "നിയർ മിஸ்!"),
+    ("ml", "മലയാളം", "റേസ്", "ഗാരേജ്", "ഓൺലൈൻ", "സെറ്റിംഗ്സ്", "നൈട്രോ", "നിയർ മിസ്!"),
 ]
 
 
@@ -241,6 +241,7 @@ window/handheld/orientation=0
 [rendering]
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
 ''')
 
     cars_catalog = [
@@ -1112,7 +1113,7 @@ script = ExtResource("1")
 
 
 def run_stage4_5(out_dir: str | Path = "stage4_5_outputs", hf_repo: str = "") -> dict[str, Any]:
-    out = Path(out_dir)
+    out = Path(out_dir).resolve()
     game_dir = out / "godot_project"
     out.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(game_dir, ignore_errors=True)
@@ -1127,7 +1128,7 @@ def run_stage4_5(out_dir: str | Path = "stage4_5_outputs", hf_repo: str = "") ->
 
     logger.info("[Stage 4] Running Godot 4.8 headless import & validation...")
     imp = subprocess.run(
-        [godot_bin, "--headless", "--path", str(game_dir), "--import", "--quit"],
+        [godot_bin, "--headless", "--path", str(game_dir.resolve()), "--import", "--quit"],
         capture_output=True,
         text=True,
         timeout=180,
@@ -1135,25 +1136,27 @@ def run_stage4_5(out_dir: str | Path = "stage4_5_outputs", hf_repo: str = "") ->
     )
     logger.info("[Stage 4] Godot import rc=%d", imp.returncode)
 
-    avi_path = out / "raw_showcase.avi"
-    mp4_path = out / "qa_preview.mp4"
-    logger.info("[Stage 5] Recording live 3D showcase video via Xvfb + Godot 4.8 Movie Maker (opengl3)...")
+    avi_path = (out / "raw_showcase.avi").resolve()
+    mp4_path = (out / "qa_preview.mp4").resolve()
+    logger.info("[Stage 5] Recording live 3D showcase video via Xvfb + Godot 4.8 Movie Maker (llvmpipe)...")
+    env = os.environ.copy()
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    env["GALLIUM_DRIVER"] = "llvmpipe"
+
     rec = subprocess.run(
         [
             "xvfb-run", "-a", "-s", "-screen 0 1280x720x24",
-            godot_bin, "--path", str(game_dir),
+            godot_bin, "--path", str(game_dir.resolve()),
             "--rendering-driver", "opengl3",
-            "--audio-driver", "Dummy",
             "--write-movie", str(avi_path),
             "--fixed-fps", "24",
             "--quit-after", "660",
-            "--", "--auto-demo",
         ],
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
-        env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1", "MESA_GL_VERSION_OVERRIDE": "3.3"},
+        env=env,
     )
     logger.info("[Stage 5] Movie Maker rc=%d | avi_exists=%s", rec.returncode, avi_path.is_file())
     if rec.returncode != 0:
@@ -1163,7 +1166,8 @@ def run_stage4_5(out_dir: str | Path = "stage4_5_outputs", hf_repo: str = "") ->
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", str(avi_path),
-                "-c:v", "libx264", "-preset", "fast", "-crf", "26",
+                "-vf", "scale=960:540",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 "-c:a", "aac", "-b:a", "128k",
                 str(mp4_path),
