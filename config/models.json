@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.1.0",
+  "schema_version": "2.2.0",
   "hard_blocklist": [
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -24,7 +24,8 @@
       "max_output_tokens": 8192,
       "timeout_s": 35.0,
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": false,
+      "max_wall_s": 75.0
     },
     "nvidia/nemotron-3-ultra-550b-a55b": {
       "provider": "nvidia",
@@ -35,7 +36,8 @@
       "max_output_tokens": 8192,
       "timeout_s": 35.0,
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": false,
+      "max_wall_s": 150.0
     },
     "mistralai/mistral-large-4-1t-a52b": {
       "provider": "nvidia",
@@ -57,7 +59,8 @@
       "max_output_tokens": 2048,
       "timeout_s": 35.0,
       "supports_search": false,
-      "supports_vision": true
+      "supports_vision": true,
+      "max_wall_s": 60.0
     },
     "nvidia/nemotron-3.5-lightning-30b-a3b": {
       "provider": "nvidia",
@@ -68,7 +71,8 @@
       "max_output_tokens": 8192,
       "timeout_s": 30.0,
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": false,
+      "max_wall_s": 75.0
     },
     "poolside/laguna-xs-2.1": {
       "provider": "nvidia",
@@ -76,10 +80,11 @@
       "rpm": 30,
       "rpd": 10000,
       "max_input_tokens": 16000,
-      "max_output_tokens": 2048,
+      "max_output_tokens": 4096,
       "timeout_s": 25.0,
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": false,
+      "max_wall_s": 75.0
     },
     "nvidia/nemotron-3.5-bolt-e4b": {
       "provider": "nvidia",
@@ -87,10 +92,11 @@
       "rpm": 30,
       "rpd": 10000,
       "max_input_tokens": 16000,
-      "max_output_tokens": 2048,
+      "max_output_tokens": 4096,
       "timeout_s": 25.0,
       "supports_search": false,
-      "supports_vision": false
+      "supports_vision": false,
+      "max_wall_s": 75.0
     },
     "stepfun-ai/step-5-preview": {
       "provider": "nvidia",
@@ -196,30 +202,30 @@
   "pools": {
     "chief_architect": [
       "nvidia/nemotron-3-ultra-550b-a55b",
-      "mistralai/mistral-large-4-1t-a52b"
+      "poolside/laguna-xs-2.1"
     ],
     "auto_researcher": [
       "gemini-2.5-flash"
     ],
     "workflow_orchestrator": [
-      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-      "nvidia/nemotron-3-ultra-550b-a55b"
+      "poolside/laguna-xs-2.1",
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
     ],
     "code_core": [
-      "nvidia/nemotron-3-ultra-550b-a55b",
-      "mistralai/mistral-large-4-1t-a52b"
+      "poolside/laguna-xs-2.1",
+      "nvidia/nemotron-3.5-bolt-e4b"
     ],
     "code_ui_config": [
-      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-      "poolside/laguna-xs-2.1"
+      "poolside/laguna-xs-2.1",
+      "nvidia/nemotron-3.5-bolt-e4b"
     ],
     "gatekeeper": [
       "nvidia/nemotron-3.5-bolt-e4b",
       "poolside/laguna-xs-2.1"
     ],
     "escalation_coder": [
-      "mistralai/mistral-large-4-1t-a52b",
-      "nvidia/nemotron-3-ultra-550b-a55b"
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+      "nvidia/nemotron-3.5-lightning-30b-a3b"
     ],
     "spatial_inspector": [
       "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -261,7 +267,6 @@
     "code_core": [
       "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
       "nvidia/nemotron-3.5-lightning-30b-a3b",
-      "poolside/laguna-xs-2.1",
       "gemini-3.5-flash-lite"
     ],
     "code_ui_config": [
@@ -274,8 +279,7 @@
       "gemini-3.5-flash-lite"
     ],
     "escalation_coder": [
-      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "poolside/laguna-xs-2.1",
       "gemini-3.5-flash-lite"
     ],
     "spatial_inspector": [

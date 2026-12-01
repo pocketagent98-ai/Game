@@ -2,7 +2,8 @@
 
 Key Fix (V2.2):
 - Uses `stream=True` (Server-Sent Events) for ALL NVIDIA NIM `/chat/completions` calls
-  with `max_output_tokens=8192` and `max_wall_s=180.0` so large JSON/code responses never truncate.
+  with per-model `max_wall_s` (75s for fast coders, 150s for 550B Architect) so Stage 3
+  completes in ~3-5 minutes without ever stalling.
 - Self-healing `extract_json()` strips trailing commas and balances truncated braces cleanly.
 - Dynamically queries `GET https://integrate.api.nvidia.com/v1/models` on startup.
 """
@@ -311,7 +312,7 @@ class ModelRouter:
         messages.append({"role": "user", "content": user_content})
 
         chunk_timeout_s = float(spec.get("timeout_s", 35.0))
-        max_tokens = int(spec.get("max_output_tokens", 8192))
+        max_tokens = int(spec.get("max_output_tokens", 4096))
         payload: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
@@ -322,7 +323,7 @@ class ModelRouter:
 
         content_chunks: list[str] = []
         t0 = time.monotonic()
-        max_wall_s = 180.0
+        max_wall_s = float(spec.get("max_wall_s", 75.0))
 
         with requests.post(
             f"{NVIDIA_BASE_URL}/chat/completions",

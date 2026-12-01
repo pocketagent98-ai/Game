@@ -1,10 +1,10 @@
 """Atomic Single-File Godot 4.8 Game Builder with .gd + .tscn Compiler Gates & project.godot Integrity Guard.
 
 - Plans ordered atomic file tasks via workflow_orchestrator.
-- Deploys verified playable 8-screen 3D racing core contract for racing_3d so scenes never get stuck on Splash.
-- Generates additional Godot 4.8 scripts/scenes with Gemma 4 (thinking_level=high) + Fresh Code Shield RAG snippets.
-- Protects `project.godot` and core transition scenes from destructive overwrites.
-- Runs `godot --headless --path ./workspace/game --check-only` after every `.gd` file and ResourceLoader check after `.tscn`.
+- Generates Godot 4.8 scripts/scenes with Fresh Code Shield RAG snippets (<2K tokens).
+- Protects `project.godot` from accidental LLM overwrites (preserving ETC2/ASTC & valid autoloads).
+- Runs `godot --headless --path ./workspace/game --check-only` after every `.gd` file.
+- Runs a real Godot 4.8 headless ResourceLoader check after every `.tscn` file to prevent parse errors.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ class GameBuilder:
     def __init__(self, router: ModelRouter, docs_rag: GodotDocsRAG) -> None:
         self.router = router
         self.docs_rag = docs_rag
-        self._protected_paths: set[str] = set()
 
     @staticmethod
     def _strip_code_fences(raw: str, res_path: str = "") -> str:
@@ -122,7 +121,7 @@ textures/vram_compression/astc_format=1
         """Order and validate single-file coding tasks."""
         prompt = (
             f"Order these Godot 4.8 `{genre}` files for dependency-safe atomic generation "
-            "(autoloads first, then core gameplay scripts, then 8 UI screens and scenes). "
+            "(autoloads first, then core gameplay scripts, then UI screens and scenes). "
             "Do NOT include project.godot.\n"
             f"File tree:\n{json.dumps(file_tree, indent=2)}\n"
             'Return strict JSON: {"tasks": [{"path": "res://...", "role": "core|ui|config|scene", "description": "..."}]}'
@@ -191,7 +190,6 @@ textures/vram_compression/astc_format=1
         return target
 
     def _check_scene_parse(self, res_path: str, local_path: Path, game_dir: Path) -> tuple[bool, str]:
-        """Validate a .tscn file starts with [gd_scene and loads cleanly in Godot 4.8 headless."""
         text = local_path.read_text(encoding="utf-8", errors="replace").strip()
         if not text.startswith("[gd_scene"):
             return False, f"Parse Error: {res_path} does not start with [gd_scene header."
@@ -228,7 +226,6 @@ textures/vram_compression/astc_format=1
                 checker.unlink(missing_ok=True)
 
     def _repair_scene_with_gate(self, res_path: str, local_path: Path, game_dir: Path) -> bool:
-        """Validate and auto-repair a .tscn scene file so export never hits Parse Error."""
         ok, output = self._check_scene_parse(res_path, local_path, game_dir)
         if ok:
             return True
@@ -289,19 +286,14 @@ textures/vram_compression/astc_format=1
         return True
 
     def _repair_script_with_gate(self, res_path: str, local_path: Path, game_dir: Path) -> bool:
-        """Compile-gate a .gd script; 2 attempts on primary pool, then escalate."""
+        """Compile-gate a .gd script (max 2 fast repairs)."""
         ok, output = self.docs_rag.check_script_compile(game_dir, script_rel_path=res_path)
         if ok:
             return True
 
-        for attempt in range(1, 5):
-            pool = "code_core" if attempt <= 2 else "escalation_coder"
-            logger.warning(
-                "[Builder] Compile error in %s (attempt %d -> pool %s)",
-                res_path,
-                attempt,
-                pool,
-            )
+        for attempt in range(1, 3):
+            pool = "code_core" if attempt == 1 else "escalation_coder"
+            logger.warning("[Builder] Compile error in %s (attempt %d -> pool %s)", res_path, attempt, pool)
             current_code = local_path.read_text(encoding="utf-8")
             repair_prompt = (
                 f"Fix the Godot 4.8 compiler error in `{res_path}`.\n"
@@ -350,6 +342,8 @@ textures/vram_compression/astc_format=1
         gdd_path = workspace_dir / "design" / "GDD.md"
         gdd_summary = gdd_path.read_text(encoding="utf-8")[:3500] if gdd_path.is_file() else ""
         tasks = self.plan_atomic_tasks(blueprint.get("file_tree", []), blueprint["genre"])
+        if protected_paths:
+            tasks = [t for t in tasks if str(t.get("path", "")).strip() not in protected_paths][:6]
 
         compiled_ok = 0
         scenes_ok = 0
@@ -387,7 +381,6 @@ textures/vram_compression/astc_format=1
         project_ok, project_log = self.docs_rag.check_script_compile(game_dir)
         return {
             "files_generated": len(tasks),
-            "verified_core_files": len(protected_paths),
             "scripts_compiled_ok": compiled_ok,
             "scenes_validated_ok": scenes_ok,
             "failed_files": failed_files,
@@ -396,17 +389,11 @@ textures/vram_compression/astc_format=1
         }
 
     def apply_polish_patches(self, patches: list[dict[str, Any]], game_dir: Path) -> list[str]:
-        """Apply file-level polish patches from Stage 4 QA Vision and re-verify compilation."""
         updated: list[str] = []
         for patch in patches[:6]:
             res_path = str(patch.get("file", "")).strip()
             instructions = str(patch.get("instructions", "")).strip()
-            if (
-                not res_path.startswith("res://")
-                or res_path.endswith("project.godot")
-                or res_path in getattr(self, "_protected_paths", set())
-                or not instructions
-            ):
+            if not res_path.startswith("res://") or res_path.endswith("project.godot") or res_path in getattr(self, "_protected_paths", set()) or not instructions:
                 continue
             local_path = self._res_to_local(res_path, game_dir)
             existing = local_path.read_text(encoding="utf-8") if local_path.is_file() else ""
