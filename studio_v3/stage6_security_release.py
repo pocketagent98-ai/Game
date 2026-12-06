@@ -279,8 +279,6 @@ encrypt_directory=false
 
 gradle_build/use_gradle_build=false
 gradle_build/export_format=0
-gradle_build/min_sdk="24"
-gradle_build/target_sdk="36"
 architectures/armeabi-v7a=false
 architectures/arm64-v8a=true
 architectures/x86=false
@@ -315,8 +313,6 @@ encrypt_directory=false
 
 gradle_build/use_gradle_build=false
 gradle_build/export_format=1
-gradle_build/min_sdk="24"
-gradle_build/target_sdk="36"
 architectures/armeabi-v7a=false
 architectures/arm64-v8a=true
 architectures/x86=false

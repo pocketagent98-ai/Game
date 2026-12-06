@@ -57,8 +57,9 @@
       "phase": 1,
       "task": "Stage 6 OpenJDK 17 + Android SDK 36 Signed APK/AAB Export, GitHub Release & Permanent Archive",
       "status": "IN_PROGRESS",
-      "retries": 0,
-      "last_run_stage": "stage6_security_release"
+      "retries": 1,
+      "last_run_stage": "stage6_security_release",
+      "last_error_fixed": "Removed gradle_build/min_sdk and target_sdk overrides when use_gradle_build=false so Godot 4.8 Android APK export succeeds cleanly"
     },
     {
       "id": "GAME-1",
