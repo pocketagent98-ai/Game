@@ -18,8 +18,9 @@
       "phase": 1,
       "task": "30 RPM NIM Limiter (2.0s gap + 429 backoff) + Gemini Decision/Log-Filter Router",
       "status": "IN_PROGRESS",
-      "retries": 0,
-      "last_run_stage": "stage0_verify_apis"
+      "retries": 1,
+      "last_run_stage": "stage0_verify_apis",
+      "last_error_fixed": "Lyria WebSocket session.receive() hung 45m after v1beta 429; wrapped in asyncio.wait_for(30s) + SDK http_options timeout"
     },
     {
       "id": "UPG-2",

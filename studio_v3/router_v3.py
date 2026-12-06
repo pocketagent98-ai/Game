@@ -10,9 +10,9 @@ Key guarantees:
 3. Dynamic NVIDIA `/v1/models` startup discovery so retired models are skipped automatically.
 4. 180s failure cooldown NEVER blocks execution — failed models are skipped in <1ms and the router
    immediately jumps to the next fallback.
-5. Official Gemini API endpoints:
+5. Official Gemini API endpoints with hard HTTP/WebSocket timeouts (never hangs runner):
    - Text / Reasoning: `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`
-   - Music (Copyright-free BGM): `lyria-3.5` (v1beta Interactions API) -> `models/lyria-realtime-exp` -> procedural WAV.
+   - Music (Copyright-free BGM): `lyria-3.5` (v1beta Interactions API) -> `models/lyria-realtime-exp` (30s hard timeout) -> procedural WAV.
    - TTS (Voices, max 3-4 lines/game): `gemini-3.8-flash-tts` -> `gemini-3.8-flash-lite-tts` (`api_version="v1beta"`).
 """
 
@@ -257,7 +257,7 @@ class StudioRouterV3:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=self.gemini_key)
+        client = genai.Client(api_key=self.gemini_key, http_options={"timeout": 45000})
         full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
 
         if model_id.startswith("gemini-4") and not image_paths and hasattr(client, "interactions"):
@@ -434,7 +434,7 @@ class StudioRouterV3:
 
     def generate_music_lyria(self, prompt: str, out_path: str | Path, duration_s: int = 12) -> dict[str, Any]:
         """Generate original copyright-free BGM using official Lyria 3.5 Interactions API (v1beta),
-        with fallback to Lyria RealTime WebSockets and local procedural WAV."""
+        with hard 30s timeout fallback to Lyria RealTime WebSockets and local procedural WAV."""
         out_p = Path(out_path)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         audio_cfg = self.config.get("audio", {})
@@ -445,7 +445,7 @@ class StudioRouterV3:
             try:
                 from google import genai
 
-                client = genai.Client(api_key=self.gemini_key, http_options={"api_version": "v1beta"})
+                client = genai.Client(api_key=self.gemini_key, http_options={"api_version": "v1beta", "timeout": 30000})
                 if hasattr(client, "interactions"):
                     interaction = client.interactions.create(model=primary_model, input=prompt)
                     audio_bytes: bytes | None = None
@@ -474,7 +474,9 @@ class StudioRouterV3:
                 logger.warning("[RouterV3] Lyria 3.5 Interactions API failed: %s", exc)
 
             try:
-                pcm_bytes = asyncio.run(self._capture_lyria_realtime_pcm(rt_model, prompt, duration_s=duration_s))
+                pcm_bytes = asyncio.run(
+                    asyncio.wait_for(self._capture_lyria_realtime_pcm(rt_model, prompt, duration_s=duration_s), timeout=30.0)
+                )
                 if pcm_bytes:
                     wav_path = out_p.with_suffix(".wav")
                     with wave.open(str(wav_path), "wb") as wf:
@@ -490,7 +492,7 @@ class StudioRouterV3:
                         "bytes": wav_path.stat().st_size,
                     }
             except Exception as exc:
-                logger.warning("[RouterV3] Lyria RealTime WebSocket fallback failed: %s", exc)
+                logger.warning("[RouterV3] Lyria RealTime WebSocket fallback failed/timed out: %s", exc)
 
         wav_path = out_p.with_suffix(".wav")
         self._write_procedural_bgm(wav_path, duration_s=max(6, min(duration_s, 15)))
@@ -544,7 +546,7 @@ class StudioRouterV3:
             from google import genai
             from google.genai import types
 
-            client = genai.Client(api_key=self.gemini_key, http_options={"api_version": "v1beta"})
+            client = genai.Client(api_key=self.gemini_key, http_options={"api_version": "v1beta", "timeout": 30000})
             for m_id in models_to_try:
                 try:
                     resp = client.models.generate_content(
