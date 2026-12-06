@@ -10,9 +10,9 @@ Key guarantees:
 3. Dynamic NVIDIA `/v1/models` startup discovery so retired models are skipped automatically.
 4. 180s failure cooldown NEVER blocks execution — failed models are skipped in <1ms and the router
    immediately jumps to the next fallback.
-5. Official Gemini API endpoints with hard HTTP/WebSocket timeouts (never hangs runner):
+5. Official Gemini API endpoints with zero hidden SDK 429 sleep loops:
    - Text / Reasoning: `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`
-   - Music (Copyright-free BGM): `lyria-3.5` (v1beta Interactions API) -> `models/lyria-realtime-exp` (30s hard timeout) -> procedural WAV.
+   - Music (Copyright-free BGM): `lyria-3.5` (direct REST v1beta, 0ms skip on 429) -> `models/lyria-realtime-exp` (30s hard timeout) -> procedural WAV.
    - TTS (Voices, max 3-4 lines/game): `gemini-3.8-flash-tts` -> `gemini-3.8-flash-lite-tts` (`api_version="v1beta"`).
 """
 
@@ -260,22 +260,7 @@ class StudioRouterV3:
         client = genai.Client(api_key=self.gemini_key, http_options={"timeout": 45000})
         full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
 
-        if model_id.startswith("gemini-4") and not image_paths and hasattr(client, "interactions"):
-            try:
-                interaction = client.interactions.create(model=model_id, input=full_prompt)
-                out = getattr(interaction, "output_text", None)
-                if out:
-                    return str(out).strip()
-                texts: list[str] = []
-                for step in getattr(interaction, "steps", []) or []:
-                    for blk in getattr(step, "content", []) or []:
-                        if getattr(blk, "type", "") == "text" and getattr(blk, "text", ""):
-                            texts.append(str(blk.text))
-                if texts:
-                    return "\n".join(texts).strip()
-            except Exception as exc:
-                logger.info("[RouterV3] Interactions API fallback to generate_content for %s: %s", model_id, exc)
-
+        # Direct generate_content avoids SDK interactions 429/503 multi-minute sleep loops
         contents: list[Any] = [full_prompt]
         if image_paths:
             for img_p in image_paths:
@@ -433,7 +418,7 @@ class StudioRouterV3:
             return {"valid": True, "data": self.extract_json(repaired_raw), "repaired": True, "model_used": used}
 
     def generate_music_lyria(self, prompt: str, out_path: str | Path, duration_s: int = 12) -> dict[str, Any]:
-        """Generate original copyright-free BGM using official Lyria 3.5 Interactions API (v1beta),
+        """Generate original copyright-free BGM using direct REST Lyria 3.5 (0ms skip on 429),
         with hard 30s timeout fallback to Lyria RealTime WebSockets and local procedural WAV."""
         out_p = Path(out_path)
         out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -443,20 +428,23 @@ class StudioRouterV3:
 
         if self.gemini_key:
             try:
-                from google import genai
-
-                client = genai.Client(api_key=self.gemini_key, http_options={"api_version": "v1beta", "timeout": 30000})
-                if hasattr(client, "interactions"):
-                    interaction = client.interactions.create(model=primary_model, input=prompt)
+                resp = requests.post(
+                    "https://generativelanguage.googleapis.com/v1beta/interactions",
+                    headers={"x-goog-api-key": self.gemini_key, "Content-Type": "application/json"},
+                    json={"model": primary_model, "input": prompt},
+                    timeout=(10.0, 25.0),
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
                     audio_bytes: bytes | None = None
                     mime_type = "audio/mpeg"
-                    for step in getattr(interaction, "steps", []) or []:
-                        if getattr(step, "type", "") == "model_output":
-                            for blk in getattr(step, "content", []) or []:
-                                if getattr(blk, "type", "") == "audio" and getattr(blk, "data", None):
-                                    raw = blk.data
-                                    audio_bytes = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
-                                    mime_type = getattr(blk, "mime_type", mime_type) or mime_type
+                    for step in data.get("steps") or data.get("outputs") or []:
+                        blocks = step.get("content") if isinstance(step, dict) else []
+                        if isinstance(blocks, list):
+                            for blk in blocks:
+                                if isinstance(blk, dict) and blk.get("type") == "audio" and blk.get("data"):
+                                    audio_bytes = base64.b64decode(blk["data"])
+                                    mime_type = blk.get("mime_type") or mime_type
                                     break
                         if audio_bytes:
                             break
@@ -466,12 +454,15 @@ class StudioRouterV3:
                         return {
                             "status": "ok",
                             "model": primary_model,
-                            "method": "interactions_api_v1beta",
+                            "method": "interactions_rest_v1beta",
                             "path": str(final_path),
                             "bytes": len(audio_bytes),
                         }
+                    logger.warning("[RouterV3] Lyria 3.5 returned HTTP 200 without audio block; jumping to WebSocket.")
+                else:
+                    logger.warning("[RouterV3] Lyria 3.5 HTTP %s (0ms skip to WebSocket).", resp.status_code)
             except Exception as exc:
-                logger.warning("[RouterV3] Lyria 3.5 Interactions API failed: %s", exc)
+                logger.warning("[RouterV3] Lyria 3.5 REST call failed: %s", exc)
 
             try:
                 pcm_bytes = asyncio.run(

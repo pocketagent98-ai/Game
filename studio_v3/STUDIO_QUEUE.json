@@ -18,9 +18,9 @@
       "phase": 1,
       "task": "30 RPM NIM Limiter (2.0s gap + 429 backoff) + Gemini Decision/Log-Filter Router",
       "status": "IN_PROGRESS",
-      "retries": 1,
+      "retries": 2,
       "last_run_stage": "stage0_verify_apis",
-      "last_error_fixed": "Lyria WebSocket session.receive() hung 45m after v1beta 429; wrapped in asyncio.wait_for(30s) + SDK http_options timeout"
+      "last_error_fixed": "google-genai client.interactions.create() slept 40m+ on HTTP 429 Retry-After; replaced with direct requests.post(timeout=25s) 0ms-skip to Lyria WebSocket"
     },
     {
       "id": "UPG-2",
