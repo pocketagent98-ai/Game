@@ -17,17 +17,19 @@
       "id": "UPG-1",
       "phase": 1,
       "task": "30 RPM NIM Limiter (2.0s gap + 429 backoff) + Gemini Decision/Log-Filter Router",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 2,
       "last_run_stage": "stage0_verify_apis",
-      "last_error_fixed": "google-genai client.interactions.create() slept 40m+ on HTTP 429 Retry-After; replaced with direct requests.post(timeout=25s) 0ms-skip to Lyria WebSocket"
+      "last_error_fixed": "google-genai client.interactions.create() slept 40m+ on HTTP 429 Retry-After; replaced with direct requests.post(timeout=25s) 0ms-skip to Lyria WebSocket",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47673267972"
     },
     {
       "id": "UPG-2",
       "phase": 1,
       "task": "Integrate Forma 1.7MB (offline .glb only) + Blender 5.0 + maneki-vfx + genny SFX + Gemini BGM",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "last_run_stage": "stage3_blender_audio"
     },
     {
       "id": "UPG-3",
