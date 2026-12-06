@@ -37,16 +37,18 @@
       "id": "UPG-3",
       "phase": 1,
       "task": "Godot-only Smart Skill Router (max 2-3 skills/call to prevent HarnessTax)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 0,
-      "last_run_stage": "stage0_verify_apis"
+      "last_run_stage": "stage0_verify_apis",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47690334181"
     },
     {
       "id": "UPG-4",
       "phase": 1,
       "task": "GdUnit4 Headless Gate (SCRIPT ERROR = 0) + Xvfb 4-Screenshot 2-Round Visual Polish",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "last_run_stage": "stage4_5_godot_preview"
     },
     {
       "id": "UPG-5",

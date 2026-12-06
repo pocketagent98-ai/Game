@@ -1,4 +1,4 @@
-"""Studio V3.1 Modular Stage Runner (`python3 -m studio_v3.run_stage --stage ...`)."""
+"""Studio V3.2 Modular Stage Runner (`python3 -m studio_v3.run_stage --stage ...`)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ logger = logging.getLogger("studio_v3.runner")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Autonomous AI Game Studio V3.1 Stage Runner")
+    parser = argparse.ArgumentParser(description="SK Game Studio Master Final v3.2 Stage Runner")
     parser.add_argument(
         "--stage",
         required=True,
@@ -29,7 +29,7 @@ def main() -> int:
     parser.add_argument("--hf-repo", default="")
     args = parser.parse_args()
 
-    logger.info("=== Studio V3.1 Running Stage: %s ===", args.stage)
+    logger.info("=== Studio V3.2 Running Stage: %s ===", args.stage)
     if args.stage == "stage0_verify_apis":
         from studio_v3.stage0_verify_apis import run_stage0
 
@@ -57,9 +57,13 @@ def main() -> int:
 
     if args.stage == "stage4_5_godot_preview":
         from studio_v3.stage4_5_godot_preview import run_stage4_5
+        from studio_v3.stage5_qa_polish import run_stage5_post_gate
 
         res = run_stage4_5(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
-        return 0 if res.get("status") == "PASS" else 1
+        if res.get("status") != "PASS":
+            return 1
+        qa = run_stage5_post_gate(out_dir="stage4_5_outputs")
+        return 0 if qa.get("upg4_qa_gate") == "PASS" else 1
 
     if args.stage == "stage6_security_release":
         from studio_v3.stage6_security_release import run_stage6
@@ -72,6 +76,7 @@ def main() -> int:
         from studio_v3.stage1_2_postmortem import run_stage1_2
         from studio_v3.stage3_blender_audio import run_stage3
         from studio_v3.stage4_5_godot_preview import run_stage4_5
+        from studio_v3.stage5_qa_polish import run_stage5_post_gate
 
         r12 = run_stage1_2(target_input=args.target_input, out_dir="stage1_2_outputs", hf_repo=args.hf_repo)
         if r12.get("status") != "PASS":
@@ -80,7 +85,10 @@ def main() -> int:
         if r3.get("status") != "PASS":
             return 1
         r45 = run_stage4_5(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
-        return 0 if r45.get("status") == "PASS" else 1
+        if r45.get("status") != "PASS":
+            return 1
+        qa = run_stage5_post_gate(out_dir="stage4_5_outputs")
+        return 0 if qa.get("upg4_qa_gate") == "PASS" else 1
 
     return 2
 
