@@ -251,23 +251,38 @@ for idx, spec in enumerate(CARS):
     exported.append(str(out_glb))
 
     if idx == 0:
-        scene = bpy.context.scene
-        scene.render.engine = "BLENDER_WORKBENCH"
-        scene.render.resolution_x = 960
-        scene.render.resolution_y = 540
-        scene.render.filepath = str(render_out)
-        scene.display.shading.light = "STUDIO"
-        scene.display.shading.color_type = "MATERIAL"
+        try:
+            scene = bpy.context.scene
+            scene.render.engine = "CYCLES"
+            scene.cycles.device = "CPU"
+            scene.cycles.samples = 8
+            scene.render.resolution_x = 960
+            scene.render.resolution_y = 540
+            scene.render.filepath = str(render_out)
 
-        cam_data = bpy.data.cameras.new("Cam")
-        cam = bpy.data.objects.new("Cam", cam_data)
-        bpy.context.collection.objects.link(cam)
-        cam.location = (4.2, -5.2, 2.3)
-        direction = (0.0 - cam.location.x, 0.0 - cam.location.y, 0.65 - cam.location.z)
-        from mathutils import Vector
-        cam.rotation_euler = Vector(direction).to_track_quat('-Z', 'Y').to_euler()
-        scene.camera = cam
-        bpy.ops.render.render(write_still=True)
+            key_data = bpy.data.lights.new("KeyLight", type="AREA")
+            key_data.energy = 800
+            key = bpy.data.objects.new("KeyLight", key_data)
+            bpy.context.collection.objects.link(key)
+            key.location = (5.0, -5.0, 5.5)
+
+            fill_data = bpy.data.lights.new("FillLight", type="POINT")
+            fill_data.energy = 350
+            fill = bpy.data.objects.new("FillLight", fill_data)
+            bpy.context.collection.objects.link(fill)
+            fill.location = (-5.0, -3.0, 3.0)
+
+            cam_data = bpy.data.cameras.new("Cam")
+            cam = bpy.data.objects.new("Cam", cam_data)
+            bpy.context.collection.objects.link(cam)
+            cam.location = (4.2, -5.2, 2.3)
+            direction = (0.0 - cam.location.x, 0.0 - cam.location.y, 0.65 - cam.location.z)
+            from mathutils import Vector
+            cam.rotation_euler = Vector(direction).to_track_quat('-Z', 'Y').to_euler()
+            scene.camera = cam
+            bpy.ops.render.render(write_still=True)
+        except Exception as render_exc:
+            print("RENDER_PREVIEW_WARN:", render_exc)
 
 print("BLENDER_SCULPT_EXPORTED:" + json.dumps(exported))
 '''
@@ -629,7 +644,7 @@ def run_stage3(out_dir: str | Path = "stage3_outputs", hf_repo: str = "") -> dic
         except Exception as exc:
             logger.warning("[Stage 3] Using default game_slug (%s): %s", game_slug, exc)
 
-    # 1. Headless Blender 5.0 Sculpted Cars + Studio Render Preview
+    # 1. Headless Blender 5.0 Sculpted Cars + CPU Cycles Studio Render Preview
     blender_bin = _ensure_blender()
     script_file = Path("/tmp/stage3_sculpt_cars.py")
     script_file.write_text(BLENDER_SCULPT_SCRIPT, encoding="utf-8")

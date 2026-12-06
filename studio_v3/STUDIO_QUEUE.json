@@ -28,8 +28,9 @@
       "phase": 1,
       "task": "Integrate Forma 1.7MB (offline .glb only) + Blender 5.0 + maneki-vfx + genny SFX + Gemini BGM",
       "status": "IN_PROGRESS",
-      "retries": 0,
-      "last_run_stage": "stage3_blender_audio"
+      "retries": 1,
+      "last_run_stage": "stage3_blender_audio",
+      "last_error_fixed": "Switched Blender headless render from BLENDER_WORKBENCH (needs OpenGL display) to pure CPU CYCLES (8 samples) with try/except so all 6 .glb cars export cleanly"
     },
     {
       "id": "UPG-3",
