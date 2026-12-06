@@ -1,0 +1,73 @@
+{
+  "studio_version": "master_final_v3.2",
+  "target_repo": "pocketagent98-ai/Game",
+  "nim_rpm_cap": 30,
+  "max_retries_per_task": 3,
+  "permanent_game_safety_rules": {
+    "cleanup_scope": "ONLY temporary downloaded reference APKs and build caches may be deleted with rm -rf.",
+    "never_delete_games": true,
+    "permanent_archive_targets": [
+      "GitHub Release (unique tag per game, e.g. v1.0-neon-block-surge, v1.0-turbo-drift-horizon)",
+      "Repo record: published_games/<game_id>/",
+      "Hugging Face Vault: /projects/<game_id>/final/"
+    ]
+  },
+  "phases": [
+    {
+      "id": "UPG-1",
+      "phase": 1,
+      "task": "30 RPM NIM Limiter (2.0s gap + 429 backoff) + Gemini Decision/Log-Filter Router",
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "last_run_stage": "stage0_verify_apis"
+    },
+    {
+      "id": "UPG-2",
+      "phase": 1,
+      "task": "Integrate Forma 1.7MB (offline .glb only) + Blender 5.0 + maneki-vfx + genny SFX + Gemini BGM",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "UPG-3",
+      "phase": 1,
+      "task": "Godot-only Smart Skill Router (max 2-3 skills/call to prevent HarnessTax)",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "UPG-4",
+      "phase": 1,
+      "task": "GdUnit4 Headless Gate (SCRIPT ERROR = 0) + Xvfb 4-Screenshot 2-Round Visual Polish",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "UPG-5",
+      "phase": 1,
+      "task": "Stage 6 OpenJDK 17 + Android SDK 36 Signed APK/AAB Export, GitHub Release & Permanent Archive",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "GAME-1",
+      "phase": 2,
+      "name": "Neon Block Surge",
+      "game_id": "neon_block_surge",
+      "release_tag": "v1.0-neon-block-surge",
+      "genre": "puzzle_2d_3d",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "GAME-2",
+      "phase": 3,
+      "name": "Turbo Drift Horizon",
+      "game_id": "turbo_drift_horizon",
+      "release_tag": "v1.0-turbo-drift-horizon",
+      "genre": "racing_3d",
+      "status": "PENDING",
+      "retries": 0
+    }
+  ]
+}

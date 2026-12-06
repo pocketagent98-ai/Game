@@ -1,12 +1,26 @@
 {
-  "version": "3.1.2",
+  "version": "3.2.0",
   "nvidia_base_url": "https://integrate.api.nvidia.com/v1",
   "nvidia_rpm_limit": 30,
+  "nvidia_min_gap_s": 2.0,
+  "nvidia_429_max_retries": 3,
+  "nvidia_429_base_backoff_s": 2.5,
   "failure_cooldown_s": 180,
   "roles": {
+    "decision_router": {
+      "description": "High-limit Gemini decision, Godot skill routing (max 2-3 skills), 500-line error log filtering & JSON checks (0 NVIDIA RPM spent)",
+      "max_wall_s": 30.0,
+      "max_tokens": 2048,
+      "models": [
+        {"provider": "gemini", "id": "gemini-3.5-flash-lite"},
+        {"provider": "gemini", "id": "gemini-3.8-flash"},
+        {"provider": "gemini", "id": "gemini-2.5-flash"},
+        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-bolt-e4b"}
+      ]
+    },
     "innovation_architect": {
-      "description": "Stage 2->3 Original extra features, copyright-safe gameplay twist, 45+ lang plan, EOS multiplayer & master GDD",
-      "max_wall_s": 140.0,
+      "description": "Stage 1->2 Original extra features, copyright-safe gameplay twist, 45+ lang plan, EOS multiplayer & master GDD",
+      "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
         {"provider": "nvidia", "id": "moonshotai/kimi-k3.1-pro"},
@@ -16,8 +30,8 @@
       ]
     },
     "postmortem_analyst": {
-      "description": "Stage 2 REA + Replica A-to-Z mechanics, ads, IAP, level & dynamic screen-flow analysis",
-      "max_wall_s": 140.0,
+      "description": "Stage 1 REA + Replica A-to-Z mechanics, ads, IAP, level & dynamic screen-flow analysis",
+      "max_wall_s": 120.0,
       "max_tokens": 8192,
       "models": [
         {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
@@ -27,7 +41,7 @@
       ]
     },
     "blender_3d_coder": {
-      "description": "Stage 3 Headless Blender bpy modeling, rigging, animation & validation scripts",
+      "description": "Stage 3 Headless Blender 5.0 / Forma bpy modeling, rigging, animation & validation scripts",
       "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
@@ -38,7 +52,7 @@
       ]
     },
     "vision_qa": {
-      "description": "Stage 3 & 4 Visual inspection of reference assets, Blender renders & Godot screenshots",
+      "description": "Stage 3 & 5 Visual inspection of reference assets, Blender renders & Xvfb Godot screenshots",
       "max_wall_s": 60.0,
       "max_tokens": 4096,
       "models": [
@@ -48,7 +62,7 @@
       ]
     },
     "godot_coder": {
-      "description": "Stage 4 Latest Godot 4.8 GDScript, shaders, physics, HUD, 45+ i18n, EOS multiplayer & AdManager",
+      "description": "Stage 4 Latest Godot 4.8 GDScript, shaders, Jolt physics, HUD, 45+ i18n, EOS multiplayer & AdManager",
       "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
@@ -59,7 +73,7 @@
       ]
     },
     "game_feel_polisher": {
-      "description": "Stage 4 Studio-level game feel, crash VFX/SFX, lighting, camera feedback & UI polish",
+      "description": "Stage 5 Studio-level game feel, crash VFX/SFX, lighting, camera feedback & 2-round UI polish",
       "max_wall_s": 90.0,
       "max_tokens": 8192,
       "models": [
@@ -80,7 +94,7 @@
       ]
     },
     "security_auditor": {
-      "description": "Stage 6 Cloudflare security-audit-skill vulnerability hunting & patching",
+      "description": "Stage 6 Cloudflare security-audit-skill vulnerability hunting, license gate & patching",
       "max_wall_s": 120.0,
       "max_tokens": 8192,
       "models": [
@@ -96,6 +110,7 @@
     "music_realtime_fallback": "models/lyria-realtime-exp",
     "tts_primary": "gemini-3.8-flash-tts",
     "tts_fallback": "gemini-3.8-flash-lite-tts",
-    "tts_api_version": "v1beta"
+    "tts_api_version": "v1beta",
+    "max_tts_lines_per_game": 4
   }
 }

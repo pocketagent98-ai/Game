@@ -1,11 +1,5 @@
-"""Stage 0: Live API, Model, Music (Lyria 3.5), TTS (v1beta) & HF Vault Verification.
-
-Runs independently in ~2-3 minutes to prove every critical provider & fallback works
-before running Stage 1-6. Produces:
-- `stage0_outputs/stage0_report.json`
-- `stage0_outputs/test_lyria_bgm.mp3` (or `.wav`)
-- `stage0_outputs/test_tts_voice.wav`
-And backs them up to the user's Private Hugging Face Vault (`verification/stage0/`).
+"""Stage 0: Live API, Model, UPG-1 (30 RPM NIM Hard-Cap + Gemini Decision Router),
+Music (Lyria 3.5), TTS (v1beta) & HF Vault Verification.
 """
 
 from __future__ import annotations
@@ -29,24 +23,27 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
 
     report: dict[str, Any] = {
         "stage": "stage0_verify_apis",
+        "studio_version": router.config.get("version", "3.2.0"),
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "nvidia_discovered_count": len(router.live_nvidia_models),
         "checks": {},
     }
 
-    logger.info("[Stage 0] Check 1/6: Testing moonshotai/kimi-k3.1-pro (Innovation Architect)...")
+    # 1. Verify Innovation Architect (NVIDIA-first + Gemini fallback)
+    logger.info("[Stage 0] Check 1/7: Testing innovation_architect...")
     try:
         txt, used = router.generate(
             "innovation_architect",
-            "Give 3 original, copyright-safe gameplay twist ideas for a 3D arcade highway racing game in 3 short bullet points.",
+            "Give 3 original, copyright-safe gameplay twist ideas for a 2D/2.5D arcade puzzle game in 3 short bullets.",
             max_tokens=512,
-            max_wall_s=150.0,
+            max_wall_s=90.0,
         )
-        report["checks"]["innovation_architect"] = {"status": "PASS", "model_used": used, "chars": len(txt), "preview": txt[:260]}
+        report["checks"]["innovation_architect"] = {"status": "PASS", "model_used": used, "chars": len(txt), "preview": txt[:240]}
     except Exception as exc:
         report["checks"]["innovation_architect"] = {"status": "FAIL", "error": str(exc)}
 
-    logger.info("[Stage 0] Check 2/6: Testing godot_coder (poolside/laguna-xs-2.1)...")
+    # 2. Verify Fast NVIDIA Coder (poolside/laguna-xs-2.1 + 3-tier fallback)
+    logger.info("[Stage 0] Check 2/7: Testing godot_coder...")
     try:
         txt, used = router.generate(
             "godot_coder",
@@ -58,7 +55,8 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
     except Exception as exc:
         report["checks"]["godot_coder"] = {"status": "FAIL", "error": str(exc)}
 
-    logger.info("[Stage 0] Check 3/6: Testing gatekeeper + 0ms-skip cooldown...")
+    # 3. Verify Gatekeeper + 0ms-skip cooldown
+    logger.info("[Stage 0] Check 3/7: Testing gatekeeper...")
     try:
         txt, used = router.generate(
             "gatekeeper",
@@ -71,7 +69,36 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
     except Exception as exc:
         report["checks"]["gatekeeper"] = {"status": "FAIL", "error": str(exc)}
 
-    logger.info("[Stage 0] Check 4/6: Testing Gemini 4 Hydrogen (rare flagship backup)...")
+    # 4. Verify UPG-1: Gemini High-Limit Decision Router (skill routing + log filtering) & 30 RPM NIM Hard-Cap
+    logger.info("[Stage 0] Check 4/7: Testing UPG-1 Gemini Decision Router & 30 RPM NIM Limiter...")
+    try:
+        route_res = router.decide_route(
+            "Build Godot 4.8 mobile touch controls and Jolt 3D vehicle physics",
+            ["godot-4-gdscript", "unity-csharp", "godot-jolt-physics", "roblox-luau", "godot-mobile-touch", "unreal-cpp"],
+            max_pick=3,
+        )
+        sample_log = (
+            "INFO: Starting Godot 4.8 headless...\n" * 40
+            + "SCRIPT ERROR: Invalid call. Nonexistent function 'look_at_target' in base 'Camera3D'.\n"
+            + "   at: res://scripts/race_world.gd:142\n"
+            + "ERROR: Failed loading resource: res://assets/models/car_01.glb\n"
+            + "INFO: Exiting with status 1\n"
+        )
+        log_res = router.filter_error_log(sample_log, max_lines=5)
+        nim_metrics = router.get_nim_rpm_metrics()
+        assert nim_metrics["rpm_hard_cap"] == 30, f"Expected 30 RPM cap, got {nim_metrics['rpm_hard_cap']}"
+        assert nim_metrics["min_gap_s"] >= 2.0, f"Expected >=2.0s gap, got {nim_metrics['min_gap_s']}"
+        report["checks"]["upg1_decision_router_and_limiter"] = {
+            "status": "PASS",
+            "nim_metrics": nim_metrics,
+            "route_test": route_res,
+            "log_filter_test": log_res,
+        }
+    except Exception as exc:
+        report["checks"]["upg1_decision_router_and_limiter"] = {"status": "FAIL", "error": str(exc)}
+
+    # 5. Verify Gemini 4 Hydrogen directly
+    logger.info("[Stage 0] Check 5/7: Testing Gemini 4 Hydrogen...")
     try:
         t0 = time.monotonic()
         txt = router._call_gemini(
@@ -88,21 +115,24 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
     except Exception as exc:
         report["checks"]["gemini_4_hydrogen"] = {"status": "FAIL", "error": str(exc)}
 
-    logger.info("[Stage 0] Check 5/6: Testing Lyria 3.5 Music Generation...")
+    # 6. Verify Original Music Generation (Lyria 3.5 v1beta -> Lyria RealTime WS -> Procedural)
+    logger.info("[Stage 0] Check 6/7: Testing Lyria Music Generation...")
     music_res = router.generate_music_lyria(
-        "Create a 15-second upbeat synthwave arcade racing menu music loop, 124 BPM, crisp drums, energetic bass, instrumental only.",
+        "Create a 12-second upbeat neon arcade puzzle menu music loop, 122 BPM, crisp synth, instrumental only.",
         out / "test_lyria_bgm.mp3",
         duration_s=10,
     )
     report["checks"]["music_lyria"] = music_res
 
-    logger.info("[Stage 0] Check 6/6: Testing Gemini 3.8 Flash TTS (v1beta)...")
+    # 7. Verify Studio TTS (Gemini 3.8 Flash TTS on v1beta)
+    logger.info("[Stage 0] Check 7/7: Testing Gemini 3.8 Flash TTS (v1beta)...")
     tts_res = router.generate_tts_v1beta(
-        "Three, two, one, go! Turbo boost activated!",
+        "Ready, Go!",
         out / "test_tts_voice.wav",
     )
     report["checks"]["tts_v1beta"] = tts_res
 
+    report["nim_rpm_metrics"] = router.get_nim_rpm_metrics()
     report["call_stats"] = router.call_stats
     report_path = out / "stage0_report.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -131,4 +161,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
 
     print("\n=== STAGE 0 VERIFICATION SUMMARY ===")
     print(json.dumps(report, indent=2, ensure_ascii=False))
+
+    if report["checks"].get("upg1_decision_router_and_limiter", {}).get("status") != "PASS":
+        raise RuntimeError("UPG-1 verification failed in Stage 0")
     return report

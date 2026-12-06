@@ -1,15 +1,19 @@
-"""Studio V3.1 Hybrid Router (NVIDIA NIM First + 0ms-Skip Cooldown + Gemini 4 / Lyria 3.5 / TTS v1beta).
+"""Studio V3.2 Hybrid Router (UPG-1: Strict 30 RPM NVIDIA NIM Hard-Cap + 2.0s Gap + 429 Backoff
++ High-Limit Gemini Decision/Log-Filter Router + Lyria 3.5 / TTS v1beta).
 
 Key guarantees:
-1. Dynamic NVIDIA `/v1/models` startup discovery so retired models are skipped automatically.
-2. Strict <=30 RPM pacing for NVIDIA NIM + SSE `stream=True` with wall-clock caps.
-3. 180s failure cooldown NEVER blocks execution — failed models are skipped in <1ms and the router
-   immediately jumps to Fallback 1 (always another NVIDIA NIM model).
-4. Official Gemini API endpoints:
+1. Strict 30 RPM hard-cap for NVIDIA NIM using BOTH a >=2.0s inter-call gap AND a 60s sliding-window
+   deque, plus HTTP 429 exponential backoff with jitter (never crosses 40 RPM limit).
+2. High-limit Gemini `decision_router` (decide_route, filter_error_log, validate_json_payload)
+   handles skill routing, agent selection, 500-line error log distillation, and JSON repair
+   without consuming NVIDIA NIM RPM quota.
+3. Dynamic NVIDIA `/v1/models` startup discovery so retired models are skipped automatically.
+4. 180s failure cooldown NEVER blocks execution — failed models are skipped in <1ms and the router
+   immediately jumps to the next fallback.
+5. Official Gemini API endpoints:
    - Text / Reasoning: `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`
-   - Music (Copyright-free BGM): `lyria-3.5` via Interactions API (`client.interactions.create`)
-     with fallback to `models/lyria-realtime-exp` WebSockets Live Music API + procedural WAV.
-   - TTS (Voices): `gemini-3.8-flash-tts` -> `gemini-3.8-flash-lite-tts` with `api_version="v1beta"`.
+   - Music (Copyright-free BGM): `lyria-3.5` (v1beta Interactions API) -> `models/lyria-realtime-exp` -> procedural WAV.
+   - TTS (Voices, max 3-4 lines/game): `gemini-3.8-flash-tts` -> `gemini-3.8-flash-lite-tts` (`api_version="v1beta"`).
 """
 
 from __future__ import annotations
@@ -20,10 +24,12 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +40,7 @@ logger = logging.getLogger("studio_v3.router")
 
 
 class StudioRouterV3:
-    """NVIDIA-first multi-tier LLM, Vision, Music (Lyria 3.5) and TTS (v1beta) router."""
+    """NVIDIA-first coding router (strict 30 RPM cap + 429 backoff) + Gemini high-limit decision router."""
 
     def __init__(self, config_path: str | Path | None = None) -> None:
         cfg_file = Path(config_path) if config_path else Path(__file__).parent / "config_v3.json"
@@ -42,17 +48,40 @@ class StudioRouterV3:
         self.nvidia_base: str = self.config.get("nvidia_base_url", "https://integrate.api.nvidia.com/v1").rstrip("/")
         self.nvidia_key: str = os.environ.get("NVIDIA_API_KEY", "").strip()
         self.gemini_key: str = os.environ.get("GEMINI_API_KEY", "").strip()
-        self.rpm_limit: int = int(self.config.get("nvidia_rpm_limit", 30))
+
+        # UPG-1: Strict 30 RPM Hard-Cap + >=2.0s gap + 429 backoff
+        self.rpm_limit: int = min(30, max(1, int(self.config.get("nvidia_rpm_limit", 30))))
+        self.min_gap_s: float = max(2.0, float(self.config.get("nvidia_min_gap_s", 2.0)), 60.0 / self.rpm_limit)
+        self.max_429_retries: int = int(self.config.get("nvidia_429_max_retries", 3))
+        self.base_429_backoff_s: float = float(self.config.get("nvidia_429_base_backoff_s", 2.5))
         self.cooldown_s: float = float(self.config.get("failure_cooldown_s", 180.0))
 
         self._nv_lock = threading.Lock()
         self._last_nv_call: float = 0.0
+        self._nv_window: deque[float] = deque()
+        self._nv_429_count: int = 0
         self._cooldown_until: dict[str, float] = {}
         self.live_nvidia_models: set[str] = set()
         self.call_stats: list[dict[str, Any]] = []
 
         if self.nvidia_key:
             self.discover_nvidia_models()
+
+    def get_nim_rpm_metrics(self) -> dict[str, Any]:
+        """Return live NVIDIA NIM hard-cap rate limiter telemetry."""
+        with self._nv_lock:
+            now = time.monotonic()
+            while self._nv_window and (now - self._nv_window[0]) >= 60.0:
+                self._nv_window.popleft()
+            return {
+                "rpm_hard_cap": self.rpm_limit,
+                "min_gap_s": round(self.min_gap_s, 2),
+                "calls_in_last_60s": len(self._nv_window),
+                "max_429_retries": self.max_429_retries,
+                "base_429_backoff_s": self.base_429_backoff_s,
+                "total_429_events": self._nv_429_count,
+                "active_cooldown_models": [m for m, until in self._cooldown_until.items() if now < until],
+            }
 
     def discover_nvidia_models(self) -> set[str]:
         """Query GET /v1/models at startup so retired models are cleanly skipped."""
@@ -73,13 +102,29 @@ class StudioRouterV3:
         return self.live_nvidia_models
 
     def _pace_nvidia(self) -> None:
-        min_gap = 60.0 / max(1, self.rpm_limit)
+        """Enforce BOTH >=2.0s spacing AND <=30 requests per rolling 60s window."""
         with self._nv_lock:
             now = time.monotonic()
-            wait = min_gap - (now - self._last_nv_call)
-            if wait > 0:
-                time.sleep(wait)
-            self._last_nv_call = time.monotonic()
+            while self._nv_window and (now - self._nv_window[0]) >= 60.0:
+                self._nv_window.popleft()
+
+            if len(self._nv_window) >= self.rpm_limit:
+                window_wait = 60.05 - (now - self._nv_window[0])
+                if window_wait > 0:
+                    logger.info("[RouterV3] 30 RPM window full; sleeping %.2fs to stay under cap.", window_wait)
+                    time.sleep(window_wait)
+                now = time.monotonic()
+                while self._nv_window and (now - self._nv_window[0]) >= 60.0:
+                    self._nv_window.popleft()
+
+            if self._last_nv_call > 0:
+                gap_wait = self.min_gap_s - (now - self._last_nv_call)
+                if gap_wait > 0:
+                    time.sleep(gap_wait)
+
+            ts = time.monotonic()
+            self._last_nv_call = ts
+            self._nv_window.append(ts)
 
     def _is_cooling_down(self, model_id: str) -> bool:
         until = self._cooldown_until.get(model_id, 0.0)
@@ -108,7 +153,6 @@ class StudioRouterV3:
         if self.live_nvidia_models and model_id not in self.live_nvidia_models:
             raise RuntimeError(f"Model {model_id} not in live NVIDIA /v1/models catalog")
 
-        self._pace_nvidia()
         messages: list[dict[str, Any]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -137,42 +181,67 @@ class StudioRouterV3:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        t0 = time.monotonic()
-        chunks: list[str] = []
-        read_timeout = min(max_wall_s, 180.0)
-        with requests.post(
-            f"{self.nvidia_base}/chat/completions",
-            headers=headers,
-            json=payload,
-            stream=True,
-            timeout=(15.0, read_timeout),
-        ) as resp:
-            if resp.status_code != 200:
-                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:240]}")
-            for raw_line in resp.iter_lines(decode_unicode=True):
-                if time.monotonic() - t0 > max_wall_s:
-                    if chunks:
-                        logger.warning("[RouterV3] %s hit wall cap %.1fs with %d chunks; returning partial.", model_id, max_wall_s, len(chunks))
-                        break
-                    raise TimeoutError(f"Exceeded wall cap {max_wall_s}s with 0 tokens")
-                if not raw_line or not raw_line.startswith("data:"):
-                    continue
-                data_str = raw_line[5:].strip()
-                if data_str == "[DONE]":
-                    break
-                try:
-                    ev = json.loads(data_str)
-                    delta = (ev.get("choices") or [{}])[0].get("delta") or {}
-                    tok = delta.get("content")
-                    if tok:
-                        chunks.append(tok)
-                except json.JSONDecodeError:
-                    continue
 
-        text = "".join(chunks).strip()
-        if not text:
-            raise RuntimeError("Empty SSE response (0 content tokens)")
-        return text
+        last_err: Exception | None = None
+        for attempt in range(self.max_429_retries + 1):
+            self._pace_nvidia()
+            t0 = time.monotonic()
+            chunks: list[str] = []
+            read_timeout = min(max_wall_s, 180.0)
+            with requests.post(
+                f"{self.nvidia_base}/chat/completions",
+                headers=headers,
+                json=payload,
+                stream=True,
+                timeout=(15.0, read_timeout),
+            ) as resp:
+                if resp.status_code == 429:
+                    self._nv_429_count += 1
+                    retry_after = resp.headers.get("Retry-After", "").strip()
+                    backoff = self.base_429_backoff_s * (2 ** attempt) + random.uniform(0.2, 0.8)
+                    if retry_after.isdigit():
+                        backoff = max(backoff, float(retry_after))
+                    backoff = min(backoff, 25.0)
+                    last_err = RuntimeError(f"HTTP 429 Rate Limited (attempt {attempt + 1}/{self.max_429_retries + 1})")
+                    if attempt < self.max_429_retries:
+                        logger.warning("[RouterV3] %s HTTP 429; backing off %.2fs...", model_id, backoff)
+                        time.sleep(backoff)
+                        continue
+                    raise last_err
+                if resp.status_code != 200:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:240]}")
+
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if time.monotonic() - t0 > max_wall_s:
+                        if chunks:
+                            logger.warning(
+                                "[RouterV3] %s hit wall cap %.1fs with %d chunks; returning partial.",
+                                model_id,
+                                max_wall_s,
+                                len(chunks),
+                            )
+                            break
+                        raise TimeoutError(f"Exceeded wall cap {max_wall_s}s with 0 tokens")
+                    if not raw_line or not raw_line.startswith("data:"):
+                        continue
+                    data_str = raw_line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data_str)
+                        delta = (ev.get("choices") or [{}])[0].get("delta") or {}
+                        tok = delta.get("content")
+                        if tok:
+                            chunks.append(tok)
+                    except json.JSONDecodeError:
+                        continue
+
+            text = "".join(chunks).strip()
+            if not text:
+                raise RuntimeError("Empty SSE response (0 content tokens)")
+            return text
+
+        raise last_err or RuntimeError(f"NVIDIA NIM call failed for {model_id}")
 
     def _call_gemini(
         self,
@@ -191,7 +260,6 @@ class StudioRouterV3:
         client = genai.Client(api_key=self.gemini_key)
         full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
 
-        # Prefer Interactions API for Gemini 4 models when available in SDK >= 2.3.0
         if model_id.startswith("gemini-4") and not image_paths and hasattr(client, "interactions"):
             try:
                 interaction = client.interactions.create(model=model_id, input=full_prompt)
@@ -216,7 +284,7 @@ class StudioRouterV3:
                     mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
                     contents.append(types.Part.from_bytes(data=p.read_bytes(), mime_type=mime))
 
-        cfg_kwargs: dict[str, Any] = {"max_output_tokens": max_tokens, "temperature": 0.4}
+        cfg_kwargs: dict[str, Any] = {"max_output_tokens": max_tokens, "temperature": 0.3}
         if thinking:
             try:
                 cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=thinking)
@@ -241,7 +309,7 @@ class StudioRouterV3:
         max_tokens: int | None = None,
         max_wall_s: float | None = None,
     ) -> tuple[str, str]:
-        """Run a role through its NVIDIA-first 3-tier fallback chain. Returns (text, used_model)."""
+        """Run a role through its configured multi-tier fallback chain. Returns (text, used_model)."""
         role_cfg = self.config["roles"].get(role)
         if not role_cfg:
             raise ValueError(f"Unknown router role: {role}")
@@ -278,19 +346,94 @@ class StudioRouterV3:
                         image_paths=image_paths,
                     )
                 elapsed = round(time.monotonic() - t0, 2)
-                self.call_stats.append({"role": role, "model": model_id, "provider": provider, "status": "ok", "elapsed_s": elapsed})
+                self.call_stats.append(
+                    {"role": role, "model": model_id, "provider": provider, "status": "ok", "elapsed_s": elapsed}
+                )
                 return out, model_id
             except Exception as exc:
                 elapsed = round(time.monotonic() - t0, 2)
                 err_msg = f"{model_id}: {exc}"
                 errors.append(err_msg)
-                self.call_stats.append({"role": role, "model": model_id, "provider": provider, "status": "fail", "elapsed_s": elapsed, "error": str(exc)[:200]})
+                self.call_stats.append(
+                    {
+                        "role": role,
+                        "model": model_id,
+                        "provider": provider,
+                        "status": "fail",
+                        "elapsed_s": elapsed,
+                        "error": str(exc)[:200],
+                    }
+                )
                 self._mark_failed(model_id, str(exc)[:140])
 
         raise RuntimeError(f"All models failed for role '{role}': " + " | ".join(errors))
 
+    def decide_route(
+        self,
+        task_description: str,
+        candidates: list[str],
+        max_pick: int = 3,
+    ) -> dict[str, Any]:
+        """Select up to `max_pick` best candidates (e.g. Godot skills or agents) using Gemini decision_router."""
+        capped = max(1, min(int(max_pick), 3))
+        prompt = (
+            "You are the SK Game Studio lean decision router. "
+            f"Pick at most {capped} most relevant items from the candidate list for the task.\n"
+            f"Task: {task_description}\n"
+            f"Candidates: {json.dumps(candidates, ensure_ascii=False)}\n"
+            'Return ONLY valid JSON: {"selected": ["..."], "reason": "short reason"}'
+        )
+        raw, used = self.generate("decision_router", prompt, max_tokens=512, max_wall_s=25.0)
+        parsed = self.extract_json(raw)
+        selected = [s for s in (parsed.get("selected") or []) if s in candidates][:capped]
+        if not selected and candidates:
+            selected = candidates[:capped]
+        return {"selected": selected, "reason": str(parsed.get("reason", "")), "model_used": used}
+
+    def filter_error_log(self, raw_log: str, max_lines: int = 10) -> dict[str, Any]:
+        """Distill a verbose 500+ line build/runtime log into the exact <=10 root-cause lines via Gemini decision_router."""
+        lines = raw_log.splitlines()
+        snippet = "\n".join(lines[-250:]) if len(lines) > 250 else raw_log
+        prompt = (
+            "Extract the real root-cause error lines from this build/Godot log. "
+            f"Return at most {max_lines} exact lines and a 1-sentence fix hint.\n"
+            'Return ONLY valid JSON: {"error_lines": ["..."], "root_cause": "...", "fix_hint": "..."}\n\n'
+            f"LOG:\n{snippet[:12000]}"
+        )
+        try:
+            raw, used = self.generate("decision_router", prompt, max_tokens=768, max_wall_s=25.0)
+            parsed = self.extract_json(raw)
+            err_lines = [str(x) for x in (parsed.get("error_lines") or [])][:max_lines]
+            return {
+                "error_lines": err_lines,
+                "root_cause": str(parsed.get("root_cause", "")),
+                "fix_hint": str(parsed.get("fix_hint", "")),
+                "model_used": used,
+            }
+        except Exception as exc:
+            pat = re.compile(r"(SCRIPT ERROR|ERROR:|Parse Error|Traceback|Exception|FAILED|exit code [1-9])", re.I)
+            hits = [ln.strip() for ln in lines if pat.search(ln)][:max_lines]
+            return {
+                "error_lines": hits or lines[-min(max_lines, len(lines)):],
+                "root_cause": f"Fallback regex extraction ({exc})",
+                "fix_hint": "Inspect extracted error lines.",
+                "model_used": "local_regex_fallback",
+            }
+
+    def validate_json_payload(self, raw_text: str, schema_hint: str = "") -> dict[str, Any]:
+        """Parse JSON locally first; if malformed, repair via Gemini decision_router."""
+        try:
+            return {"valid": True, "data": self.extract_json(raw_text), "repaired": False, "model_used": "local_parser"}
+        except Exception:
+            prompt = (
+                "Fix the following malformed JSON and return ONLY valid JSON.\n"
+                f"Schema hint: {schema_hint}\n\nRAW:\n{raw_text[:8000]}"
+            )
+            repaired_raw, used = self.generate("decision_router", prompt, max_tokens=2048, max_wall_s=25.0)
+            return {"valid": True, "data": self.extract_json(repaired_raw), "repaired": True, "model_used": used}
+
     def generate_music_lyria(self, prompt: str, out_path: str | Path, duration_s: int = 12) -> dict[str, Any]:
-        """Generate original copyright-free BGM using official Lyria 3.5 Interactions API,
+        """Generate original copyright-free BGM using official Lyria 3.5 Interactions API (v1beta),
         with fallback to Lyria RealTime WebSockets and local procedural WAV."""
         out_p = Path(out_path)
         out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -302,7 +445,7 @@ class StudioRouterV3:
             try:
                 from google import genai
 
-                client = genai.Client(api_key=self.gemini_key)
+                client = genai.Client(api_key=self.gemini_key, http_options={"api_version": "v1beta"})
                 if hasattr(client, "interactions"):
                     interaction = client.interactions.create(model=primary_model, input=prompt)
                     audio_bytes: bytes | None = None
@@ -320,7 +463,13 @@ class StudioRouterV3:
                     if audio_bytes:
                         final_path = out_p.with_suffix(".mp3" if "mpeg" in mime_type or "mp3" in mime_type else ".wav")
                         final_path.write_bytes(audio_bytes)
-                        return {"status": "ok", "model": primary_model, "method": "interactions_api", "path": str(final_path), "bytes": len(audio_bytes)}
+                        return {
+                            "status": "ok",
+                            "model": primary_model,
+                            "method": "interactions_api_v1beta",
+                            "path": str(final_path),
+                            "bytes": len(audio_bytes),
+                        }
             except Exception as exc:
                 logger.warning("[RouterV3] Lyria 3.5 Interactions API failed: %s", exc)
 
@@ -333,13 +482,25 @@ class StudioRouterV3:
                         wf.setsampwidth(2)
                         wf.setframerate(48000)
                         wf.writeframes(pcm_bytes)
-                    return {"status": "ok", "model": rt_model, "method": "websocket_live_music", "path": str(wav_path), "bytes": wav_path.stat().st_size}
+                    return {
+                        "status": "ok",
+                        "model": rt_model,
+                        "method": "websocket_live_music",
+                        "path": str(wav_path),
+                        "bytes": wav_path.stat().st_size,
+                    }
             except Exception as exc:
                 logger.warning("[RouterV3] Lyria RealTime WebSocket fallback failed: %s", exc)
 
         wav_path = out_p.with_suffix(".wav")
         self._write_procedural_bgm(wav_path, duration_s=max(6, min(duration_s, 15)))
-        return {"status": "fallback_procedural", "model": "local_procedural_wav", "method": "numpy_synth", "path": str(wav_path), "bytes": wav_path.stat().st_size}
+        return {
+            "status": "fallback_procedural",
+            "model": "local_procedural_wav",
+            "method": "numpy_synth",
+            "path": str(wav_path),
+            "bytes": wav_path.stat().st_size,
+        }
 
     async def _capture_lyria_realtime_pcm(self, model_id: str, prompt: str, duration_s: int = 8) -> bytes:
         from google import genai
@@ -412,7 +573,13 @@ class StudioRouterV3:
                                         wf.setsampwidth(2)
                                         wf.setframerate(24000)
                                         wf.writeframes(pcm)
-                                return {"status": "ok", "model": m_id, "api_version": "v1beta", "path": str(out_p), "bytes": out_p.stat().st_size}
+                                return {
+                                    "status": "ok",
+                                    "model": m_id,
+                                    "api_version": "v1beta",
+                                    "path": str(out_p),
+                                    "bytes": out_p.stat().st_size,
+                                }
                     errors.append(f"{m_id}: no audio part returned")
                 except Exception as exc:
                     errors.append(f"{m_id}: {exc}")
