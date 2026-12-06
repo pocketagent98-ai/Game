@@ -1,5 +1,5 @@
 """Stage 0: Live API, Model, UPG-1 (30 RPM NIM Hard-Cap + Gemini Decision Router),
-Music (Lyria 3.5), TTS (v1beta) & HF Vault Verification.
+UPG-3 (Godot-Only Smart Skill Router), Music (Lyria 3.5), TTS (v1beta) & HF Vault Verification.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
     }
 
     # 1. Verify Innovation Architect (NVIDIA-first + Gemini fallback)
-    logger.info("[Stage 0] Check 1/7: Testing innovation_architect...")
+    logger.info("[Stage 0] Check 1/8: Testing innovation_architect...")
     try:
         txt, used = router.generate(
             "innovation_architect",
@@ -43,7 +43,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
         report["checks"]["innovation_architect"] = {"status": "FAIL", "error": str(exc)}
 
     # 2. Verify Fast NVIDIA Coder (poolside/laguna-xs-2.1 + 3-tier fallback)
-    logger.info("[Stage 0] Check 2/7: Testing godot_coder...")
+    logger.info("[Stage 0] Check 2/8: Testing godot_coder...")
     try:
         txt, used = router.generate(
             "godot_coder",
@@ -56,7 +56,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
         report["checks"]["godot_coder"] = {"status": "FAIL", "error": str(exc)}
 
     # 3. Verify Gatekeeper + 0ms-skip cooldown
-    logger.info("[Stage 0] Check 3/7: Testing gatekeeper...")
+    logger.info("[Stage 0] Check 3/8: Testing gatekeeper...")
     try:
         txt, used = router.generate(
             "gatekeeper",
@@ -70,7 +70,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
         report["checks"]["gatekeeper"] = {"status": "FAIL", "error": str(exc)}
 
     # 4. Verify UPG-1: Gemini High-Limit Decision Router (skill routing + log filtering) & 30 RPM NIM Hard-Cap
-    logger.info("[Stage 0] Check 4/7: Testing UPG-1 Gemini Decision Router & 30 RPM NIM Limiter...")
+    logger.info("[Stage 0] Check 4/8: Testing UPG-1 Gemini Decision Router & 30 RPM NIM Limiter...")
     try:
         route_res = router.decide_route(
             "Build Godot 4.8 mobile touch controls and Jolt 3D vehicle physics",
@@ -98,7 +98,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
         report["checks"]["upg1_decision_router_and_limiter"] = {"status": "FAIL", "error": str(exc)}
 
     # 5. Verify Gemini 4 Hydrogen directly
-    logger.info("[Stage 0] Check 5/7: Testing Gemini 4 Hydrogen...")
+    logger.info("[Stage 0] Check 5/8: Testing Gemini 4 Hydrogen...")
     try:
         t0 = time.monotonic()
         txt = router._call_gemini(
@@ -116,7 +116,7 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
         report["checks"]["gemini_4_hydrogen"] = {"status": "FAIL", "error": str(exc)}
 
     # 6. Verify Original Music Generation (Lyria 3.5 v1beta -> Lyria RealTime WS -> Procedural)
-    logger.info("[Stage 0] Check 6/7: Testing Lyria Music Generation...")
+    logger.info("[Stage 0] Check 6/8: Testing Lyria Music Generation...")
     music_res = router.generate_music_lyria(
         "Create a 12-second upbeat neon arcade puzzle menu music loop, 122 BPM, crisp synth, instrumental only.",
         out / "test_lyria_bgm.mp3",
@@ -125,12 +125,43 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
     report["checks"]["music_lyria"] = music_res
 
     # 7. Verify Studio TTS (Gemini 3.8 Flash TTS on v1beta)
-    logger.info("[Stage 0] Check 7/7: Testing Gemini 3.8 Flash TTS (v1beta)...")
+    logger.info("[Stage 0] Check 7/8: Testing Gemini 3.8 Flash TTS (v1beta)...")
     tts_res = router.generate_tts_v1beta(
         "Ready, Go!",
         out / "test_tts_voice.wav",
     )
     report["checks"]["tts_v1beta"] = tts_res
+
+    # 8. Verify UPG-3: Godot-Only Smart Skill Router (blocks Unity/Unreal/Roblox, max 3 skills/call)
+    logger.info("[Stage 0] Check 8/8: Testing UPG-3 Godot-Only Smart Skill Router...")
+    try:
+        from studio_v3.skills_router import GodotSkillsRouter
+
+        sr = GodotSkillsRouter(router=router)
+        noisy_extras = ["unity-urp-shaders", "unreal-ue5-blueprints", "roblox-luau-datastore"]
+        puzzle_pick = sr.select_skills(
+            "godot_core_engineer",
+            "Build 8x8 Neon Block Surge puzzle grid with mobile drag controls and combo scoring",
+            genre="puzzle_2d_3d",
+            extra_candidates=noisy_extras,
+            max_skills=3,
+        )
+        racing_pick = sr.select_skills(
+            "godot_core_engineer",
+            "Build 3D Turbo Drift Horizon vehicle steering, drift physics and mobile touch HUD",
+            genre="racing_3d",
+            extra_candidates=noisy_extras,
+            max_skills=3,
+        )
+        assert puzzle_pick["skill_count"] <= 3 and racing_pick["skill_count"] <= 3
+        assert puzzle_pick["blocked_non_godot_count"] == 3 and racing_pick["blocked_non_godot_count"] == 3
+        report["checks"]["upg3_godot_skills_router"] = {
+            "status": "PASS",
+            "puzzle_pick": puzzle_pick,
+            "racing_pick": racing_pick,
+        }
+    except Exception as exc:
+        report["checks"]["upg3_godot_skills_router"] = {"status": "FAIL", "error": str(exc)}
 
     report["nim_rpm_metrics"] = router.get_nim_rpm_metrics()
     report["call_stats"] = router.call_stats
@@ -162,6 +193,9 @@ def run_stage0(out_dir: str | Path = "stage0_outputs", hf_repo: str = "") -> dic
     print("\n=== STAGE 0 VERIFICATION SUMMARY ===")
     print(json.dumps(report, indent=2, ensure_ascii=False))
 
-    if report["checks"].get("upg1_decision_router_and_limiter", {}).get("status") != "PASS":
-        raise RuntimeError("UPG-1 verification failed in Stage 0")
+    if (
+        report["checks"].get("upg1_decision_router_and_limiter", {}).get("status") != "PASS"
+        or report["checks"].get("upg3_godot_skills_router", {}).get("status") != "PASS"
+    ):
+        raise RuntimeError("UPG-1 / UPG-3 verification failed in Stage 0")
     return report
