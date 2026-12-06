@@ -47,8 +47,9 @@
       "phase": 1,
       "task": "GdUnit4 Headless Gate (SCRIPT ERROR = 0) + Xvfb 4-Screenshot 2-Round Visual Polish",
       "status": "IN_PROGRESS",
-      "retries": 0,
-      "last_run_stage": "stage4_5_godot_preview"
+      "retries": 1,
+      "last_run_stage": "stage4_5_godot_preview",
+      "last_error_fixed": "Switched headless E2E runner from --script SceneTree (skips [autoload]) to res://tests/e2e_flow_runner.tscn so Autoload singletons load cleanly; stitched 4 screenshots into 2x2 JPEG contact sheet for fast Vision QA"
     },
     {
       "id": "UPG-5",
