@@ -60,7 +60,6 @@ func _process(delta: float) -> void:
 		return
 	var sc_name := cur.name
 
-	# Phase 0: Splash automatically transitions to HomeMenu
 	if sc_name == "HomeMenu" and phase == 0 and phase_t > 6.0:
 		phase = 1
 		phase_t = 0.0
@@ -68,7 +67,6 @@ func _process(delta: float) -> void:
 		get_tree().change_scene_to_file("res://scenes/garage_shop.tscn")
 		return
 
-	# Phase 1: Garage & Upgrades — buy 2 upgrades + equip car, then go to Level Select
 	if sc_name == "GarageShop":
 		if phase_t > 2.5 and phase == 1:
 			phase = 2
@@ -89,7 +87,6 @@ func _process(delta: float) -> void:
 			get_tree().change_scene_to_file("res://scenes/level_select.tscn")
 		return
 
-	# Phase 5: Level Select — inspect 10 levels then launch Level 1
 	if sc_name == "LevelSelect" and phase == 5 and phase_t > 6.0:
 		phase = 6
 		phase_t = 0.0
@@ -98,7 +95,6 @@ func _process(delta: float) -> void:
 		get_tree().change_scene_to_file("res://scenes/gameplay.tscn")
 		return
 
-	# Phase 6+: Active Multi-Level Gameplay (plays Level 1 -> Level 2 -> Level 3 -> cycles cleanly)
 	if sc_name == "Gameplay":
 		if cur.get("finished") == true:
 			if phase_t > 4.0:
@@ -134,8 +130,9 @@ def _ensure_linux_recording_deps() -> None:
     if not missing:
         return
     logger.info("[RecorderV4] Installing missing recording packages: %s", missing)
-    subprocess.run(["sudo", "apt-get", "update", "-qq"], check=False, timeout=90)
-    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq"] + missing, check=False, timeout=180)
+    apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    subprocess.run(["sudo", "apt-get", "update", "-qq"], env=apt_env, check=False, timeout=120)
+    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "--no-install-recommends"] + missing, env=apt_env, check=False, timeout=360)
 
 
 def _setup_pulseaudio_virtual_sink() -> tuple[str, bool]:
@@ -188,8 +185,9 @@ def _ensure_ffmpeg_tools() -> None:
     if shutil.which("ffprobe") and shutil.which("ffmpeg"):
         return
     logger.info("[RecorderV4] Installing ffmpeg/ffprobe for video+audio verification...")
-    subprocess.run(["sudo", "apt-get", "update", "-qq"], check=False, timeout=90)
-    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg"], check=False, timeout=180)
+    apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    subprocess.run(["sudo", "apt-get", "update", "-qq"], env=apt_env, check=False, timeout=120)
+    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "--no-install-recommends", "ffmpeg"], env=apt_env, check=False, timeout=360)
 
 
 def probe_walkthrough_mp4(mp4_path: Path, min_duration_s: float = 240.0) -> dict[str, Any]:
