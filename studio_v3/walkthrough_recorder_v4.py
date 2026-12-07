@@ -184,8 +184,17 @@ def _remove_walkthrough_bot(game_dir: Path) -> None:
         proj_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _ensure_ffmpeg_tools() -> None:
+    if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+        return
+    logger.info("[RecorderV4] Installing ffmpeg/ffprobe for video+audio verification...")
+    subprocess.run(["sudo", "apt-get", "update", "-qq"], check=False, timeout=90)
+    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg"], check=False, timeout=180)
+
+
 def probe_walkthrough_mp4(mp4_path: Path, min_duration_s: float = 240.0) -> dict[str, Any]:
     """Audit `.mp4` streams, duration, resolution, and real audio loudness via ffprobe + volumedetect."""
+    _ensure_ffmpeg_tools()
     if not mp4_path.is_file():
         return {"status": "FAIL", "reason": "walkthrough.mp4 missing"}
 
