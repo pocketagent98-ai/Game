@@ -1,0 +1,23 @@
+{
+  "game_id": "turbo_drift_horizon",
+  "title": "Turbo Drift Horizon",
+  "genre": "racing_3d",
+  "release_version": "v1.0.0",
+  "release_tag": "v1.0-turbo-drift-horizon",
+  "status": "PUBLISHED_PERMANENT",
+  "engine": "Godot 4.8-rc1 (OpenJDK 17 + Android SDK 36)",
+  "verified_workflow_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47737241546",
+  "artifact_download_url": "https://github.com/pocketagent98-ai/Game/actions/runs/47737241546/artifacts/16024956473",
+  "artifact_size_bytes": 60751751,
+  "hf_permanent_vault_path": "Kumarverma11/apex-drift-studio-vault :: projects/turbo_drift_horizon/final/",
+  "hf_rollback_path": "Kumarverma11/apex-drift-studio-vault :: v3/games/turbo_drift_horizon/releases/v1.0.0/",
+  "features_verified": [
+    "3D Endless Highway Racing with 6 Sculpted Blender 5.0 .glb Supercars + Forma Offline Props",
+    "1024x1024 PBR Asphalt & City Skyline + Sunset Sky + Jump Ramps + Crash Sparks/Shake VFX",
+    "48 Global Languages (LocalizationManager) + EOS 2-Player Online Ready + AdManager Placeholders",
+    "maneki-vfx Shaders + 13 Local genny SFX + Lyria BGM + Gemini 3.8 TTS",
+    "GdUnit4 Headless Gate (SCRIPT ERROR = 0) + 4 Xvfb Screenshots + Movie Maker Preview",
+    "Cloudflare Security Audit + GPL-3.0 License Gate Clean + Signed Android APK (First-Try PASS)"
+  ],
+  "permanent_protection": "NEVER_DELETE_OR_OVERWRITE"
+}

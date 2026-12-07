@@ -3,6 +3,7 @@
   "target_repo": "pocketagent98-ai/Game",
   "nim_rpm_cap": 30,
   "max_retries_per_task": 3,
+  "all_phases_completed": true,
   "permanent_game_safety_rules": {
     "cleanup_scope": "ONLY temporary downloaded reference APKs and build caches may be deleted with rm -rf.",
     "never_delete_games": true,
@@ -83,9 +84,12 @@
       "game_id": "turbo_drift_horizon",
       "release_tag": "v1.0-turbo-drift-horizon",
       "genre": "racing_3d",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 0,
-      "last_run_stage": "all_end_to_end"
+      "last_run_stage": "all_end_to_end",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47737241546",
+      "artifact_url": "https://github.com/pocketagent98-ai/Game/actions/runs/47737241546/artifacts/16024956473",
+      "published_record": "published_games/turbo_drift_horizon/record.json"
     }
   ]
 }
