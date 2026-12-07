@@ -28,9 +28,9 @@ from studio_v3.stage3_blender_audio import (
     _generate_crisp_tactile_sfx,
     _generate_puzzle_genny_sfx,
 )
-from studio_v3.stage4_5_godot_preview import LOCALES_48, _ensure_system_tools
+from studio_v3.stage4_5_godot_preview import LOCALES_48
 from studio_v3.stage5_qa_polish import run_stage5_qa_gate
-from studio_v3.stage6_security_release import run_stage6
+from studio_v3.stage6_security_release import _ensure_godot_and_templates, run_stage6
 
 logger = logging.getLogger("studio_v3.game_factory")
 
@@ -856,7 +856,14 @@ def run_game_end_to_end(game_id: str, genre: str, release_tag: str, hf_repo: str
         "voice_level_complete.wav": router.generate_tts_v1beta("Level complete!", voice_dir / "voice_level_complete.wav"),
     }
 
-    godot_bin = _ensure_system_tools()
+    if not shutil.which("xvfb-run") or not shutil.which("ffmpeg"):
+        subprocess.run(["sudo", "apt-get", "update", "-y"], check=False, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            ["sudo", "apt-get", "install", "-y", "--no-install-recommends", "xvfb", "ffmpeg", "mesa-utils", "libgl1-mesa-dri"],
+            check=False,
+        )
+    godot_bin, _tpl_ver = _ensure_godot_and_templates()
+
     game_dir = out45 / "godot_project"
     shutil.rmtree(game_dir, ignore_errors=True)
     game_dir.mkdir(parents=True, exist_ok=True)
