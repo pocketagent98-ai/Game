@@ -64,7 +64,9 @@
     {
       "id": "V4-UPG-5",
       "title": "GdUnit4 Headless Gate + Native Video+Audio QA Auditor (>=8.0/10 Strict Gate)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47868414048",
+      "verified_qa_score": 8.0,
       "module": "studio_v3/video_qa_auditor_v4.py",
       "dispatch": {
         "stage": "stage4_5_godot_preview",
@@ -75,8 +77,8 @@
     {
       "id": "V4-UPG-6",
       "title": "Real GitHub Release Publisher (.apk + .aab + walkthrough.mp4 + QA Scorecard)",
-      "status": "PENDING",
-      "module": "studio_v3/stage6_security_release.py",
+      "status": "IN_PROGRESS",
+      "module": "studio_v3/release_publisher_v4.py",
       "dispatch": {
         "stage": "stage6_security_release",
         "target_input": "v4:upg6_release_publisher"

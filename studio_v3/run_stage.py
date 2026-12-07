@@ -69,6 +69,19 @@ def main() -> int:
         res = run_v4_upg5_qa_test(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
         return 0 if res.get("status") == "PASS" else 1
 
+    if args.target_input == "v4:upg6_release_publisher":
+        from studio_v3.release_publisher_v4 import run_v4_upg6_release_test
+
+        res = run_v4_upg6_release_test(out_dir="stage6_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
+    if args.target_input.startswith("v4:game:"):
+        game_id = args.target_input.split("v4:game:", 1)[1].strip()
+        from studio_v3.release_publisher_v4 import run_v4_full_game_pipeline
+
+        res = run_v4_full_game_pipeline(game_id=game_id, out_dir="stage6_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
     # ------------------------------------------------------------------
     # Preserved v3.2 Stage Dispatch (100% Backwards-Compatible)
     # ------------------------------------------------------------------
