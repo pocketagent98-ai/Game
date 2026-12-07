@@ -28,7 +28,8 @@
     {
       "id": "V4-UPG-2",
       "title": "Deep Reference Cleanroom Extractor (Screen-by-Screen Flow + Economy + Level Curve)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47828195142",
       "module": "studio_v3/reference_walkthrough_v4.py",
       "dispatch": {
         "stage": "stage1_2_postmortem",
@@ -39,8 +40,8 @@
     {
       "id": "V4-UPG-3",
       "title": "Studio-Grade Gameplay, Juice & UI Builder (Anti-Demo Multi-Level + Garage + Save + VFX)",
-      "status": "PENDING",
-      "module": "studio_v3/game_factory_v3.py",
+      "status": "IN_PROGRESS",
+      "module": "studio_v3/gameplay_builder_v4.py",
       "dispatch": {
         "stage": "stage4_5_godot_preview",
         "target_input": "v4:upg3_gameplay_builder"

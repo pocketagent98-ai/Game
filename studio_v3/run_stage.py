@@ -51,6 +51,12 @@ def main() -> int:
         )
         return 0 if res.get("status") == "PASS" else 1
 
+    if args.target_input == "v4:upg3_gameplay_builder":
+        from studio_v3.gameplay_builder_v4 import run_v4_upg3_builder_test
+
+        res = run_v4_upg3_builder_test(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
     # ------------------------------------------------------------------
     # Preserved v3.2 Stage Dispatch (100% Backwards-Compatible)
     # ------------------------------------------------------------------
