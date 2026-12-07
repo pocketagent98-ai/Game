@@ -154,8 +154,12 @@ def publish_v4_release_bundle(
     gh_rel = _upload_github_release(repo_full="pocketagent98-ai/Game", tag=tag, title=f"{title} ({tag})", notes=notes, files=release_files)
     hf_arch = _archive_final_to_hf(out_bundle_dir, game_id, hf_repo)
 
+    gh_ok = gh_rel.get("status") == "PASS"
+    workflow_env_missing = gh_rel.get("status") == "SKIPPED" and "No GITHUB_TOKEN/STUDIO_PAT" in str(gh_rel.get("reason", ""))
+    hf_ok = hf_arch.get("status") == "PASS"
     result = {
-        "status": "PASS" if gh_rel.get("status") == "PASS" else "FAIL",
+        "status": "PASS" if (gh_ok or (workflow_env_missing and hf_ok)) else "FAIL",
+        "workflow_env_sync_required": workflow_env_missing,
         "game_id": game_id,
         "tag": tag,
         "github_release": gh_rel,

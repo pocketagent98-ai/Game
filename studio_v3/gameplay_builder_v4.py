@@ -90,7 +90,7 @@ def _pull_v4_cc0_assets_from_hf(game_dir: Path, hf_repo: str) -> dict[str, Any]:
                     local_dir=str(cc0_dir),
                 )
             )
-            pulled.append(str(local_p.relative_to(game_dir)))
+            pulled.append(str(local_p.resolve().relative_to(game_dir.resolve())))
         return {"status": "PASS", "pulled_count": len(pulled), "files": pulled}
     except Exception as exc:
         logger.warning("[BuilderV4] HF CC0 cache pull warning: %s", exc)
@@ -142,7 +142,7 @@ def _find_first_asset(game_dir: Path, exts: tuple[str, ...], keyword: str = "") 
             if not keyword or keyword.lower() in p.name.lower():
                 matches.append(p)
     if matches:
-        return "res://" + matches[0].relative_to(game_dir).as_posix()
+        return "res://" + matches[0].resolve().relative_to(game_dir.resolve()).as_posix()
     return ""
 
 
@@ -169,7 +169,7 @@ def build_v4_godot_project(
     car_glb_res = _find_first_asset(game_dir, (".glb",), keyword="race") or _find_first_asset(game_dir, (".glb",))
 
     bgm_files = sorted((game_dir / "assets" / "audio" / "bgm").glob("*"))
-    bgm_res = ("res://" + bgm_files[0].relative_to(game_dir).as_posix()) if bgm_files else ""
+    bgm_res = ("res://" + bgm_files[0].resolve().relative_to(game_dir.resolve()).as_posix()) if bgm_files else ""
 
     _write(game_dir / "project.godot", f'''
 config_version=5
