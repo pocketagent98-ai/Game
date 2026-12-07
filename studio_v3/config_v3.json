@@ -1,5 +1,5 @@
 {
-  "version": "3.2.0",
+  "version": "4.0.0",
   "nvidia_base_url": "https://integrate.api.nvidia.com/v1",
   "nvidia_rpm_limit": 30,
   "nvidia_min_gap_s": 2.0,
@@ -12,10 +12,22 @@
       "max_wall_s": 30.0,
       "max_tokens": 2048,
       "models": [
-        {"provider": "gemini", "id": "gemini-3.5-flash-lite"},
-        {"provider": "gemini", "id": "gemini-3.8-flash"},
-        {"provider": "gemini", "id": "gemini-2.5-flash"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-bolt-e4b"}
+        {
+          "provider": "gemini",
+          "id": "gemini-3.5-flash-lite"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.8-flash"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-2.5-flash"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3.5-bolt-e4b"
+        }
       ]
     },
     "innovation_architect": {
@@ -23,10 +35,23 @@
       "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
-        {"provider": "nvidia", "id": "moonshotai/kimi-k3.1-pro"},
-        {"provider": "gemini", "id": "gemini-4-hydrogen", "thinking": "high"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"}
+        {
+          "provider": "nvidia",
+          "id": "moonshotai/kimi-k3.1-pro"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-4-hydrogen",
+          "thinking": "high"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-ultra-550b-a55b"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        }
       ]
     },
     "postmortem_analyst": {
@@ -34,10 +59,26 @@
       "max_wall_s": 120.0,
       "max_tokens": 8192,
       "models": [
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"},
-        {"provider": "nvidia", "id": "stepfun-ai/step-5-preview"},
-        {"provider": "gemini", "id": "gemini-3.8-flash"}
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-ultra-550b-a55b"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        },
+        {
+          "provider": "nvidia",
+          "id": "stepfun-ai/step-5-preview"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.8-flash"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.5-flash-lite"
+        }
       ]
     },
     "blender_3d_coder": {
@@ -45,20 +86,50 @@
       "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
-        {"provider": "nvidia", "id": "poolside/laguna-xs-2.1"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-lightning-30b-a3b"},
-        {"provider": "gemini", "id": "gemini-3.5-flash-lite"}
+        {
+          "provider": "nvidia",
+          "id": "poolside/laguna-xs-2.1"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3.5-lightning-30b-a3b"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.5-flash-lite"
+        }
       ]
     },
     "vision_qa": {
-      "description": "Stage 3 & 5 Visual inspection of reference assets, Blender renders & Xvfb Godot screenshots",
-      "max_wall_s": 60.0,
+      "description": "Stage 3 & 5 Visual/Video+Audio inspection of CC0 candidate thumbnails, renders & full walkthrough videos",
+      "max_wall_s": 45.0,
       "max_tokens": 4096,
       "models": [
-        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
-        {"provider": "nvidia", "id": "mistralai/mistral-large-4-1t-a52b"},
-        {"provider": "gemini", "id": "gemini-3.8-flash"}
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.5-flash-lite"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.8-flash"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-2.5-flash"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-4-hydrogen",
+          "thinking": "low"
+        }
       ]
     },
     "godot_coder": {
@@ -66,10 +137,22 @@
       "max_wall_s": 75.0,
       "max_tokens": 8192,
       "models": [
-        {"provider": "nvidia", "id": "poolside/laguna-xs-2.1"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-lightning-30b-a3b"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-bolt-e4b"},
-        {"provider": "gemini", "id": "gemini-3.5-flash-lite"}
+        {
+          "provider": "nvidia",
+          "id": "poolside/laguna-xs-2.1"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3.5-lightning-30b-a3b"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3.5-bolt-e4b"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.5-flash-lite"
+        }
       ]
     },
     "game_feel_polisher": {
@@ -77,10 +160,23 @@
       "max_wall_s": 90.0,
       "max_tokens": 8192,
       "models": [
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"},
-        {"provider": "nvidia", "id": "stepfun-ai/step-5-preview"},
-        {"provider": "nvidia", "id": "poolside/laguna-xs-2.1"},
-        {"provider": "gemini", "id": "gemini-4-hydrogen", "thinking": "medium"}
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        },
+        {
+          "provider": "nvidia",
+          "id": "stepfun-ai/step-5-preview"
+        },
+        {
+          "provider": "nvidia",
+          "id": "poolside/laguna-xs-2.1"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-4-hydrogen",
+          "thinking": "medium"
+        }
       ]
     },
     "gatekeeper": {
@@ -88,9 +184,18 @@
       "max_wall_s": 35.0,
       "max_tokens": 4096,
       "models": [
-        {"provider": "nvidia", "id": "nvidia/nemotron-3.5-bolt-e4b"},
-        {"provider": "nvidia", "id": "nvidia/ising-calibration-1.5-31b"},
-        {"provider": "gemini", "id": "gemini-3.5-flash-lite"}
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3.5-bolt-e4b"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/ising-calibration-1.5-31b"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-3.5-flash-lite"
+        }
       ]
     },
     "security_auditor": {
@@ -98,10 +203,23 @@
       "max_wall_s": 120.0,
       "max_tokens": 8192,
       "models": [
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b"},
-        {"provider": "nvidia", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"},
-        {"provider": "nvidia", "id": "poolside/laguna-xs-2.1"},
-        {"provider": "gemini", "id": "gemini-4-hydrogen", "thinking": "high"}
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-ultra-550b-a55b"
+        },
+        {
+          "provider": "nvidia",
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        },
+        {
+          "provider": "nvidia",
+          "id": "poolside/laguna-xs-2.1"
+        },
+        {
+          "provider": "gemini",
+          "id": "gemini-4-hydrogen",
+          "thinking": "high"
+        }
       ]
     }
   },
