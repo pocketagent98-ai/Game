@@ -29,7 +29,7 @@ def main() -> int:
     parser.add_argument("--hf-repo", default="")
     args = parser.parse_args()
 
-    logger.info("=== Studio V3.2 Running Stage: %s ===", args.stage)
+    logger.info("=== Studio V3.2 Running Stage: %s (target=%s) ===", args.stage, args.target_input)
     if args.stage == "stage0_verify_apis":
         from studio_v3.stage0_verify_apis import run_stage0
 
@@ -72,6 +72,28 @@ def main() -> int:
         return 0 if res.get("status") == "PASS" else 1
 
     if args.stage == "all_end_to_end":
+        if args.target_input == "game1:neon_block_surge":
+            from studio_v3.game_factory_v3 import run_game_end_to_end
+
+            res = run_game_end_to_end(
+                game_id="neon_block_surge",
+                genre="puzzle_2d_3d",
+                release_tag="v1.0-neon-block-surge",
+                hf_repo=args.hf_repo,
+            )
+            return 0 if res.get("status") == "PASS" else 1
+
+        if args.target_input == "game2:turbo_drift_horizon":
+            from studio_v3.game_factory_v3 import run_game_end_to_end
+
+            res = run_game_end_to_end(
+                game_id="turbo_drift_horizon",
+                genre="racing_3d",
+                release_tag="v1.0-turbo-drift-horizon",
+                hf_repo=args.hf_repo,
+            )
+            return 0 if res.get("status") == "PASS" else 1
+
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "google-play-scraper"], check=False)
         from studio_v3.stage1_2_postmortem import run_stage1_2
         from studio_v3.stage3_blender_audio import run_stage3

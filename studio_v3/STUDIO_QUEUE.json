@@ -56,10 +56,11 @@
       "id": "UPG-5",
       "phase": 1,
       "task": "Stage 6 OpenJDK 17 + Android SDK 36 Signed APK/AAB Export, GitHub Release & Permanent Archive",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 1,
       "last_run_stage": "stage6_security_release",
-      "last_error_fixed": "Removed gradle_build/min_sdk and target_sdk overrides when use_gradle_build=false so Godot 4.8 Android APK export succeeds cleanly"
+      "last_error_fixed": "Removed gradle_build/min_sdk and target_sdk overrides when use_gradle_build=false so Godot 4.8 Android APK export succeeds cleanly",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47716060996"
     },
     {
       "id": "GAME-1",
@@ -68,8 +69,9 @@
       "game_id": "neon_block_surge",
       "release_tag": "v1.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "last_run_stage": "all_end_to_end"
     },
     {
       "id": "GAME-2",
