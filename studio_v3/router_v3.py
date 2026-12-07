@@ -49,7 +49,6 @@ class StudioRouterV3:
         self.nvidia_key: str = os.environ.get("NVIDIA_API_KEY", "").strip()
         self.gemini_key: str = os.environ.get("GEMINI_API_KEY", "").strip()
 
-        # UPG-1: Strict 30 RPM Hard-Cap + >=2.0s gap + 429 backoff
         self.rpm_limit: int = min(30, max(1, int(self.config.get("nvidia_rpm_limit", 30))))
         self.min_gap_s: float = max(2.0, float(self.config.get("nvidia_min_gap_s", 2.0)), 60.0 / self.rpm_limit)
         self.max_429_retries: int = int(self.config.get("nvidia_429_max_retries", 3))
@@ -426,10 +425,10 @@ class StudioRouterV3:
             return {"valid": True, "data": self.extract_json(raw_text), "repaired": False, "model_used": "local_parser"}
         except Exception:
             prompt = (
-                "Fix the following malformed JSON and return ONLY valid JSON.\n"
-                f"Schema hint: {schema_hint}\n\nRAW:\n{raw_text[:8000]}"
+                "Repair and complete the following truncated or malformed JSON into a compact, 100% valid JSON object. Return ONLY valid JSON.\n"
+                f"Schema hint: {schema_hint}\n\nRAW:\n{raw_text[:12000]}"
             )
-            repaired_raw, used = self.generate("decision_router", prompt, max_tokens=2048, max_wall_s=25.0)
+            repaired_raw, used = self.generate("decision_router", prompt, max_tokens=4096, max_wall_s=35.0)
             return {"valid": True, "data": self.extract_json(repaired_raw), "repaired": True, "model_used": used}
 
     def generate_music_lyria(self, prompt: str, out_path: str | Path, duration_s: int = 12) -> dict[str, Any]:

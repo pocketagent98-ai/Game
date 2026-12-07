@@ -149,26 +149,33 @@ def _synthesize_cleanroom_blueprint(
     ref_meta: dict[str, Any],
     vlm_ux: dict[str, Any],
 ) -> tuple[dict[str, Any], str]:
-    """Use postmortem_analyst / decision_router to build the full 8-section cleanroom JSON blueprint."""
+    """Use decision_router / postmortem_analyst to build the full 8-section cleanroom JSON blueprint."""
     prompt = (
         f"Create a complete, 100% ORIGINAL, copyright-safe SK Game Studio v4.0 Cleanroom Blueprint for genre '{genre}' "
         f"inspired by top-chart mobile ergonomics (benchmark: {ref_meta['title']}, rating {ref_meta['score']}).\n"
         f"Player pain points to SOLVE: {json.dumps(ref_meta.get('player_pain_points', [])[:5], ensure_ascii=False)}\n"
         f"VLM UX insights: {json.dumps(vlm_ux.get('visual_ux_notes', {}), ensure_ascii=False)[:1800]}\n\n"
-        "Return ONLY valid JSON containing ALL 8 mandatory top-level keys:\n"
-        "1. screen_flow: list of screens (Splash, Loading, AnimatedHome, GarageOrShop, LevelSelect, ActiveGameplay, Pause, WinLoseRetry) with transitions & interactive widgets\n"
-        "2. garage_shop_economy: {currency_name, starting_coins, items: [5+ original unlockables with id, name, cost, base_stats], upgrades: [3+ tracks max_level 5 with cost_formula], save_file: 'user://save_v4.json'}\n"
-        "3. level_progression_curve: list of 10 progressive levels (level 1..10, name, theme, target_score_or_distance, difficulty_multiplier, coin_reward)\n"
-        "4. mobile_controls: {control_scheme, touch_zones, haptic_and_visual_feedback}\n"
+        "IMPORTANT: Keep every string concise (<= 12 words) so the entire JSON fits cleanly under 3500 characters.\n"
+        "Return ONLY valid minified/compact JSON containing ALL 8 mandatory top-level keys:\n"
+        "1. screen_flow: list of 8 screens (Splash, Loading, AnimatedHome, GarageOrShop, LevelSelect, ActiveGameplay, Pause, WinLoseRetry)\n"
+        "2. garage_shop_economy: {currency_name, starting_coins, items: [5 original items with id,name,cost,power], upgrades: [3 tracks max_level 5], save_file: 'user://save_v4.json'}\n"
+        "3. level_progression_curve: list of 10 levels (level 1..10, name, theme, target, difficulty, coin_reward)\n"
+        "4. mobile_controls: {control_scheme, touch_zones, feedback}\n"
         "5. camera_and_lighting: {hdri_preset, pbr_materials, clearcoat_or_glow, camera_juice}\n"
         "6. audio_and_vfx_hooks: {bgm_tracks, sfx_events, tts_lines_max_4, vfx_particles}\n"
         "7. monetization_hooks: {ad_manager_placements, rewarded_benefits, fairness_guardrails}\n"
-        "8. anti_demo_checklist: list of 6+ concrete verifiable criteria proving this is NOT a basic single-scene demo."
+        "8. anti_demo_checklist: list of 6 concrete verifiable anti-demo criteria."
     )
-    raw, model_used = router.generate("postmortem_analyst", prompt, max_tokens=4096, max_wall_s=90.0)
-    validated = router.validate_json_payload(raw, schema_hint="8-section SK Game Studio v4.0 Cleanroom Blueprint JSON")
-    bp = validated.get("data") or {}
-    return bp, model_used
+    for role_name in ("decision_router", "postmortem_analyst"):
+        try:
+            raw, model_used = router.generate(role_name, prompt, max_tokens=6144, max_wall_s=60.0)
+            validated = router.validate_json_payload(raw, schema_hint="8-section SK Game Studio v4.0 Cleanroom Blueprint JSON")
+            bp = validated.get("data") or {}
+            if isinstance(bp, dict) and all(k in bp and bp[k] for k in REQUIRED_SECTIONS):
+                return bp, model_used
+        except Exception as exc:
+            logger.warning("[RefV4] Blueprint synthesis attempt via %s failed: %s", role_name, exc)
+    raise RuntimeError(f"Failed to synthesize valid 8-section cleanroom blueprint for {genre}")
 
 
 def _sync_to_hf(out_dir: Path, hf_repo: str) -> dict[str, Any]:
