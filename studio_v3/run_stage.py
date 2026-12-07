@@ -63,6 +63,12 @@ def main() -> int:
         res = run_v4_upg4_recorder_test(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
         return 0 if res.get("status") == "PASS" else 1
 
+    if args.target_input == "v4:upg5_video_qa_auditor":
+        from studio_v3.video_qa_auditor_v4 import run_v4_upg5_qa_test
+
+        res = run_v4_upg5_qa_test(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
+        return 0 if res.get("status") == "PASS" else 1
+
     # ------------------------------------------------------------------
     # Preserved v3.2 Stage Dispatch (100% Backwards-Compatible)
     # ------------------------------------------------------------------

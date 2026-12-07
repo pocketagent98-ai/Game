@@ -52,7 +52,8 @@
     {
       "id": "V4-UPG-4",
       "title": "Full 4-10 Minute E2E Walkthrough Recorder (Xvfb + PulseAudio Virtual Sink + FFmpeg)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47853366407",
       "module": "studio_v3/walkthrough_recorder_v4.py",
       "dispatch": {
         "stage": "stage4_5_godot_preview",
@@ -63,7 +64,7 @@
     {
       "id": "V4-UPG-5",
       "title": "GdUnit4 Headless Gate + Native Video+Audio QA Auditor (>=8.0/10 Strict Gate)",
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "module": "studio_v3/video_qa_auditor_v4.py",
       "dispatch": {
         "stage": "stage4_5_godot_preview",
