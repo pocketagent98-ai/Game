@@ -241,7 +241,9 @@ class StudioRouterV3:
                     except json.JSONDecodeError:
                         continue
 
-            text = "".join(chunks).strip() or "".join(reasoning_chunks).strip()
+            text = "".join(chunks).strip()
+            if not text and reasoning_chunks:
+                raise RuntimeError("Reasoning-only SSE response (0 content tokens); falling back")
             if not text:
                 raise RuntimeError("Empty SSE response (0 content tokens)")
             return text

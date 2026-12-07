@@ -8,7 +8,7 @@ Sources (100% Copyright-Safe, CC0 / Verified Royalty-Free):
 5. Optional Sketchfab Data API v3 (auto-enabled ONLY when SKETCHFAB_API_TOKEN is set)
 
 3-Step Visual & Technical Gate:
-- Step 1: Collect 8-10 candidate thumbnails, score each 1-10 via VLM (NVIDIA Vision -> Gemini Vision fallback)
+- Step 1: Collect 8-10 candidate thumbnails, score each 1-10 via VLM (Gemini Vision / NVIDIA Vision)
           against reference mobile game aesthetic; strictly REJECT any score < 8.0.
 - Step 2: Download approved CC0/CC-BY HDRI, PBR textures, and 3D/2D kits into `stage3_outputs/scouted_v4/`.
 - Step 3: Post-download Mesh & Size Validator:
@@ -41,7 +41,6 @@ from studio_v3.router_v3 import StudioRouterV3
 
 logger = logging.getLogger("studio_v3.asset_scout_v4")
 
-# Hard-blocked domains/keywords (Fab.com, Quixel, Megascans, proprietary rips, GPL code)
 BLOCKED_DOMAINS = (
     "fab.com",
     "quixel.com",
@@ -180,12 +179,8 @@ def _download_file(url: str, dest: Path, max_mb: float = 35.0, timeout: int = 45
     return {"path": str(dest), "bytes": total}
 
 
-# ---------------------------------------------------------------------------
-# Source 1: Poly Haven API (100% CC0 HDRIs + 1K PBR Textures)
-# ---------------------------------------------------------------------------
 def scout_polyhaven(guard: LicenseGuardV4, max_hdris: int = 4, max_textures: int = 4) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
-    # HDRIs (outdoor daylight / sunset / urban skyboxes for racing & arcade lighting)
     try:
         hdris = _safe_get_json("https://api.polyhaven.com/assets", params={"t": "hdris"})
         preferred_tags = {"outdoor", "sky", "sun", "sunset", "city", "urban", "road", "clear", "evening"}
@@ -199,7 +194,7 @@ def scout_polyhaven(guard: LicenseGuardV4, max_hdris: int = 4, max_textures: int
         scored_h.sort(key=lambda x: x[0], reverse=True)
         for _, aid, meta in scored_h[:max_hdris]:
             thumb = f"https://cdn.polyhaven.com/asset_img/thumbs/{aid}.png?width=512"
-            ok, reason = guard.check_candidate(
+            ok, _ = guard.check_candidate(
                 source="polyhaven_hdri",
                 asset_id=aid,
                 url=thumb,
@@ -221,7 +216,6 @@ def scout_polyhaven(guard: LicenseGuardV4, max_hdris: int = 4, max_textures: int
     except Exception as exc:
         logger.warning("[ScoutV4] Poly Haven HDRI scout warning: %s", exc)
 
-    # PBR Textures (asphalt, concrete, road, metal)
     try:
         textures = _safe_get_json("https://api.polyhaven.com/assets", params={"t": "textures"})
         tex_keywords = ("asphalt", "road", "concrete", "metal", "pavement", "tarmac", "carbon", "brick")
@@ -287,9 +281,6 @@ def download_polyhaven_asset(cand: dict[str, Any], out_root: Path) -> dict[str, 
     return {"asset_id": aid, "source": "polyhaven", "category": cand["category"], "files": downloaded}
 
 
-# ---------------------------------------------------------------------------
-# Source 2: AmbientCG API (100% CC0 PBR Materials)
-# ---------------------------------------------------------------------------
 def scout_ambientcg(guard: LicenseGuardV4, max_items: int = 3) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     try:
@@ -363,9 +354,6 @@ def download_ambientcg_asset(cand: dict[str, Any], out_root: Path) -> dict[str, 
     return {"asset_id": aid, "source": "ambientcg", "category": "pbr_texture", "files": downloaded}
 
 
-# ---------------------------------------------------------------------------
-# Source 3: Kenney.nl CC0 Kits + Poly.pizza Public Catalog
-# ---------------------------------------------------------------------------
 KENNEY_CC0_KITS = [
     {
         "asset_id": "kenney_car_kit",
@@ -412,7 +400,6 @@ def scout_kenney_and_polypizza(guard: LicenseGuardV4) -> list[dict[str, Any]]:
                 "tags": ["kenney", "cc0", "game_kit"],
             })
 
-    # Poly.pizza public API probe (optional API key or public search)
     pp_key = os.environ.get("POLY_PIZZA_API_KEY", "").strip()
     if pp_key:
         try:
@@ -463,7 +450,6 @@ def download_kenney_kit(cand: dict[str, Any], out_root: Path) -> dict[str, Any]:
     try:
         zip_path = _try_zip(zip_url)
     except Exception:
-        # Discover fresh zip URL from Kenney asset page if hash changed
         try:
             html = requests.get(cand.get("fallback_page", ""), headers=HTTP_HEADERS, timeout=20).text
             m = re.search(r'https://kenney\.nl/media/pages/assets/[^"\']+\.zip', html)
@@ -499,9 +485,6 @@ def download_kenney_kit(cand: dict[str, Any], out_root: Path) -> dict[str, Any]:
     return {"asset_id": aid, "source": "kenney", "category": cand["category"], "files": downloaded}
 
 
-# ---------------------------------------------------------------------------
-# Source 4: Hugging Face User Asset Dataset (`Kumarverma11/Asside`)
-# ---------------------------------------------------------------------------
 def scout_hf_asside(guard: LicenseGuardV4, out_root: Path, dataset_id: str = "Kumarverma11/Asside") -> dict[str, Any]:
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     if not hf_token:
@@ -541,9 +524,6 @@ def scout_hf_asside(guard: LicenseGuardV4, out_root: Path, dataset_id: str = "Ku
         return {"status": "WARN", "dataset": dataset_id, "reason": str(exc)[:200], "files_found": 0, "downloaded": []}
 
 
-# ---------------------------------------------------------------------------
-# Source 5: Optional Sketchfab Data API v3 (Only when SKETCHFAB_API_TOKEN set)
-# ---------------------------------------------------------------------------
 def scout_sketchfab_optional(guard: LicenseGuardV4) -> dict[str, Any]:
     token = os.environ.get("SKETCHFAB_API_TOKEN", "").strip()
     if not token:
@@ -582,9 +562,6 @@ def scout_sketchfab_optional(guard: LicenseGuardV4) -> dict[str, Any]:
         return {"status": "WARN", "reason": str(exc)[:180], "candidates": []}
 
 
-# ---------------------------------------------------------------------------
-# Step 1: 3-Step Visual Gate — VLM Thumbnail Scoring (1-10, Reject < 8.0)
-# ---------------------------------------------------------------------------
 def vlm_score_candidates(
     router: StudioRouterV3,
     candidates: list[dict[str, Any]],
@@ -613,7 +590,6 @@ def vlm_score_candidates(
     if not local_thumbs:
         return {"status": "FAIL", "reason": "No thumbnails downloaded", "scored": [], "approved": [], "rejected": []}
 
-    # Build a 2-column labeled contact sheet so a single VLM call can objectively score all 8-10 candidates
     cols = 2
     cell_w, cell_h = 384, 320
     rows = (len(local_thumbs) + cols - 1) // cols
@@ -648,10 +624,14 @@ def vlm_score_candidates(
             "vision_qa",
             prompt,
             image_paths=[sheet_path],
-            max_tokens=1536,
+            max_tokens=3072,
             max_wall_s=60.0,
         )
-        parsed = router.extract_json(raw)
+        validated = router.validate_json_payload(
+            raw,
+            schema_hint='{"scores": [{"asset_id": "str", "score": 8.5, "verdict": "APPROVE|REJECT", "reason": "str"}]}',
+        )
+        parsed = validated.get("data") or {}
         for row in parsed.get("scores") or []:
             aid = str(row.get("asset_id", "")).strip()
             if aid:
@@ -698,9 +678,6 @@ def vlm_score_candidates(
     }
 
 
-# ---------------------------------------------------------------------------
-# Step 3: Post-Download Mesh (.glb) & Texture (512-1024px) Validator
-# ---------------------------------------------------------------------------
 def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
     """Parse binary glTF (.glb) header & JSON chunk for triangle count, node names, and separate car wheel pivots."""
     data = glb_path.read_bytes()
@@ -709,7 +686,7 @@ def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
 
     _magic, version, _total_len = struct.unpack_from("<4sII", data, 0)
     chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
-    if chunk_type != 0x4E4F534A:  # JSON
+    if chunk_type != 0x4E4F534A:
         return {"file": glb_path.name, "valid_glb": False, "error": "First GLB chunk is not JSON"}
 
     gltf = json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
@@ -720,7 +697,7 @@ def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
     total_tris = 0
     for mesh in meshes:
         for prim in mesh.get("primitives") or []:
-            mode = prim.get("mode", 4)  # 4 == TRIANGLES
+            mode = prim.get("mode", 4)
             if mode != 4:
                 continue
             if "indices" in prim and prim["indices"] < len(accessors):
@@ -815,7 +792,6 @@ def run_v4_asset_scout(out_dir: str = "stage3_outputs", hf_repo: str = "") -> di
     all_cands = poly_cands + acg_cands + kenney_cands + sf_res.get("candidates", [])
     logger.info("[V4-UPG-1] Collected %d CC0/CC-BY candidates across sources.", len(all_cands))
 
-    # Step 1: VLM Visual Gate (score 8-10 candidates 1-10, reject < 8.0)
     vlm_gate = vlm_score_candidates(router, all_cands, thumb_dir=root / "_thumbs", min_score=8.0)
     logger.info(
         "[V4-UPG-1] VLM Gate: status=%s | model=%s | scored=%d | approved(>=8.0)=%d | rejected(<8.0)=%d",
@@ -826,7 +802,6 @@ def run_v4_asset_scout(out_dir: str = "stage3_outputs", hf_repo: str = "") -> di
         vlm_gate.get("rejected_count", 0),
     )
 
-    # Step 2: Download ONLY VLM-approved (>= 8.0) assets
     downloads: list[dict[str, Any]] = []
     hdri_downloaded = 0
     pbr_downloaded = 0
@@ -854,10 +829,8 @@ def run_v4_asset_scout(out_dir: str = "stage3_outputs", hf_repo: str = "") -> di
         except Exception as exc:
             logger.warning("[V4-UPG-1] Download error for %s: %s", cand["asset_id"], exc)
 
-    # Also scout user's own HF Asset Dataset (`Kumarverma11/Asside`)
     hf_asside = scout_hf_asside(guard, root, dataset_id="Kumarverma11/Asside")
 
-    # Step 3: Post-Download Mesh (.glb) & Texture Validator + GPL/Trademark Audit
     glb_reports = [inspect_glb_mesh(p) for p in sorted(root.rglob("*.glb"))]
     tex_reports = validate_and_normalize_textures(root)
     dir_audit = guard.audit_output_directory(root)
@@ -923,7 +896,6 @@ def run_v4_asset_scout(out_dir: str = "stage3_outputs", hf_repo: str = "") -> di
     report_path = Path(out_dir) / "asset_scout_v4_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    # Sync verified CC0 cache & report to Private HF Vault
     report["hf_sync"] = _sync_to_hf(root, hf_repo)
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
