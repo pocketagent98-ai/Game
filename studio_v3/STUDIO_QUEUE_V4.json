@@ -40,7 +40,8 @@
     {
       "id": "V4-UPG-3",
       "title": "Studio-Grade Gameplay, Juice & UI Builder (Anti-Demo Multi-Level + Garage + Save + VFX)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47837557232",
       "module": "studio_v3/gameplay_builder_v4.py",
       "dispatch": {
         "stage": "stage4_5_godot_preview",
@@ -51,7 +52,7 @@
     {
       "id": "V4-UPG-4",
       "title": "Full 4-10 Minute E2E Walkthrough Recorder (Xvfb + PulseAudio Virtual Sink + FFmpeg)",
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "module": "studio_v3/walkthrough_recorder_v4.py",
       "dispatch": {
         "stage": "stage4_5_godot_preview",
