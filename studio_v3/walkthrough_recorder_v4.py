@@ -60,6 +60,7 @@ func _process(delta: float) -> void:
 		return
 	var sc_name := cur.name
 
+	# Phase 0: Splash automatically transitions to HomeMenu
 	if sc_name == "HomeMenu" and phase == 0 and phase_t > 6.0:
 		phase = 1
 		phase_t = 0.0
@@ -67,6 +68,7 @@ func _process(delta: float) -> void:
 		get_tree().change_scene_to_file("res://scenes/garage_shop.tscn")
 		return
 
+	# Phase 1: Garage & Upgrades — buy 2 upgrades + equip car, then go to Level Select
 	if sc_name == "GarageShop":
 		if phase_t > 2.5 and phase == 1:
 			phase = 2
@@ -87,6 +89,7 @@ func _process(delta: float) -> void:
 			get_tree().change_scene_to_file("res://scenes/level_select.tscn")
 		return
 
+	# Phase 5: Level Select — inspect 10 levels then launch Level 1
 	if sc_name == "LevelSelect" and phase == 5 and phase_t > 6.0:
 		phase = 6
 		phase_t = 0.0
@@ -95,6 +98,7 @@ func _process(delta: float) -> void:
 		get_tree().change_scene_to_file("res://scenes/gameplay.tscn")
 		return
 
+	# Phase 6+: Active Multi-Level Gameplay (plays Level 1 -> Level 2 -> Level 3 -> cycles cleanly)
 	if sc_name == "Gameplay":
 		if cur.get("finished") == true:
 			if phase_t > 4.0:
@@ -124,15 +128,64 @@ func _process(delta: float) -> void:
 '''
 
 
-def _ensure_linux_recording_deps() -> None:
-    """Install Xvfb, PulseAudio, and FFmpeg on Ubuntu runner if not already present."""
-    missing = [pkg for cmd, pkg in [("Xvfb", "xvfb"), ("pulseaudio", "pulseaudio"), ("pactl", "pulseaudio-utils"), ("ffmpeg", "ffmpeg")] if not shutil.which(cmd)]
+def _apt_install_noninteractive(pkg_map: list[tuple[str, str]]) -> None:
+    """Install Linux packages via sudo env non-interactive apt-get with HTTP timeouts and dpkg recovery."""
+    missing = [pkg for cmd, pkg in pkg_map if not shutil.which(cmd)]
     if not missing:
         return
     logger.info("[RecorderV4] Installing missing recording packages: %s", missing)
-    apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-    subprocess.run(["sudo", "apt-get", "update", "-qq"], env=apt_env, check=False, timeout=120)
-    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "--no-install-recommends"] + missing, env=apt_env, check=False, timeout=360)
+    base_env_cmd = [
+        "sudo", "env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "NEEDRESTART_MODE=a",
+        "UCF_FORCE_CONFFOLD=1",
+    ]
+    apt_opts = [
+        "-o", "Dpkg::Options::=--force-confdef",
+        "-o", "Dpkg::Options::=--force-confold",
+        "-o", "DPkg::Lock::Timeout=60",
+        "-o", "Acquire::Retries=3",
+        "-o", "Acquire::http::Timeout=30",
+        "-o", "Acquire::https::Timeout=30",
+    ]
+    try:
+        subprocess.run(
+            base_env_cmd + ["apt-get", "update", "-qq"] + apt_opts,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("[RecorderV4] apt-get update timed out after 120s; continuing with cached index.")
+
+    for attempt in range(1, 3):
+        still_missing = [pkg for cmd, pkg in pkg_map if not shutil.which(cmd)]
+        if not still_missing:
+            return
+        try:
+            res = subprocess.run(
+                base_env_cmd + ["apt-get", "install", "-y", "-qq", "--no-install-recommends"] + apt_opts + still_missing,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                timeout=240,
+            )
+            if res.returncode == 0:
+                return
+            logger.warning("[RecorderV4] apt-get install attempt %d exited with %d; repairing dpkg...", attempt, res.returncode)
+        except subprocess.TimeoutExpired:
+            logger.warning("[RecorderV4] apt-get install attempt %d timed out after 240s; recovering dpkg...", attempt)
+        subprocess.run(base_env_cmd + ["dpkg", "--configure", "-a"], stdin=subprocess.DEVNULL, check=False, timeout=90)
+        subprocess.run(base_env_cmd + ["apt-get", "install", "-f", "-y", "-qq"] + apt_opts, stdin=subprocess.DEVNULL, check=False, timeout=120)
+
+
+def _ensure_linux_recording_deps() -> None:
+    """Install Xvfb, PulseAudio, and FFmpeg on Ubuntu runner if not already present (non-interactive + retry-safe)."""
+    _apt_install_noninteractive([
+        ("Xvfb", "xvfb"),
+        ("pulseaudio", "pulseaudio"),
+        ("pactl", "pulseaudio-utils"),
+        ("ffmpeg", "ffmpeg"),
+    ])
 
 
 def _setup_pulseaudio_virtual_sink() -> tuple[str, bool]:
@@ -184,10 +237,7 @@ def _remove_walkthrough_bot(game_dir: Path) -> None:
 def _ensure_ffmpeg_tools() -> None:
     if shutil.which("ffprobe") and shutil.which("ffmpeg"):
         return
-    logger.info("[RecorderV4] Installing ffmpeg/ffprobe for video+audio verification...")
-    apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-    subprocess.run(["sudo", "apt-get", "update", "-qq"], env=apt_env, check=False, timeout=120)
-    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "--no-install-recommends", "ffmpeg"], env=apt_env, check=False, timeout=360)
+    _apt_install_noninteractive([("ffmpeg", "ffmpeg")])
 
 
 def probe_walkthrough_mp4(mp4_path: Path, min_duration_s: float = 240.0) -> dict[str, Any]:
@@ -210,6 +260,7 @@ def probe_walkthrough_mp4(mp4_path: Path, min_duration_s: float = 240.0) -> dict
     a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
     duration_s = float((meta.get("format") or {}).get("duration") or 0.0)
 
+    # Measure real audio loudness using ffmpeg volumedetect
     vol = subprocess.run(
         ["ffmpeg", "-i", str(mp4_path), "-af", "volumedetect", "-f", "null", "-"],
         capture_output=True,
@@ -265,6 +316,7 @@ def record_e2e_walkthrough_mp4(
     _inject_walkthrough_bot(game_dir)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
+    # Pre-import project resources
     subprocess.run(
         [str(godot_bin), "--headless", "--path", str(game_dir), "--import"],
         capture_output=True,
@@ -291,6 +343,7 @@ def record_e2e_walkthrough_mp4(
     godot_log_path = out_mp4.with_suffix(".godot.log")
     godot_log_fh = open(godot_log_path, "w", encoding="utf-8")
 
+    # Launch Godot with REAL PulseAudio driver (NEVER --audio-driver Dummy!)
     godot_proc = subprocess.Popen(
         [
             str(godot_bin),
@@ -344,6 +397,7 @@ def record_e2e_walkthrough_mp4(
                 pass
     godot_log_fh.close()
 
+    # Cleanly remove walkthrough bot so game_dir stays pristine for APK export
     _remove_walkthrough_bot(game_dir)
 
     godot_log_txt = godot_log_path.read_text(encoding="utf-8", errors="ignore")
