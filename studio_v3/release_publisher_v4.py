@@ -25,10 +25,10 @@ from studio_v3.gameplay_builder_v4 import build_v4_godot_project, verify_v4_proj
 from studio_v3.router_v3 import StudioRouterV3
 from studio_v3.stage6_security_release import (
     _configure_godot_android_settings,
-    _ensure_android_java_env,
+    _ensure_android_sdk_and_jdk17,
     _ensure_godot_and_templates,
     _prepare_keystores,
-    _publish_github_release,
+    _upload_github_release,
     _write_android_export_presets,
 )
 from studio_v3.video_qa_auditor_v4 import audit_walkthrough_video_v4
@@ -41,7 +41,7 @@ def export_signed_android_apk_v4(game_dir: Path, game_id: str, out_apk: Path) ->
     """Export a real signed Android `.apk` using Godot 4.8 + OpenJDK 17 + Android SDK 36."""
     t0 = time.monotonic()
     godot_bin, _ = _ensure_godot_and_templates()
-    env_info = _ensure_android_java_env()
+    env_info = _ensure_android_sdk_and_jdk17()
     ks_info = _prepare_keystores(env_info["java_home"])
     _configure_godot_android_settings(env_info["java_home"], env_info["android_sdk"], ks_info["debug_keystore"])
     _write_android_export_presets(game_dir, game_id, "2.0.0", ks_info)
@@ -151,7 +151,7 @@ def publish_v4_release_bundle(
         f"- **Copyright & Safety:** 100% Original Code + CC0/VLM-Verified Assets + 0% Trademarked Content\n"
     )
 
-    gh_rel = _publish_github_release(tag=tag, title=f"{title} ({tag})", notes=notes, files=release_files)
+    gh_rel = _upload_github_release(repo_full="pocketagent98-ai/Game", tag=tag, title=f"{title} ({tag})", notes=notes, files=release_files)
     hf_arch = _archive_final_to_hf(out_bundle_dir, game_id, hf_repo)
 
     result = {
@@ -162,7 +162,7 @@ def publish_v4_release_bundle(
         "hf_archive": hf_arch,
         "manifest": manifest,
     }
-    logger.info("[ReleaseV4] Publish status=%s | release_url=%s", result["status"], gh_rel.get("release_url", ""))
+    logger.info("[ReleaseV4] Publish status=%s | release_url=%s | gh_rel=%s", result["status"], gh_rel.get("release_url", ""), json.dumps(gh_rel))
     return result
 
 
