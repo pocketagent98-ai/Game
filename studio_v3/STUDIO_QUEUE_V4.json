@@ -1,0 +1,105 @@
+{
+  "studio_version": "4.0",
+  "mission": "SK Game Studio v4.0 — Real Original High-Quality AI Game Studio (Anti-Demo Architecture)",
+  "repo": "pocketagent98-ai/Game",
+  "hf_vault": "Kumarverma11/apex-drift-studio-vault",
+  "hf_asset_dataset": "Kumarverma11/Asside",
+  "permanent_game_safety_rule": "Disk cleanup (rm -rf) deletes ONLY temporary reference APKs and build caches. NEVER delete or overwrite published_games/, GitHub Releases, or HF /projects/<game_id>/final/.",
+  "anti_demo_qa_gate": {
+    "min_overall_score": 8.0,
+    "require_real_audio_track": true,
+    "require_non_demo": true,
+    "require_min_walkthrough_sec": 240,
+    "max_consecutive_failures_before_circuit_breaker": 3
+  },
+  "tasks": [
+    {
+      "id": "V4-UPG-1",
+      "title": "Hybrid 3D/2D Asset Engine + 3-Step VLM Visual Gate + Mesh/License Validator",
+      "status": "IN_PROGRESS",
+      "module": "studio_v3/asset_scout_v4.py",
+      "dispatch": {
+        "stage": "stage3_blender_audio",
+        "target_input": "v4:upg1_asset_scout"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-UPG-2",
+      "title": "Deep Reference Cleanroom Extractor (Screen-by-Screen Flow + Economy + Level Curve)",
+      "status": "PENDING",
+      "module": "studio_v3/reference_walkthrough_v4.py",
+      "dispatch": {
+        "stage": "stage1_2_postmortem",
+        "target_input": "v4:upg2_reference_extractor"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-UPG-3",
+      "title": "Studio-Grade Gameplay, Juice & UI Builder (Anti-Demo Multi-Level + Garage + Save + VFX)",
+      "status": "PENDING",
+      "module": "studio_v3/game_factory_v3.py",
+      "dispatch": {
+        "stage": "stage4_5_godot_preview",
+        "target_input": "v4:upg3_gameplay_builder"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-UPG-4",
+      "title": "Full 4-10 Minute E2E Walkthrough Recorder (Xvfb + PulseAudio Virtual Sink + FFmpeg)",
+      "status": "PENDING",
+      "module": "studio_v3/walkthrough_recorder_v4.py",
+      "dispatch": {
+        "stage": "stage4_5_godot_preview",
+        "target_input": "v4:upg4_walkthrough_recorder"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-UPG-5",
+      "title": "GdUnit4 Headless Gate + Native Video+Audio QA Auditor (>=8.0/10 Strict Gate)",
+      "status": "PENDING",
+      "module": "studio_v3/video_qa_auditor_v4.py",
+      "dispatch": {
+        "stage": "stage4_5_godot_preview",
+        "target_input": "v4:upg5_video_qa_auditor"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-UPG-6",
+      "title": "Real GitHub Release Publisher (.apk + .aab + walkthrough.mp4 + QA Scorecard)",
+      "status": "PENDING",
+      "module": "studio_v3/stage6_security_release.py",
+      "dispatch": {
+        "stage": "stage6_security_release",
+        "target_input": "v4:upg6_release_publisher"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-GAME-1",
+      "title": "Flagship 2D/2.5D Arcade Puzzle: v2.0-neon-block-surge (Full v4.0 + >=8.0 QA + Release)",
+      "status": "PENDING",
+      "game_id": "v2.0-neon-block-surge",
+      "dispatch": {
+        "stage": "all_end_to_end",
+        "target_input": "v4:game:v2.0-neon-block-surge"
+      },
+      "consecutive_failures": 0
+    },
+    {
+      "id": "V4-GAME-2",
+      "title": "Flagship 3D Racing: v2.0-turbo-drift-horizon (CC0 Cars + PBR + HDRI + >=8.0 QA + Release)",
+      "status": "PENDING",
+      "game_id": "v2.0-turbo-drift-horizon",
+      "dispatch": {
+        "stage": "all_end_to_end",
+        "target_input": "v4:game:v2.0-turbo-drift-horizon"
+      },
+      "consecutive_failures": 0
+    }
+  ]
+}
