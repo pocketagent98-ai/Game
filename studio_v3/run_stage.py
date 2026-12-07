@@ -40,6 +40,17 @@ def main() -> int:
         res = run_v4_asset_scout(out_dir="stage3_outputs", hf_repo=args.hf_repo)
         return 0 if res.get("status") == "PASS" else 1
 
+    if args.target_input.startswith("v4:upg2"):
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "google-play-scraper"], check=False)
+        from studio_v3.reference_walkthrough_v4 import run_v4_reference_extractor
+
+        res = run_v4_reference_extractor(
+            target_input=args.target_input,
+            out_dir="stage1_2_outputs",
+            hf_repo=args.hf_repo,
+        )
+        return 0 if res.get("status") == "PASS" else 1
+
     # ------------------------------------------------------------------
     # Preserved v3.2 Stage Dispatch (100% Backwards-Compatible)
     # ------------------------------------------------------------------
