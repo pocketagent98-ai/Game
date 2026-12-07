@@ -70,9 +70,9 @@
       "release_tag": "v1.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 1,
+      "retries": 2,
       "last_run_stage": "all_end_to_end",
-      "last_error_fixed": "Replaced unauthenticated GitHub releases API call in Godot installer with direct pinned Godot 4.8-rc1 download (_ensure_godot_and_templates) to eliminate rate-limit crashes"
+      "last_error_fixed": "Auto-enabled textures/vram_compression/import_etc2_astc=true inside stage6_security_release.py before Godot 4.8 Android APK export (universal Anti-Hardcoding fix for all games)"
     },
     {
       "id": "GAME-2",

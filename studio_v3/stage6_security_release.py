@@ -329,8 +329,24 @@ keystore/release_password="{rel_pass}"
     (work_src / "export_presets.cfg").write_text(presets, encoding="utf-8")
 
 
+def _ensure_etc2_astc_in_project(work_src: Path) -> None:
+    """Universal Anti-Hardcoding fix: ensure Android ETC2/ASTC VRAM texture compression is enabled in project.godot."""
+    pg = work_src / "project.godot"
+    if not pg.is_file():
+        return
+    txt = pg.read_text(encoding="utf-8")
+    if "import_etc2_astc" in txt:
+        return
+    if "[rendering]" in txt:
+        txt = txt.replace("[rendering]", "[rendering]\ntextures/vram_compression/import_etc2_astc=true", 1)
+    else:
+        txt += "\n[rendering]\ntextures/vram_compression/import_etc2_astc=true\n"
+    pg.write_text(txt, encoding="utf-8")
+
+
 def _export_android_apk(godot_bin: str, work_src: Path, out: Path, game_slug: str, env: dict[str, str]) -> dict[str, Any]:
     """Run Godot 4.8 headless Android signed APK export."""
+    _ensure_etc2_astc_in_project(work_src)
     subprocess.run(
         [godot_bin, "--headless", "--path", str(work_src.resolve()), "--import", "--quit"],
         env=env,
@@ -470,7 +486,6 @@ def run_stage6(
         except Exception as exc:
             logger.warning("[Stage 6] Source pull warning: %s", exc)
 
-    # 1. Static Security + GPL-3.0 License Gate + AI Cloudflare Security Audit
     static_res = _static_security_and_license_scan(work_src)
     router = StudioRouterV3()
     sample_code = ""
@@ -491,7 +506,6 @@ def run_stage6(
     audit_path = out / "cloudflare_security_audit.md"
     audit_path.write_text(ai_audit_md, encoding="utf-8")
 
-    # 2. UPG-5: OpenJDK 17 + Android SDK 36 + Godot 4.8 Signed APK Export
     toolchain = _ensure_android_sdk_and_jdk17()
     godot_bin, tpl_ver = _ensure_godot_and_templates()
     ks_info = _prepare_keystores(toolchain["java_home"])
@@ -506,7 +520,6 @@ def run_stage6(
     }
     android_export = _export_android_apk(godot_bin, work_src, out, game_slug, export_env)
 
-    # 3. Audited Source Archive (Permanent Rollback Snapshot)
     rel_zip = out / f"{game_slug}_{release_version}_audited_release.zip"
     with zipfile.ZipFile(rel_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in work_src.rglob("*"):
@@ -532,7 +545,6 @@ def run_stage6(
     manifest_path = out / "release_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # 4. Permanent Archive: Hugging Face Vault (/projects/<game_id>/final/ + rollback path)
     hf_sync: dict[str, Any] = {"status": "SKIPPED"}
     if hf_token:
         try:
@@ -563,7 +575,6 @@ def run_stage6(
         except Exception as exc:
             hf_sync = {"status": "FAIL", "error": str(exc)}
 
-    # 5. Permanent Archive: GitHub Release (never overwrites other games' tags!)
     repo_full = os.environ.get("GITHUB_REPOSITORY", "pocketagent98-ai/Game")
     attach_files = [p for p in (Path(android_export["apk_path"]) if android_export.get("apk_path") else Path(""), manifest_path, audit_path) if p.is_file()]
     gh_release = _upload_github_release(
