@@ -1,0 +1,60 @@
+{
+  "studio_version": "master_final_v5.0",
+  "nim_rpm_cap": 30,
+  "max_retries_per_task": 3,
+  "schedule_interval_hours": 2,
+  "tasks": [
+    {
+      "id": "V5-UPG-1",
+      "task": "Fix .yml STUDIO_PAT + Tool Caching + PulseAudio Setup",
+      "status": "IN_PROGRESS",
+      "retries": 0
+    },
+    {
+      "id": "V5-UPG-2",
+      "task": "Fix router_v3.py Safe JSON Parser + 30 RPM Cap + Gemini Decision Router",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "V5-UPG-3",
+      "task": "Upgrade asset_scout_v4.py (CC0 APIs + 3-Step VLM Gate >=8/10 + Forma + genny)",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "V5-UPG-4",
+      "task": "Build agent_coder_v5.py (Real Iterative Godot 4.8 Agent + Godot-only Skill Router)",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "V5-UPG-5",
+      "task": "Upgrade walkthrough_recorder_v4.py (4-10 Min + Real Audio) & Strict video_qa_auditor_v4.py (No 8.4 Bias)",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "V5-UPG-6",
+      "task": "Upgrade stage6_security_release.py (Signed APK/AAB + Real gh release create + Dual Archive)",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "V5-GAME-1",
+      "name": "Neon Block Surge",
+      "tag": "v3.0-neon-block-surge",
+      "genre": "puzzle_2d_3d",
+      "status": "PENDING",
+      "retries": 0
+    },
+    {
+      "id": "V5-GAME-2",
+      "name": "Turbo Drift Horizon",
+      "tag": "v3.0-turbo-drift-horizon",
+      "genre": "racing_3d",
+      "status": "PENDING",
+      "retries": 0
+    }
+  ]
+}
