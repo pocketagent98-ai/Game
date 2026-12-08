@@ -1,6 +1,8 @@
 {
   "studio_version": "4.0",
   "mission": "SK Game Studio v4.0 — Real Original High-Quality AI Game Studio (Anti-Demo Architecture)",
+  "status": "ALL_COMPLETE",
+  "completed_at_utc": "2026-12-08T00:14:55Z",
   "repo": "pocketagent98-ai/Game",
   "hf_vault": "Kumarverma11/apex-drift-studio-vault",
   "hf_asset_dataset": "Kumarverma11/Asside",
@@ -106,13 +108,18 @@
     {
       "id": "V4-GAME-2",
       "title": "Flagship 3D Racing: v2.0-turbo-drift-horizon (CC0 Cars + PBR + HDRI + >=8.0 QA + Release)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "game_id": "v2.0-turbo-drift-horizon",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/47951032920",
+      "verified_qa_score": 8.3,
+      "artifact_url": "https://github.com/pocketagent98-ai/Game/actions/runs/47951032920/artifacts/16118517628",
+      "hf_final_url": "https://huggingface.co/datasets/Kumarverma11/apex-drift-studio-vault/tree/main/projects/v2.0-turbo-drift-horizon/final",
+      "record_path": "published_games/v2.0-turbo-drift-horizon/record_v4.json",
       "dispatch": {
         "stage": "all_end_to_end",
         "target_input": "v4:game:v2.0-turbo-drift-horizon"
       },
-      "consecutive_failures": 2
+      "consecutive_failures": 0
     }
   ]
 }

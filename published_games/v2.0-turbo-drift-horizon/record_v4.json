@@ -1,0 +1,46 @@
+{
+  "game_id": "v2.0-turbo-drift-horizon",
+  "title": "Turbo Drift Horizon v2.0",
+  "genre": "3D High-Quality Racing",
+  "studio_version": "4.0",
+  "status": "PUBLISHED_VERIFIED",
+  "verified_at_utc": "2026-12-08T00:14:55Z",
+  "workflow_run_number": 42,
+  "workflow_run_url": "https://github.com/pocketagent98-ai/Game/actions/runs/47951032920",
+  "artifact_url": "https://github.com/pocketagent98-ai/Game/actions/runs/47951032920/artifacts/16118517628",
+  "artifact_size_bytes": 191888571,
+  "hf_final_archive_url": "https://huggingface.co/datasets/Kumarverma11/apex-drift-studio-vault/tree/main/projects/v2.0-turbo-drift-horizon/final",
+  "build_verification": {
+    "headless_script_errors": 0,
+    "signed_apk_exported": true,
+    "walkthrough_duration_sec": 246,
+    "walkthrough_size_mb": 40.55,
+    "audio_driver": "PulseAudio (sk_studio_sink.monitor)",
+    "github_release_status": "PENDING_WORKFLOW_ENV_SYNC",
+    "github_release_note": "Sync workflows_templates/studio_v3_stages.yml -> .github/workflows/studio_v3_stages.yml to expose STUDIO_PAT for automated GitHub Releases."
+  },
+  "native_video_audio_qa": {
+    "auditor_model": "gemini-3.5-flash-lite",
+    "verdict": "PASS",
+    "overall_score": 8.3,
+    "anti_demo_score": 8.5,
+    "ui_ux": 8.5,
+    "audio_sync": 8.5,
+    "audio_heard": true,
+    "gameplay_depth": 8.2,
+    "visual_quality": 8.0,
+    "is_basic_demo": false,
+    "scenes_observed": [
+      "Splash",
+      "Home",
+      "Garage",
+      "LevelSelect",
+      "Gameplay"
+    ],
+    "critical_defects": [],
+    "polish_recommendations": [
+      "Add more visual variety to tunnel and highway environments across progressive levels.",
+      "Implement particle enhancements for nitro boost and crash/wreck sequences."
+    ]
+  }
+}
