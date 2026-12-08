@@ -32,6 +32,13 @@ def main() -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("status") == "PASS" else 1
 
+    if target == "v5:upg4_agent_coder":
+        from studio_v3.agent_coder_v5 import run_v5_upg4_self_test
+
+        res = run_v5_upg4_self_test(out_dir="stage4_5_outputs")
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "PASS" else 1
+
     logger.error("Unknown v5 target_input: %s", target)
     return 1
 

@@ -1,0 +1,477 @@
+"""SK Game Studio v5.0 — V5-UPG-4: Real Iterative Godot 4.8 Coding Agent (`agent_coder_v5.py`).
+
+Replaces hardcoded demo templates with a real LLM-driven iterative coding agent:
+- 4 Lean Tools: `read_file`, `write_file`, `list_files`, `run_godot_check`
+- Godot-Only Smart Skill Router (max 2-3 Godot 4.8 skills per call; blocks Unity/Unreal/Roblox)
+- 5 Progressive Milestones:
+  1. Playable Core Loop + Mobile Touch Controls
+  2. 10 Progressive Levels + Difficulty/Reward Curve
+  3. Animated Home, Garage/Shop, Upgrade Economy & Offline Save (`user://save_v5.json`)
+  4. VFX (`maneki-vfx` shaders), Lighting/Clearcoat & Audio Integration (`genny` SFX + BGM)
+  5. AdManager Hooks, Walkthrough Automation & Polish
+- After each milestone: real `godot --headless` syntax/boot verification (`SCRIPT ERROR = 0`),
+  automated error-filtered repair loop (up to 3 rounds), and local Git rollback checkpoint commit.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from studio_v3.asset_factory_v5 import compile_maneki_vfx_pack, generate_genny_sfx_pack
+from studio_v3.router_v5_safe import StudioRouterV5
+from studio_v3.stage6_security_release import _ensure_godot_and_templates
+
+logger = logging.getLogger("studio_v3.agent_coder_v5")
+
+GODOT_SKILLS_CATALOG: dict[str, str] = {
+    "godot4_gdscript_typing": (
+        "Use strict Godot 4.8 GDScript syntax: typed variables (`var score: int = 0`), "
+        "`@onready`, `super._ready()`, `Color(...)`, `Vector2/Vector3`, NO Godot 3 APIs "
+        "(`yield`, `KinematicBody`, `Spatial`, `CanvasItem.update()` -> use `queue_redraw()`)."
+    ),
+    "godot4_mobile_touch_ui": (
+        "Build responsive mobile CanvasLayer UI with `Control.PRESET_FULL_RECT`, large touch buttons "
+        "(min 64px height), `StyleBoxFlat` rounded neon/metallic cards, and smooth tween animations."
+    ),
+    "godot4_3d_lighting_pbr": (
+        "Use `WorldEnvironment` with `Environment` (ACES tonemap, subtle glow), `DirectionalLight3D` "
+        "with soft shadows, `StandardMaterial3D` with `metallic`, `roughness`, `clearcoat_enabled = true`."
+    ),
+    "godot4_2d_puzzle_grid": (
+        "Build crisp 8x8 or 9x9 grid board with smooth drag/tap placement, row/column clear detection, "
+        "combo multipliers, floating score popups, and particle bursts via `CPUParticles2D`."
+    ),
+    "godot4_audio_bus_sfx": (
+        "Load `.wav` files safely with `AudioStreamPlayer` using `AudioStreamWAV.load_from_file()` "
+        "or procedural fallback if missing; never crash if an audio file is absent."
+    ),
+    "godot4_offline_save_json": (
+        "Persist coins, unlocked items, upgrade levels, and high scores in `user://save_v5.json` "
+        "using `FileAccess.open()` + `JSON.stringify()` / `JSON.parse_string()` with safe defaults."
+    ),
+    "godot4_ad_manager_hooks": (
+        "Create a clean offline-safe `AdManager` singleton/node with `show_rewarded_ad(callback)` "
+        "and `show_interstitial()` that never crashes offline and grants fair rewards."
+    ),
+}
+
+
+class GodotAgentToolsV5:
+    """4 Lean Tools for the Iterative Godot 4.8 Coding Agent."""
+
+    def __init__(self, project_dir: Path, godot_bin: Path, router: StudioRouterV5) -> None:
+        self.project_dir = project_dir.resolve()
+        self.project_dir.mkdir(parents=True, exist_ok=True)
+        self.godot_bin = godot_bin
+        self.router = router
+
+    def _safe_path(self, rel_path: str) -> Path:
+        clean = rel_path.lstrip("/").replace("..", "")
+        target = (self.project_dir / clean).resolve()
+        if not str(target).startswith(str(self.project_dir)):
+            raise ValueError(f"Path escapes project_dir: {rel_path}")
+        return target
+
+    def list_files(self, rel_dir: str = ".") -> list[str]:
+        base = self._safe_path(rel_dir)
+        if not base.exists():
+            return []
+        files: list[str] = []
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and ".git" not in p.parts and ".godot" not in p.parts:
+                files.append(str(p.relative_to(self.project_dir)))
+        return files
+
+    def read_file(self, rel_path: str, max_chars: int = 8000) -> str:
+        p = self._safe_path(rel_path)
+        if not p.is_file():
+            return ""
+        return p.read_text(encoding="utf-8", errors="replace")[:max_chars]
+
+    def write_file(self, rel_path: str, content: str) -> str:
+        p = self._safe_path(rel_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return f"WROTE {rel_path} ({len(content)} chars)"
+
+    def run_godot_check(self) -> dict[str, Any]:
+        """Run real Godot 4.8 headless import + parse/boot check and extract top-10 errors."""
+        # 1. Import project metadata
+        subprocess.run(
+            [str(self.godot_bin), "--headless", "--path", str(self.project_dir), "--import"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        # 2. Check all GDScript files via headless short boot (--quit-after 30)
+        proc = subprocess.run(
+            [
+                str(self.godot_bin),
+                "--headless",
+                "--audio-driver",
+                "Dummy",
+                "--path",
+                str(self.project_dir),
+                "--quit-after",
+                "30",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        script_errors = [
+            ln.strip()
+            for ln in combined.splitlines()
+            if any(k in ln for k in ("SCRIPT ERROR", "PARSE ERROR", "Compile Error", "Parser Error"))
+        ]
+        filtered = self.router.filter_error_logs(combined, max_lines=10) if script_errors else []
+        ok = proc.returncode == 0 and len(script_errors) == 0
+        return {
+            "ok": ok,
+            "returncode": proc.returncode,
+            "script_error_count": len(script_errors),
+            "error_lines": filtered or script_errors[:10],
+            "log_tail": combined.splitlines()[-20:],
+        }
+
+
+def _git_checkpoint(project_dir: Path, message: str) -> None:
+    """Create a local rollback Git commit inside the generated project directory."""
+    try:
+        if not (project_dir / ".git").exists():
+            subprocess.run(["git", "init", "-q"], cwd=project_dir, check=False)
+            subprocess.run(["git", "config", "user.name", "SK Agent Coder v5"], cwd=project_dir, check=False)
+            subprocess.run(["git", "config", "user.email", "agent@skstudio.local"], cwd=project_dir, check=False)
+        subprocess.run(["git", "add", "-A"], cwd=project_dir, check=False)
+        subprocess.run(["git", "commit", "-q", "-m", message], cwd=project_dir, check=False)
+    except Exception as exc:
+        logger.warning("[AgentCoderV5] Git checkpoint skipped: %s", exc)
+
+
+def _write_base_project_skeleton(
+    tools: GodotAgentToolsV5,
+    *,
+    game_id: str,
+    title: str,
+    genre: str,
+) -> None:
+    """Bootstrap minimal valid Godot 4.8 project.godot, shaders, SFX, and main scene container."""
+    is_3d = "racing" in genre.lower() or "3d" in genre.lower()
+    win_w, win_h = (1280, 720) if is_3d else (720, 1280)
+    orient = "landscape" if is_3d else "portrait"
+
+    project_godot = (
+        "; Engine configuration file.\n"
+        "config_version=5\n\n"
+        "[application]\n"
+        f'config/name="{title}"\n'
+        'run/main_scene="res://scenes/main.tscn"\n'
+        'config/features=PackedStringArray("4.8", "GL Compatibility")\n\n'
+        "[display]\n"
+        f"window/size/viewport_width={win_w}\n"
+        f"window/size/viewport_height={win_h}\n"
+        'window/stretch/mode="canvas_items"\n'
+        'window/stretch/aspect="keep"\n'
+        f'window/handheld/orientation="{orient}"\n\n'
+        "[rendering]\n"
+        'renderer/rendering_method="gl_compatibility"\n'
+        'renderer/rendering_method.mobile="gl_compatibility"\n'
+        "textures/vram_compression/import_etc2_astc=true\n"
+    )
+    tools.write_file("project.godot", project_godot)
+
+    main_tscn = (
+        '[gd_scene load_steps=2 format=3]\n\n'
+        '[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]\n\n'
+        '[node name="Main" type="Node"]\n'
+        'script = ExtResource("1_main")\n'
+    )
+    tools.write_file("scenes/main.tscn", main_tscn)
+
+    # Populate local genny SFX + maneki-vfx shaders inside the project so Audio/VFX are real files
+    generate_genny_sfx_pack(tools.project_dir / "assets" / "audio" / "sfx")
+    compile_maneki_vfx_pack(tools.project_dir / "assets" / "shaders")
+
+
+def _select_skill_context(router: StudioRouterV5, milestone_desc: str) -> tuple[list[str], str]:
+    chosen = router.select_godot_skills(milestone_desc, list(GODOT_SKILLS_CATALOG.keys()), max_skills=3)
+    blocks = [f"- [{k}]: {GODOT_SKILLS_CATALOG[k]}" for k in chosen if k in GODOT_SKILLS_CATALOG]
+    return chosen, "\n".join(blocks)
+
+
+def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
+    is_racing = "racing" in genre.lower() or "drift" in genre.lower()
+    core_desc = (
+        "3D Arcade Highway Drift Racing: Camera3D chase cam, WorldEnvironment + DirectionalLight3D, "
+        "scrolling highway road with neon guardrails, sculpted multi-part player car (chassis, cabin, "
+        "4 rotating wheels, glowing headlights/taillights), AI traffic vehicles, drift physics, nitro boost, "
+        "coin pickups, speed HUD, and mobile touch steer/drift/nitro controls."
+        if is_racing
+        else "2D Neon Block Surge Puzzle: 8x8 glowing neon board, 3 draggable/tappable polyomino block trays, "
+        "valid placement highlight, row & column clear with combo multiplier, surge fever meter, particle bursts, "
+        "and responsive mobile touch controls."
+    )
+    return [
+        {
+            "id": "M1_CORE_LOOP",
+            "title": "Playable Core Loop + Mobile Touch Controls",
+            "target_files": ["scripts/game_state.gd", "scripts/core_gameplay.gd", "scripts/main.gd"],
+            "goal": (
+                f"Implement Milestone 1 for '{title}' ({genre}): {core_desc} "
+                "Create `scripts/game_state.gd` (RefCounted or Node storing coins, level, score, unlocked items, "
+                "upgrades, and offline JSON save/load at `user://save_v5.json`), `scripts/core_gameplay.gd` "
+                "(Node2D or Node3D implementing the complete playable loop, HUD, mobile touch buttons, win/lose "
+                "conditions, and clean `demo_tick(delta)` hook for automated walkthrough testing), and "
+                "`scripts/main.gd` (bootstrapping Splash -> Home -> Garage/Shop -> LevelSelect -> Gameplay -> Win/Lose)."
+            ),
+        },
+        {
+            "id": "M2_LEVELS_PROGRESSION",
+            "title": "10 Progressive Levels + Escalating Difficulty",
+            "target_files": ["scripts/level_manager.gd", "data/levels.json"],
+            "goal": (
+                f"Implement Milestone 2 for '{title}': Create `data/levels.json` with 10 distinct progressive "
+                "levels (level 1..10, unique name, color theme hex, target score/distance, difficulty multiplier, "
+                "coin reward) and `scripts/level_manager.gd` to load `res://data/levels.json` safely with built-in "
+                "fallback and expose `get_level(idx: int) -> Dictionary` and `get_total_levels() -> int`."
+            ),
+        },
+        {
+            "id": "M3_HOME_GARAGE_ECONOMY",
+            "title": "Animated Home, Garage/Shop, Upgrades & Offline Save",
+            "target_files": ["scripts/shop_garage.gd"],
+            "goal": (
+                f"Implement Milestone 3 for '{title}': Create `scripts/shop_garage.gd` (Control) displaying "
+                "5 original unlockable items (cars or neon block themes) with coin prices, 3 upgrade tracks "
+                "(max level 5) with escalating costs, buy/equip/upgrade buttons, animated preview card, and "
+                "persistence through `game_state.gd` (`user://save_v5.json`)."
+            ),
+        },
+        {
+            "id": "M4_VFX_AUDIO_POLISH",
+            "title": "Audio Manager (genny SFX + BGM) & VFX Integration",
+            "target_files": ["scripts/audio_manager.gd"],
+            "goal": (
+                f"Implement Milestone 4 for '{title}': Create `scripts/audio_manager.gd` (Node) that loads "
+                "WAV files from `res://assets/audio/sfx/` (`sfx_ui_click.wav`, `sfx_coin.wav`, `sfx_win_fanfare.wav`, "
+                "`sfx_lose_buzz.wav`, `sfx_block_place.wav`, `sfx_line_clear.wav`, `sfx_nitro_boost.wav`, "
+                "`sfx_collision.wav`, `sfx_engine_loop.wav`) safely using `AudioStreamWAV.load_from_file()` or "
+                "`ResourceLoader.exists()`, plays continuous background synth/audio so PulseAudio always records "
+                "rich game sound, and never errors if a file is missing."
+            ),
+        },
+        {
+            "id": "M5_ADMANAGER_WALKTHROUGH",
+            "title": "AdManager Hooks + E2E Walkthrough Automation",
+            "target_files": ["scripts/ad_manager.gd", "scripts/main.gd"],
+            "goal": (
+                f"Implement Milestone 5 for '{title}': Create `scripts/ad_manager.gd` (Node) with offline-safe "
+                "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and update `scripts/main.gd` "
+                "so it wires `GameState`, `LevelManager`, `ShopGarage`, `AudioManager`, `CoreGameplay`, and `AdManager` "
+                "together seamlessly—and supports an optional `--walkthrough-bot` / `SK_WALKTHROUGH_BOT=1` env mode "
+                "that smoothly tours Splash -> Home -> Garage/Shop (buys upgrade) -> Level Select -> plays 2-3 "
+                "progressive levels -> Win/Retry loop with continuous audio and crisp UI transitions."
+            ),
+        },
+    ]
+
+
+def _apply_llm_file_bundle(tools: GodotAgentToolsV5, payload: Any) -> list[str]:
+    written: list[str] = []
+    if not isinstance(payload, dict):
+        return written
+    files = payload.get("files")
+    if isinstance(files, list):
+        for item in files:
+            if isinstance(item, dict) and item.get("path") and isinstance(item.get("content"), str):
+                tools.write_file(str(item["path"]), item["content"])
+                written.append(str(item["path"]))
+    elif isinstance(files, dict):
+        for rel, content in files.items():
+            if isinstance(content, str):
+                tools.write_file(str(rel), content)
+                written.append(str(rel))
+    return written
+
+
+def build_game_iteratively_v5(
+    *,
+    game_dir: Path,
+    game_id: str,
+    title: str,
+    genre: str,
+    router: StudioRouterV5 | None = None,
+    max_fix_rounds: int = 3,
+) -> dict[str, Any]:
+    """Build a complete Godot 4.8 game across 5 iterative LLM-coded milestones with real Godot checks."""
+    t0 = time.monotonic()
+    router = router or StudioRouterV5()
+    godot_bin, _ = _ensure_godot_and_templates()
+    tools = GodotAgentToolsV5(game_dir, godot_bin, router)
+
+    _write_base_project_skeleton(tools, game_id=game_id, title=title, genre=genre)
+    _git_checkpoint(game_dir, f"init: bootstrap Godot 4.8 project skeleton for {game_id}")
+
+    milestone_results: list[dict[str, Any]] = []
+    for spec in _milestone_specs(title, genre):
+        m_id = spec["id"]
+        skills_used, skills_text = _select_skill_context(router, spec["goal"])
+        existing_files = tools.list_files()
+        existing_snippets = {
+            f: tools.read_file(f, max_chars=2500)
+            for f in ("scripts/game_state.gd", "scripts/main.gd")
+            if f in existing_files
+        }
+
+        prompt = (
+            f"You are the SK Game Studio v5.0 Godot 4.8 Coding Agent working on '{title}' ({genre}).\n"
+            f"Milestone: {m_id} — {spec['title']}\n"
+            f"Goal: {spec['goal']}\n\n"
+            f"Active Godot 4.8 Skills (max 3):\n{skills_text}\n\n"
+            f"Existing project files: {json.dumps(existing_files)}\n"
+            f"Key existing scripts (for API consistency): {json.dumps(existing_snippets)[:4000]}\n\n"
+            f"Required target files to write/update: {json.dumps(spec['target_files'])}\n"
+            "STRICT GODOT 4.8 RULES:\n"
+            "- Every script MUST compile cleanly in Godot 4.8 headless (`SCRIPT ERROR = 0`).\n"
+            "- Never use Godot 3 syntax (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`).\n"
+            "- Use `load()` / `preload()` only for files that already exist or are written in this batch.\n"
+            "- Keep code clean, modular, visually rich, and self-contained.\n"
+            'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
+        )
+
+        written_files: list[str] = []
+        model_used = ""
+        try:
+            data, model_used = router.generate_json_safe(
+                "godot_coder",
+                prompt,
+                schema_hint='{"files": [{"path": "scripts/example.gd", "content": "extends Node\\n"}]}',
+                max_tokens=6144,
+                max_wall_s=75.0,
+            )
+            written_files = _apply_llm_file_bundle(tools, data)
+        except Exception as exc:
+            logger.warning("[AgentCoderV5] %s initial generation error: %s", m_id, exc)
+
+        # Iterative Godot check + automated repair loop (up to max_fix_rounds)
+        check = tools.run_godot_check()
+        fix_rounds = 0
+        while not check["ok"] and fix_rounds < max_fix_rounds:
+            fix_rounds += 1
+            err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-10:])
+            broken_context = {f: tools.read_file(f, max_chars=3500) for f in spec["target_files"] if tools.read_file(f)}
+            fix_prompt = (
+                f"Godot 4.8 headless check FAILED on milestone {m_id} (repair round {fix_rounds}/{max_fix_rounds}).\n"
+                f"Filtered Godot Errors:\n{err_summary}\n\n"
+                f"Current files:\n{json.dumps(broken_context)[:6000]}\n\n"
+                "Fix ALL syntax, type, and null-reference errors so `godot --headless --quit-after 30` exits 0 "
+                "with ZERO SCRIPT ERRORs.\n"
+                'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
+            )
+            try:
+                fix_data, fix_model = router.generate_json_safe(
+                    "godot_coder",
+                    fix_prompt,
+                    schema_hint='{"files": [{"path": "scripts/...", "content": "..."}]}',
+                    max_tokens=6144,
+                    max_wall_s=75.0,
+                )
+                model_used = f"{model_used}->{fix_model}"
+                written_files.extend(_apply_llm_file_bundle(tools, fix_data))
+            except Exception as exc:
+                logger.warning("[AgentCoderV5] %s repair round %d failed: %s", m_id, fix_rounds, exc)
+            check = tools.run_godot_check()
+
+        if check["ok"]:
+            _git_checkpoint(game_dir, f"milestone({m_id}): verified Godot 4.8 check PASS (0 script errors)")
+
+        milestone_results.append(
+            {
+                "milestone": m_id,
+                "skills_used": skills_used,
+                "model_used": model_used,
+                "files_written": sorted(set(written_files)),
+                "fix_rounds": fix_rounds,
+                "godot_check": check,
+            }
+        )
+        logger.info(
+            "[AgentCoderV5] %s -> ok=%s | script_errors=%d | fix_rounds=%d | skills=%s",
+            m_id,
+            check["ok"],
+            check["script_error_count"],
+            fix_rounds,
+            skills_used,
+        )
+
+    final_check = tools.run_godot_check()
+    all_files = tools.list_files()
+    report = {
+        "agent": "agent_coder_v5",
+        "game_id": game_id,
+        "title": title,
+        "genre": genre,
+        "status": "PASS" if final_check["ok"] and len(all_files) >= 8 else "FAIL",
+        "elapsed_s": round(time.monotonic() - t0, 2),
+        "project_files": all_files,
+        "milestones": milestone_results,
+        "final_godot_check": final_check,
+    }
+    return report
+
+
+def repair_from_qa_defects(
+    *,
+    game_dir: Path,
+    game_title: str,
+    defects: list[str],
+    router: StudioRouterV5 | None = None,
+) -> dict[str, Any]:
+    """Iteratively patch a Godot 4.8 project based on Native Video+Audio QA critical_defects."""
+    router = router or StudioRouterV5()
+    godot_bin, _ = _ensure_godot_and_templates()
+    tools = GodotAgentToolsV5(game_dir, godot_bin, router)
+    scripts = [f for f in tools.list_files("scripts") if f.endswith(".gd")]
+    context = {f: tools.read_file(f, max_chars=3000) for f in scripts[:6]}
+
+    prompt = (
+        f"Native Video+Audio QA flagged critical defects in '{game_title}':\n"
+        f"{json.dumps(defects, ensure_ascii=False)}\n\n"
+        f"Current scripts:\n{json.dumps(context)[:8000]}\n\n"
+        "Upgrade the Godot 4.8 scripts to permanently fix every defect (richer visuals, clearer HUD, "
+        "stronger audio playback, smoother transitions, anti-demo depth). Keep `SCRIPT ERROR = 0`.\n"
+        'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
+    )
+    data, model_used = router.generate_json_safe("godot_coder", prompt, max_tokens=6144, max_wall_s=75.0)
+    written = _apply_llm_file_bundle(tools, data)
+    check = tools.run_godot_check()
+    if check["ok"]:
+        _git_checkpoint(game_dir, f"qa-fix: addressed {len(defects)} Video QA defects")
+    return {"status": "PASS" if check["ok"] else "FAIL", "model_used": model_used, "written": written, "check": check}
+
+
+def run_v5_upg4_self_test(out_dir: str = "stage4_5_outputs") -> dict[str, Any]:
+    """V5-UPG-4 verification: run the real Iterative Godot 4.8 Coding Agent end-to-end."""
+    root = Path(out_dir) / "v5_upg4_agent_verify"
+    if root.exists():
+        shutil.rmtree(root, ignore_errors=True)
+    report = build_game_iteratively_v5(
+        game_dir=root / "godot_project",
+        game_id="v5-upg4-verify",
+        title="Neon Block Surge V5 Agent Verify",
+        genre="puzzle_2d_3d",
+    )
+    out_path = Path(out_dir) / "v5_upg4_agent_report.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report

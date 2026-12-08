@@ -10,7 +10,7 @@
       "status": "DONE",
       "retries": 0,
       "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48056435071",
-      "note": ".github/workflows/studio_v3_stages.yml & sync_workflows.yml are now LIVE with STUDIO_PAT + caching + PulseAudio."
+      "note": ".github/workflows/studio_v3_stages.yml & sync_workflows.yml are LIVE with STUDIO_PAT + caching + PulseAudio."
     },
     {
       "id": "V5-UPG-2",
@@ -23,15 +23,17 @@
     {
       "id": "V5-UPG-3",
       "task": "Upgrade asset_scout_v4.py (CC0 APIs + 3-Step VLM Gate >=8/10 + Forma + genny)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 0,
-      "module": "studio_v3/asset_factory_v5.py"
+      "module": "studio_v3/asset_factory_v5.py",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48085273604"
     },
     {
       "id": "V5-UPG-4",
       "task": "Build agent_coder_v5.py (Real Iterative Godot 4.8 Agent + Godot-only Skill Router)",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "module": "studio_v3/agent_coder_v5.py"
     },
     {
       "id": "V5-UPG-5",
