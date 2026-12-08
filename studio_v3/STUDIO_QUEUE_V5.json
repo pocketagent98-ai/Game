@@ -46,16 +46,18 @@
     {
       "id": "V5-UPG-6",
       "task": "Upgrade stage6_security_release.py (Signed APK/AAB + Real gh release create + Dual Archive)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 0,
-      "module": "studio_v3/release_publisher_v5.py"
+      "module": "studio_v3/release_publisher_v5.py",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48158775598",
+      "verified_release": "https://github.com/pocketagent98-ai/Game/releases/tag/v5.0-upg6-verified"
     },
     {
       "id": "V5-GAME-1",
       "name": "Neon Block Surge",
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
-      "status": "PENDING",
+      "status": "IN_PROGRESS",
       "retries": 0
     },
     {
