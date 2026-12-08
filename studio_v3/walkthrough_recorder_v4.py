@@ -129,11 +129,11 @@ func _process(delta: float) -> void:
 
 
 def _apt_install_noninteractive(pkg_map: list[tuple[str, str]]) -> None:
-    """Install Linux packages via sudo env non-interactive apt-get with HTTP timeouts and dpkg recovery."""
+    """Install Linux packages via sudo env non-interactive IPv4 apt-get with orphan-kill + dpkg recovery."""
     missing = [pkg for cmd, pkg in pkg_map if not shutil.which(cmd)]
     if not missing:
         return
-    logger.info("[RecorderV4] Installing missing recording packages: %s", missing)
+    logger.info("[RecorderV4] Installing missing recording packages (IPv4 forced): %s", missing)
     base_env_cmd = [
         "sudo", "env",
         "DEBIAN_FRONTEND=noninteractive",
@@ -141,12 +141,14 @@ def _apt_install_noninteractive(pkg_map: list[tuple[str, str]]) -> None:
         "UCF_FORCE_CONFFOLD=1",
     ]
     apt_opts = [
+        "-o", "Acquire::ForceIPv4=true",
+        "-o", "Acquire::http::Pipeline-Depth=0",
         "-o", "Dpkg::Options::=--force-confdef",
         "-o", "Dpkg::Options::=--force-confold",
         "-o", "DPkg::Lock::Timeout=60",
         "-o", "Acquire::Retries=3",
-        "-o", "Acquire::http::Timeout=30",
-        "-o", "Acquire::https::Timeout=30",
+        "-o", "Acquire::http::Timeout=20",
+        "-o", "Acquire::https::Timeout=20",
     ]
     try:
         subprocess.run(
@@ -156,30 +158,46 @@ def _apt_install_noninteractive(pkg_map: list[tuple[str, str]]) -> None:
             timeout=120,
         )
     except subprocess.TimeoutExpired:
-        logger.warning("[RecorderV4] apt-get update timed out after 120s; continuing with cached index.")
+        logger.warning("[RecorderV4] apt-get update timed out after 120s; killing hung apt and continuing.")
+        subprocess.run(["sudo", "pkill", "-9", "-f", "apt-get"], stdin=subprocess.DEVNULL, check=False)
 
-    for attempt in range(1, 3):
-        still_missing = [pkg for cmd, pkg in pkg_map if not shutil.which(cmd)]
-        if not still_missing:
-            return
-        try:
-            res = subprocess.run(
-                base_env_cmd + ["apt-get", "install", "-y", "-qq", "--no-install-recommends"] + apt_opts + still_missing,
-                stdin=subprocess.DEVNULL,
-                check=False,
-                timeout=240,
-            )
-            if res.returncode == 0:
-                return
-            logger.warning("[RecorderV4] apt-get install attempt %d exited with %d; repairing dpkg...", attempt, res.returncode)
-        except subprocess.TimeoutExpired:
-            logger.warning("[RecorderV4] apt-get install attempt %d timed out after 240s; recovering dpkg...", attempt)
-        subprocess.run(base_env_cmd + ["dpkg", "--configure", "-a"], stdin=subprocess.DEVNULL, check=False, timeout=90)
-        subprocess.run(base_env_cmd + ["apt-get", "install", "-f", "-y", "-qq"] + apt_opts, stdin=subprocess.DEVNULL, check=False, timeout=120)
+    # Install small audio/display deps separately from larger ffmpeg so partial progress is preserved
+    batches = [
+        [pkg for cmd, pkg in pkg_map if pkg != "ffmpeg" and not shutil.which(cmd)],
+        [pkg for cmd, pkg in pkg_map if pkg == "ffmpeg" and not shutil.which(cmd)],
+    ]
+    for batch in batches:
+        if not batch:
+            continue
+        for attempt in range(1, 3):
+            try:
+                logger.info("[RecorderV4] apt-get install batch=%s (attempt %d)...", batch, attempt)
+                res = subprocess.run(
+                    base_env_cmd + ["apt-get", "install", "-y", "--no-install-recommends"] + apt_opts + batch,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=420,
+                )
+                if res.returncode == 0:
+                    logger.info("[RecorderV4] Installed batch=%s cleanly.", batch)
+                    break
+                logger.warning(
+                    "[RecorderV4] apt-get install batch=%s attempt %d exited %d: %s",
+                    batch, attempt, res.returncode, (res.stderr or res.stdout)[-400:],
+                )
+            except subprocess.TimeoutExpired:
+                logger.warning("[RecorderV4] apt-get install batch=%s attempt %d timed out after 420s; killing hung apt/dpkg...", batch, attempt)
+                subprocess.run(["sudo", "pkill", "-9", "-f", "apt-get"], stdin=subprocess.DEVNULL, check=False)
+                subprocess.run(["sudo", "pkill", "-9", "-f", "dpkg"], stdin=subprocess.DEVNULL, check=False)
+                time.sleep(2.0)
+            subprocess.run(base_env_cmd + ["dpkg", "--configure", "-a"], stdin=subprocess.DEVNULL, check=False, timeout=90)
+            subprocess.run(base_env_cmd + ["apt-get", "install", "-f", "-y", "-qq"] + apt_opts, stdin=subprocess.DEVNULL, check=False, timeout=180)
 
 
 def _ensure_linux_recording_deps() -> None:
-    """Install Xvfb, PulseAudio, and FFmpeg on Ubuntu runner if not already present (non-interactive + retry-safe)."""
+    """Install Xvfb, PulseAudio, and FFmpeg on Ubuntu runner if not already present (non-interactive + IPv4)."""
     _apt_install_noninteractive([
         ("Xvfb", "xvfb"),
         ("pulseaudio", "pulseaudio"),

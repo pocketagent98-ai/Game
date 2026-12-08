@@ -112,7 +112,7 @@
         "stage": "all_end_to_end",
         "target_input": "v4:game:v2.0-turbo-drift-horizon"
       },
-      "consecutive_failures": 1
+      "consecutive_failures": 2
     }
   ]
 }
