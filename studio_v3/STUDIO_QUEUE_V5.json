@@ -38,15 +38,17 @@
     {
       "id": "V5-UPG-5",
       "task": "Upgrade walkthrough_recorder_v4.py (4-10 Min + Real Audio) & Strict video_qa_auditor_v4.py (No 8.4 Bias)",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 0,
-      "module": "studio_v3/video_qa_auditor_v4.py"
+      "module": "studio_v3/video_qa_auditor_v4.py",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48135100326"
     },
     {
       "id": "V5-UPG-6",
       "task": "Upgrade stage6_security_release.py (Signed APK/AAB + Real gh release create + Dual Archive)",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "module": "studio_v3/release_publisher_v5.py"
     },
     {
       "id": "V5-GAME-1",

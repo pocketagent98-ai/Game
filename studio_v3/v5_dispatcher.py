@@ -46,6 +46,21 @@ def main() -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("status") == "PASS" else 1
 
+    if target == "v5:upg6_release_gate":
+        from studio_v3.release_publisher_v5 import run_v5_upg6_release_gate
+
+        res = run_v5_upg6_release_gate(out_dir="stage6_outputs", hf_repo=args.hf_repo)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "PASS" else 1
+
+    if target.startswith("v5:game:"):
+        tag = target.split("v5:game:", 1)[1].strip()
+        from studio_v3.release_publisher_v5 import run_v5_full_game_pipeline
+
+        res = run_v5_full_game_pipeline(tag=tag, out_dir="stage6_outputs", hf_repo=args.hf_repo)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "PASS" else 1
+
     logger.error("Unknown v5 target_input: %s", target)
     return 1
 
