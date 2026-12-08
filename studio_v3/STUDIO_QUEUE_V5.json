@@ -10,20 +10,22 @@
       "status": "DONE",
       "retries": 0,
       "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48056435071",
-      "note": "workflows_templates/studio_v3_stages.yml, sync_workflows.yml & studio_v3/pipeline_entry.sh pushed; 1-time copy to .github/workflows/ activates STUDIO_PAT."
+      "note": ".github/workflows/studio_v3_stages.yml & sync_workflows.yml are now LIVE with STUDIO_PAT + caching + PulseAudio."
     },
     {
       "id": "V5-UPG-2",
       "task": "Fix router_v3.py Safe JSON Parser + 30 RPM Cap + Gemini Decision Router",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "retries": 0,
-      "module": "studio_v3/router_v5_safe.py"
+      "module": "studio_v3/router_v5_safe.py",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48070916747"
     },
     {
       "id": "V5-UPG-3",
       "task": "Upgrade asset_scout_v4.py (CC0 APIs + 3-Step VLM Gate >=8/10 + Forma + genny)",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "module": "studio_v3/asset_factory_v5.py"
     },
     {
       "id": "V5-UPG-4",

@@ -25,6 +25,13 @@ def main() -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("status") == "PASS" else 1
 
+    if target == "v5:upg3_asset_factory":
+        from studio_v3.asset_factory_v5 import run_v5_upg3_asset_factory
+
+        res = run_v5_upg3_asset_factory(out_dir="stage3_outputs", hf_repo=args.hf_repo)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "PASS" else 1
+
     logger.error("Unknown v5 target_input: %s", target)
     return 1
 
