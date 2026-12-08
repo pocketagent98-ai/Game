@@ -39,6 +39,13 @@ def main() -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("status") == "PASS" else 1
 
+    if target == "v5:upg5_strict_qa":
+        from studio_v3.video_qa_auditor_v4 import run_v5_upg5_strict_qa_self_test
+
+        res = run_v5_upg5_strict_qa_self_test(out_dir="stage4_5_outputs", hf_repo=args.hf_repo)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "PASS" else 1
+
     logger.error("Unknown v5 target_input: %s", target)
     return 1
 
