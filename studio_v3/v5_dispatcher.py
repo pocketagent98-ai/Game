@@ -1,0 +1,33 @@
+"""SK Game Studio v5.0 — Central v5:* Task Dispatcher."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("studio_v3.v5_dispatcher")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target-input", required=True)
+    parser.add_argument("--hf-repo", default="")
+    args = parser.parse_args()
+
+    target = args.target_input.strip()
+    if target == "v5:upg2_router":
+        from studio_v3.router_v5_safe import run_v5_upg2_self_test
+
+        res = run_v5_upg2_self_test()
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "PASS" else 1
+
+    logger.error("Unknown v5 target_input: %s", target)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

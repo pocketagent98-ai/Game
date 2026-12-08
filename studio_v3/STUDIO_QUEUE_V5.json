@@ -7,14 +7,17 @@
     {
       "id": "V5-UPG-1",
       "task": "Fix .yml STUDIO_PAT + Tool Caching + PulseAudio Setup",
-      "status": "IN_PROGRESS",
-      "retries": 0
+      "status": "DONE",
+      "retries": 0,
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48056435071",
+      "note": "workflows_templates/studio_v3_stages.yml, sync_workflows.yml & studio_v3/pipeline_entry.sh pushed; 1-time copy to .github/workflows/ activates STUDIO_PAT."
     },
     {
       "id": "V5-UPG-2",
       "task": "Fix router_v3.py Safe JSON Parser + 30 RPM Cap + Gemini Decision Router",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS",
+      "retries": 0,
+      "module": "studio_v3/router_v5_safe.py"
     },
     {
       "id": "V5-UPG-3",

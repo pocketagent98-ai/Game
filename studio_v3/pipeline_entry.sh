@@ -7,7 +7,7 @@ STAGE="${1:-stage0_verify_apis}"
 TARGET_INPUT="${2:-com.doodle.turboracing3d}"
 HF_REPO="${3:-}"
 
-echo "[pipeline_entry.sh] Starting SK Game Studio v5.0 stage: ${STAGE}"
+echo "[pipeline_entry.sh] Starting SK Game Studio v5.0 stage: ${STAGE} | target: ${TARGET_INPUT}"
 
 # 1. Temporary-only workspace cleanup (NEVER touches published_games/)
 rm -rf /tmp/ref_apk_* /tmp/forma_offline_tool 2>/dev/null || true
@@ -35,15 +35,19 @@ if command -v pulseaudio >/dev/null 2>&1; then
     pactl set-default-sink sk_studio_sink >/dev/null 2>&1 || true
     echo "[pipeline_entry.sh] PulseAudio ready (default sink: sk_studio_sink)"
   fi
-else
-  echo "[pipeline_entry.sh] PulseAudio not found in PATH (will be handled by stage if needed)"
 fi
 
 # 4. Safe presence-only check of required secrets (never prints values)
 echo "[pipeline_entry.sh] Env check: NVIDIA_API_KEY=${NVIDIA_API_KEY:+SET} GEMINI_API_KEY=${GEMINI_API_KEY:+SET} HF_TOKEN=${HF_TOKEN:+SET} STUDIO_PAT=${STUDIO_PAT:+SET} GITHUB_TOKEN=${GITHUB_TOKEN:+SET}"
 
-# 5. Dispatch selected stage
-python3 -m studio_v3.run_stage \
-  --stage "${STAGE}" \
-  --target-input "${TARGET_INPUT}" \
-  --hf-repo "${HF_REPO}"
+# 5. Dispatch v5:* targets or standard studio_v3 stages
+if [[ "${TARGET_INPUT}" == v5:* ]]; then
+  python3 -m studio_v3.v5_dispatcher \
+    --target-input "${TARGET_INPUT}" \
+    --hf-repo "${HF_REPO}"
+else
+  python3 -m studio_v3.run_stage \
+    --stage "${STAGE}" \
+    --target-input "${TARGET_INPUT}" \
+    --hf-repo "${HF_REPO}"
+fi
