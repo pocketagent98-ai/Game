@@ -251,10 +251,12 @@ class GodotAgentToolsV5:
                     "--headless",
                     "--audio-driver",
                     "Dummy",
+                    "--fixed-fps",
+                    "60",
                     "--path",
                     str(self.project_dir),
                     "--quit-after",
-                    "240",
+                    "300",
                 ],
                 env=smoke_env,
                 capture_output=True,
@@ -724,7 +726,7 @@ def build_game_iteratively_v5(
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
                 f"{json.dumps(broken_context)[:20000]}\n\n"
                 "Fix EVERY syntax, parse, runtime, null-node, type, class/instance, screen-isolation, audio-loop, walkthrough-transition, and API error across ALL broken files above so "
-                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 240` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers printed.\n"
+                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --fixed-fps 60 --quit-after 300` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers printed.\n"
                 "CRITICAL REMINDERS:\n"
                 "- NEVER use `@onready var x = $Child` or `get_node(...)` — instantiate all UI/child nodes programmatically in `_ready()` and guard `.visible` with `if is_instance_valid(node):`!\n"
                 "- In `audio_manager.gd`, set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`!\n"
