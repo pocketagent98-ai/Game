@@ -59,8 +59,8 @@
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 2,
-      "last_error_fixed": "Preserve Godot file:line `at:` locations + line-numbered broken file context + // comment sanitizer + GameState instance contract + escalate repair rounds 2-3 to decision_router (Gemini Flash)"
+      "retries": 3,
+      "last_error_fixed": "Run #51 passed all 5 coding milestones (SCRIPT ERROR=0) and recorded 246s video, but audio was silent (-91 dB) & static (224KB). Enforced load('res://...') + continuous PCM BGM + SK_WALKTHROUGH_BOT contract in agent_coder_v5.py and added auto-repair retry on recording failure in release_publisher_v5.py."
     },
     {
       "id": "V5-GAME-2",

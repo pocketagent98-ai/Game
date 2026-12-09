@@ -144,7 +144,6 @@ def create_real_github_release_v5(
     if shutil.which("gh"):
         env = os.environ.copy()
         env["GH_TOKEN"] = token
-        # Check if tag release already exists
         view_proc = subprocess.run(
             ["gh", "release", "view", tag, "--repo", repo_full],
             env=env,
@@ -154,7 +153,6 @@ def create_real_github_release_v5(
             check=False,
         )
         if view_proc.returncode == 0:
-            # Update existing release assets cleanly without deleting the release
             up_cmd = ["gh", "release", "upload", tag, "--repo", repo_full, "--clobber"] + [str(f) for f in valid_files]
             up_proc = subprocess.run(up_cmd, env=env, capture_output=True, text=True, timeout=300, check=False)
             if up_proc.returncode == 0:
@@ -192,7 +190,6 @@ def create_real_github_release_v5(
                 }
             logger.warning("[ReleaseV5] gh release create failed: %s", (cr_proc.stderr or "")[:240])
 
-    # Fallback to REST API uploader in stage6_security_release.py
     return _upload_github_release(repo_full=repo_full, tag=tag, title=title, notes=notes, files=valid_files)
 
 
@@ -325,6 +322,22 @@ def run_v5_full_game_pipeline(tag: str, out_dir: str = "stage6_outputs", hf_repo
         os.environ["SK_WALKTHROUGH_BOT"] = "1"
         rec_res = record_e2e_walkthrough_mp4(game_dir, wt_path, duration_s=246, min_duration_s=240.0)
         if rec_res.get("status") != "PASS":
+            probe = rec_res.get("probe") or {}
+            rec_defects: list[str] = []
+            if not probe.get("real_audio_present"):
+                rec_defects.append(
+                    f"Audio was silent (mean={probe.get('audio_mean_db')}dB, max={probe.get('audio_max_db')}dB). "
+                    "Fix scripts/audio_manager.gd to play a continuous looping AudioStreamWAV (procedural PCM synth + SFX) at -4.0 dB on Master bus in _ready(), and ensure scripts/main.gd instantiates & add_child(audio_manager)."
+                )
+            if int(probe.get("size_bytes", 0)) < 500_000:
+                rec_defects.append(
+                    f"Video was nearly static ({probe.get('size_bytes')} bytes for 246s). "
+                    "Fix scripts/main.gd so SK_WALKTHROUGH_BOT=1 actively animates and tours Splash -> Home -> Shop -> Level Select -> live CoreGameplay.demo_tick(delta) with moving visuals and particles."
+                )
+            if qa_round < 3 and rec_defects:
+                logger.warning("[V5-GAME] Walkthrough recording round %d failed (%s). Auto-repairing via agent_coder_v5...", qa_round, rec_defects)
+                repair_from_qa_defects(game_dir=game_dir, game_title=title, defects=rec_defects, router=router)
+                continue
             return {"tag": tag, "status": "FAIL", "stage_failed": "walkthrough_recording", "recording": rec_res}
 
         qa_res = audit_walkthrough_video_v4(
