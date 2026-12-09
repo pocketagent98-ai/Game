@@ -59,8 +59,9 @@
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 3,
-      "last_error_fixed": "Run #51 passed all 5 coding milestones (SCRIPT ERROR=0) and recorded 246s video, but audio was silent (-91 dB) & static (224KB). Enforced load('res://...') + continuous PCM BGM + SK_WALKTHROUGH_BOT contract in agent_coder_v5.py and added auto-repair retry on recording failure in release_publisher_v5.py."
+      "retries": 4,
+      "last_qa_score": 1.5,
+      "last_error_fixed": "Run #52 passed coding + 4.55MB video+audio recording and reached strict gemini-4-hydrogen QA (1.50/10: overlapping UI/static frame + JSON parse crash in repair_from_qa_defects). Replaced fragile JSON code-bundle output with <<<FILE:path>>> delimiter parser in agent_coder_v5.py + enforced strict screen isolation (.visible=false/PROCESS_MODE_DISABLED), upbeat multi-note synthwave BGM + synced SFX, and active 246s multi-screen walkthrough."
     },
     {
       "id": "V5-GAME-2",

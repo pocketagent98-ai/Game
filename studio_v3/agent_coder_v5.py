@@ -4,15 +4,16 @@ Replaces hardcoded demo templates with a real LLM-driven iterative coding agent:
 - 4 Lean Tools: `read_file`, `write_file`, `list_files`, `run_godot_check`
 - Godot-Only Smart Skill Router (max 2-3 Godot 4.8 skills per call; blocks Unity/Unreal/Roblox)
 - 5 Progressive Milestones:
-  1. Playable Core Loop + Mobile Touch Controls
+  1. Playable Core Loop + Mobile Touch Controls + Strict Screen Isolation Architecture
   2. 10 Progressive Levels + Difficulty/Reward Curve
   3. Animated Home, Garage/Shop, Upgrade Economy & Offline Save (`user://save_v5.json`)
-  4. VFX (`maneki-vfx` shaders), Lighting/Clearcoat & Audio Integration (`genny` SFX + BGM)
-  5. AdManager Hooks, Walkthrough Automation & Polish
+  4. VFX (`maneki-vfx` shaders), Lighting/Clearcoat & Multi-Note Audio Integration (`genny` SFX + Synthwave BGM)
+  5. AdManager Hooks, Active 246s Walkthrough Bot & Visual Polish
+- Uses robust `<<<FILE:path>>>...<<<END_FILE>>>` delimiter parsing (with JSON fallback) so large GDScript
+  files with quotes/escapes NEVER fail with `JSONDecodeError`.
 - After each milestone: real `godot --headless --check-only --script` across EVERY `.gd` file
   PLUS headless boot (`--quit-after 30`), line-numbered error-referenced-file repair loop with
-  model escalation (`godot_coder` -> `decision_router` Gemini Flash on rounds 2-3),
-  audio/walkthrough contract verification, and local Git rollback checkpoint commit.
+  model escalation, contract verification, and local Git rollback checkpoint commit.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from studio_v3.asset_factory_v5 import compile_maneki_vfx_pack, generate_genny_sfx_pack
-from studio_v3.router_v5_safe import StudioRouterV5
+from studio_v3.router_v5_safe import StudioRouterV5, safe_extract_json
 from studio_v3.stage6_security_release import _ensure_godot_and_templates
 
 logger = logging.getLogger("studio_v3.agent_coder_v5")
@@ -37,28 +38,30 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "Strict Godot 4.8 GDScript: comments MUST use `#` (NEVER `//`!). Typed vars (`var score: int = 0`), "
         "`@onready`, `super._ready()`, NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
         "NEVER call non-static methods on a class_name directly (always instantiate with `.new()` and pass "
-        "the instance or use a `Node` child), NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, "
-        "`update()`, `instance()`)."
+        "the instance), NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
     ),
     "godot4_mobile_touch_ui": (
-        "Build responsive mobile CanvasLayer UI with `Control.PRESET_FULL_RECT`, `Control.PRESET_TOP_WIDE`, "
-        "`Control.PRESET_BOTTOM_WIDE`, or `Control.PRESET_CENTER` (NEVER `PRESET_TOP` or `PRESET_BOTTOM`!), "
-        "large touch buttons (min 64px height), `StyleBoxFlat` rounded neon/metallic cards, and `create_tween()`."
+        "Build vibrant dark-neon mobile CanvasLayer UI (rich `#0A0D1E` midnight navy backdrop, NEVER flat grey!), "
+        "`Control.PRESET_FULL_RECT`, `PRESET_TOP_WIDE`, `PRESET_BOTTOM_WIDE`, `PRESET_CENTER` (NEVER `PRESET_TOP`), "
+        "glowing `StyleBoxFlat` rounded cards with cyan/magenta/gold borders, large touch buttons (min 64px height), "
+        "and strict single-active-screen visibility isolation so screens NEVER overlap."
     ),
     "godot4_3d_lighting_pbr": (
         "Use `WorldEnvironment` with `Environment` (ACES tonemap, subtle glow), `DirectionalLight3D` "
         "with soft shadows, `StandardMaterial3D` with `metallic`, `roughness`, `clearcoat_enabled = true`."
     ),
     "godot4_2d_puzzle_grid": (
-        "Build crisp 8x8 grid board with smooth drag/tap placement, row/column clear detection, "
-        "combo multipliers, floating score popups, and particle bursts via `CPUParticles2D`."
+        "Build crisp 8x8 glowing neon grid board centered cleanly in viewport, 3 vibrant polyomino pieces in bottom "
+        "tray, smooth placement highlight, row & column clear with glowing flash, combo multiplier popups, "
+        "surge fever meter, and `CPUParticles2D` bursts on every placement & clear."
     ),
     "godot4_audio_bus_sfx": (
         "Load imported `.wav` files with `load(\"res://assets/audio/sfx/...\")` (NEVER pass raw `res://` to "
-        "`AudioStreamWAV.load_from_file()` without `ProjectSettings.globalize_path()`!). Use `AudioStreamPlayer` "
-        "on `bus = \"Master\"` (NEVER `AudioServer.add_bus()` / `set_bus_parent()`). ALWAYS start a continuous "
-        "looping BGM `AudioStreamPlayer` (plus a procedural `AudioStreamWAV` PCM sine/chord fallback if needed) "
-        "at `volume_db = -4.0` inside `_ready()` so PulseAudio ALWAYS captures real audible sound (> -35 dB)."
+        "`AudioStreamWAV.load_from_file()`!). Use `AudioStreamPlayer` on `bus = \"Master\"` (NEVER `AudioServer.add_bus()`). "
+        "In `_ready()`, synthesize an upbeat multi-note arpeggiated synthwave melody (8-note major/pentatonic chord "
+        "progression at 440-880Hz, NOT a flat low-frequency drone!) in a looping `AudioStreamWAV` at `volume_db = -8.0` "
+        "AND play bright synced SFX (`sfx_ui_click`, `sfx_coin`, `sfx_block_place`, `sfx_line_clear`, `sfx_win_fanfare`, "
+        "`sfx_nitro_boost`) on every UI click, purchase, move, and win."
     ),
     "godot4_offline_save_json": (
         "Persist coins, unlocked items, upgrade levels, and high scores in `user://save_v5.json` "
@@ -90,6 +93,43 @@ def _sanitize_gdscript(content: str) -> str:
     if content.endswith("\n"):
         out += "\n"
     return out
+
+
+def _extract_files_from_llm_text(raw_text: str) -> list[tuple[str, str]]:
+    """Parse files from `<<<FILE:path>>>...<<<END_FILE>>>` blocks, falling back to JSON safely."""
+    extracted: list[tuple[str, str]] = []
+    if not raw_text:
+        return extracted
+
+    # 1. Primary: robust delimiter blocks (immune to JSON string-escaping errors in GDScript)
+    pattern = re.compile(r"<<<FILE:\s*([^\s>]+)\s*>>>\s*\n([\s\S]*?)<<<END_FILE>>>", flags=re.IGNORECASE)
+    for m in pattern.finditer(raw_text):
+        rel = m.group(1).strip().strip('"').strip("'")
+        body = m.group(2)
+        # Strip accidental markdown code fences inside block
+        body = re.sub(r"^```[a-zA-Z0-9_]*\n", "", body.strip())
+        body = re.sub(r"\n```$", "", body)
+        if rel and body.strip():
+            extracted.append((rel, body.rstrip() + "\n"))
+    if extracted:
+        return extracted
+
+    # 2. Fallback: JSON payload `{"files": [{"path": ..., "content": ...}]}`
+    try:
+        payload = safe_extract_json(raw_text)
+        if isinstance(payload, dict):
+            files = payload.get("files")
+            if isinstance(files, list):
+                for item in files:
+                    if isinstance(item, dict) and item.get("path") and isinstance(item.get("content"), str):
+                        extracted.append((str(item["path"]), item["content"]))
+            elif isinstance(files, dict):
+                for rel, content in files.items():
+                    if isinstance(content, str):
+                        extracted.append((str(rel), content))
+    except Exception:
+        pass
+    return extracted
 
 
 class GodotAgentToolsV5:
@@ -218,39 +258,46 @@ class GodotAgentToolsV5:
                 if rel_script not in broken_files:
                     broken_files.append(rel_script)
 
-        # Contract checks for M4 (real audio playback) & M5 (walkthrough bot + audio wiring)
+        # Contract checks for M4 (real audio playback) & M5 (walkthrough bot + screen isolation + audio wiring)
         if milestone_id in ("M4_VFX_AUDIO_POLISH", "M5_ADMANAGER_WALKTHROUGH"):
             audio_src = self.read_file("scripts/audio_manager.gd", max_chars=12000)
             if audio_src:
                 if 'load_from_file("res://' in audio_src or "load_from_file('res://" in audio_src:
                     script_error_count += 1
                     error_with_loc.append(
-                        'CONTRACT ERROR: scripts/audio_manager.gd calls AudioStreamWAV.load_from_file("res://...") which returns null in Godot 4! Use `load("res://assets/audio/sfx/...")` or `ProjectSettings.globalize_path(...)`.'
+                        'CONTRACT ERROR: scripts/audio_manager.gd calls AudioStreamWAV.load_from_file("res://...") which returns null in Godot 4! Use `load("res://assets/audio/sfx/...")`.'
                     )
                     if "scripts/audio_manager.gd" not in broken_files:
                         broken_files.append("scripts/audio_manager.gd")
                 if ".play(" not in audio_src:
                     script_error_count += 1
                     error_with_loc.append(
-                        "CONTRACT ERROR: scripts/audio_manager.gd never calls `.play()` — walkthrough.mp4 will be silent (-91 dB)! Start looping BGM in `_ready()`."
+                        "CONTRACT ERROR: scripts/audio_manager.gd never calls `.play()` — walkthrough.mp4 will be silent (-91 dB)!"
                     )
                     if "scripts/audio_manager.gd" not in broken_files:
                         broken_files.append("scripts/audio_manager.gd")
 
         if milestone_id == "M5_ADMANAGER_WALKTHROUGH":
-            main_src = self.read_file("scripts/main.gd", max_chars=12000)
+            main_src = self.read_file("scripts/main.gd", max_chars=14000)
             if main_src:
                 if "SK_WALKTHROUGH_BOT" not in main_src:
                     script_error_count += 1
                     error_with_loc.append(
-                        "CONTRACT ERROR: scripts/main.gd missing `SK_WALKTHROUGH_BOT` auto-tour handler — walkthrough.mp4 will stay static on Splash/Home!"
+                        "CONTRACT ERROR: scripts/main.gd missing `SK_WALKTHROUGH_BOT` auto-tour handler — walkthrough.mp4 will stay frozen!"
                     )
                     if "scripts/main.gd" not in broken_files:
                         broken_files.append("scripts/main.gd")
                 if "audio_manager" not in main_src.lower():
                     script_error_count += 1
                     error_with_loc.append(
-                        "CONTRACT ERROR: scripts/main.gd does not instantiate/add_child `scripts/audio_manager.gd` — game will have no audio!"
+                        "CONTRACT ERROR: scripts/main.gd does not instantiate/add_child `scripts/audio_manager.gd`!"
+                    )
+                    if "scripts/main.gd" not in broken_files:
+                        broken_files.append("scripts/main.gd")
+                if ".visible = false" not in main_src and "hide()" not in main_src and "queue_free()" not in main_src:
+                    script_error_count += 1
+                    error_with_loc.append(
+                        "CONTRACT ERROR: scripts/main.gd never hides inactive screens (`.visible = false` / `hide()` / `queue_free()`) — gameplay grid will overlap Garage/Shop UI!"
                     )
                     if "scripts/main.gd" not in broken_files:
                         broken_files.append("scripts/main.gd")
@@ -307,6 +354,7 @@ def _write_base_project_skeleton(
         "[rendering]\n"
         'renderer/rendering_method="gl_compatibility"\n'
         'renderer/rendering_method.mobile="gl_compatibility"\n'
+        'environment/defaults/default_clear_color=Color(0.04, 0.05, 0.12, 1)\n'
         "textures/vram_compression/import_etc2_astc=true\n"
     )
     tools.write_file("project.godot", project_godot)
@@ -333,29 +381,30 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
     is_racing = "racing" in genre.lower() or "drift" in genre.lower()
     core_desc = (
         "3D Arcade Highway Drift Racing: Camera3D chase cam, WorldEnvironment + DirectionalLight3D, "
-        "scrolling highway road with neon guardrails, sculpted multi-part player car (chassis, cabin, "
-        "4 rotating wheels, glowing headlights/taillights), AI traffic vehicles, drift physics, nitro boost, "
-        "coin pickups, speed HUD, and mobile touch steer/drift/nitro controls."
+        "scrolling neon highway road with guardrails & speedlines, sculpted multi-part player car (chassis, cabin, "
+        "4 rotating wheels, glowing headlights/taillights), AI traffic vehicles, drift physics, nitro boost flame, "
+        "coin pickups, speed/score/level HUD, and mobile touch steer/drift/nitro controls."
         if is_racing
-        else "2D Neon Block Surge Puzzle: 8x8 glowing neon board, 3 draggable/tappable polyomino block trays, "
-        "valid placement highlight, row & column clear with combo multiplier, surge fever meter, particle bursts, "
-        "and responsive mobile touch controls."
+        else "2D Neon Block Surge Puzzle: Deep midnight-navy glowing cyberpunk backdrop (`#0A0D1E`), centered 8x8 "
+        "neon grid board with beveled glowing cells, 3 colorful polyomino block pieces in bottom tray, live "
+        "placement preview & animations, row/column clear flash + `CPUParticles2D` bursts + floating `+100 COMBO!` "
+        "labels, surge fever meter, top HUD (Level, Score/Target, Coins, Combo), and mobile touch controls."
     )
     return [
         {
             "id": "M1_CORE_LOOP",
-            "title": "Playable Core Loop + Mobile Touch Controls",
+            "title": "Playable Core Loop + Strict Screen Isolation + Mobile Touch Controls",
             "target_files": ["scripts/game_state.gd", "scripts/core_gameplay.gd", "scripts/main.gd"],
             "goal": (
                 f"Implement Milestone 1 for '{title}' ({genre}): {core_desc} "
-                "Create `scripts/game_state.gd` (extends Node, storing coins, level, score, unlocked_items, "
-                "upgrades, and offline JSON save_game()/load_game() at `user://save_v5.json`), "
+                "Create `scripts/game_state.gd` (extends Node, storing coins=500, current_level=1, score=0, "
+                "unlocked_items, upgrades, and offline JSON save_game()/load_game() at `user://save_v5.json`), "
                 "`scripts/core_gameplay.gd` (extends Node2D or Node3D implementing the complete playable loop, "
-                "vibrant custom-drawn/animated visuals, HUD, mobile touch buttons, win/lose signals, and active "
-                "`demo_tick(delta)` hook that visibly plays the game every second), and "
-                "`scripts/main.gd` (extends Node, instantiating `var game_state = load(\"res://scripts/game_state.gd\").new()` "
-                "and `add_child(game_state)`, NEVER calling static methods on `GameState`, and wiring "
-                "Splash -> Home -> Garage/Shop -> LevelSelect -> Gameplay -> Win/Lose)."
+                "vibrant neon visuals, animated HUD, mobile touch buttons, `level_completed(score, coins)` signal, "
+                "and `demo_tick(delta)` that actively plays a move every ~0.8s with visible animations, particle bursts, "
+                "and score gains), and `scripts/main.gd` (extends Node, with a strict `show_screen(screen_name: String)` "
+                "state machine that hides/disables ALL other screens via `.visible = false` so `core_gameplay` NEVER "
+                "overlaps Home, Shop, or Level Select!)."
             ),
         },
         {
@@ -364,8 +413,8 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/level_manager.gd", "data/levels.json"],
             "goal": (
                 f"Implement Milestone 2 for '{title}': Create `data/levels.json` with 10 distinct progressive "
-                "levels (level 1..10, unique name, color theme hex, target score/distance, difficulty multiplier, "
-                "coin reward) and `scripts/level_manager.gd` to load `res://data/levels.json` safely with built-in "
+                "levels (level 1..10, unique name, neon color theme hex, target_score 350..3000, difficulty multiplier, "
+                "coin_reward) and `scripts/level_manager.gd` to load `res://data/levels.json` safely with built-in "
                 "fallback and expose `get_level(idx: int) -> Dictionary` and `get_total_levels() -> int`."
             ),
         },
@@ -374,64 +423,82 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "title": "Animated Home, Garage/Shop, Upgrades & Offline Save",
             "target_files": ["scripts/shop_garage.gd"],
             "goal": (
-                f"Implement Milestone 3 for '{title}': Create `scripts/shop_garage.gd` (Control) displaying "
-                "5 original unlockable items (cars or neon block themes) with coin prices, 3 upgrade tracks "
-                "(max level 5) with escalating costs, buy/equip/upgrade buttons, animated preview card, and "
-                "persistence through the passed `game_state` Node instance (`user://save_v5.json`). Use ONLY valid "
+                f"Implement Milestone 3 for '{title}': Create `scripts/shop_garage.gd` (extends Control, full-rect "
+                "opaque dark-neon panel `#0C1026` so nothing bleeds through) displaying 5 original unlockable items "
+                "(cars or neon block themes) with coin prices, 3 upgrade tracks (max level 5) with escalating costs, "
+                "buy/equip/upgrade buttons, animated preview card, `buy_next_demo_upgrade()` helper for walkthrough, "
+                "and persistence through the passed `game_state` Node instance (`user://save_v5.json`). Use ONLY valid "
                 "Godot 4 Control presets (`PRESET_FULL_RECT`, `PRESET_TOP_WIDE`, `PRESET_BOTTOM_WIDE`, `PRESET_CENTER`) "
                 "and `create_tween()`."
             ),
         },
         {
             "id": "M4_VFX_AUDIO_POLISH",
-            "title": "Audio Manager (genny SFX + BGM) & VFX Integration",
+            "title": "Multi-Note Synthwave Audio Manager (genny SFX + BGM) & VFX",
             "target_files": ["scripts/audio_manager.gd"],
             "goal": (
                 f"Implement Milestone 4 for '{title}': Create `scripts/audio_manager.gd` (extends Node) that loads "
                 "imported WAV files from `res://assets/audio/sfx/` using `load(\"res://assets/audio/sfx/...\")` "
                 "(NEVER `AudioStreamWAV.load_from_file(\"res://...\")`!) on default `\"Master\"` bus (NEVER call "
-                "`AudioServer.add_bus()` or `AudioServer.set_bus_parent()`!). In `_ready()`, create a dedicated "
-                "looping BGM `AudioStreamPlayer` (set `volume_db = -4.0`, generate a rhythmic 2-second 16-bit PCM "
-                "`AudioStreamWAV` synth melody loop in memory as guaranteed fallback, connect `finished` -> `play()`, "
-                "and call `play()` immediately in `_ready()`) PLUS an SFX `AudioStreamPlayer` with `play_sfx(name: String)` "
-                "so PulseAudio ALWAYS records loud, continuous, pleasant game music & SFX (> -30 dB)."
+                "`AudioServer.add_bus()`). In `_ready()`, synthesize an upbeat 4-second multi-note arpeggiated "
+                "synthwave melody (`[261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 329.63, 293.66]` Hz notes with "
+                "envelope decay, NOT a flat low-frequency drone!) in a looping `AudioStreamWAV` (`volume_db = -8.0`) "
+                "and start `.play()` immediately, PLUS a multi-channel `play_sfx(name: String)` player for `click`, "
+                "`coin`, `place`, `clear`, `win`, `lose`, `boost`, `collision`."
             ),
         },
         {
             "id": "M5_ADMANAGER_WALKTHROUGH",
-            "title": "AdManager Hooks + E2E Walkthrough Automation",
+            "title": "AdManager Hooks + Full 246s Multi-Screen Walkthrough Automation",
             "target_files": ["scripts/ad_manager.gd", "scripts/main.gd"],
             "goal": (
                 f"Implement Milestone 5 for '{title}': Create `scripts/ad_manager.gd` (Node) with offline-safe "
                 "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and update `scripts/main.gd` "
                 "so it instantiates and `add_child()`s `game_state`, `level_manager`, `shop_garage`, `audio_manager`, "
-                "`core_gameplay`, and `ad_manager` via `load(\"res://scripts/...\").new()` (NEVER static calls on class names). "
-                "CRITICAL WALKTHROUGH BOT: When `OS.get_environment(\"SK_WALKTHROUGH_BOT\") == \"1\"`, `main.gd` MUST "
-                "actively animate and auto-tour every screen over 250 seconds: 0-6s Animated Splash -> 6-18s Animated Home -> "
-                "18-38s Garage/Shop (buy upgrades + play coin/click SFX) -> 38-50s Level Select -> 50-250s Active Live "
-                "Gameplay across Levels 1, 2, 3+ calling `core_gameplay.demo_tick(delta)` every frame, triggering visual "
-                "block placements/clears or car drifting/nitro, SFX chimes, particle bursts, and win/next-level transitions."
+                "`core_gameplay`, and `ad_manager` via `load(\"res://scripts/...\").new()`. "
+                "STRICT SCREEN ISOLATION: `show_screen(name)` MUST set `.visible = false` and `process_mode = Node.PROCESS_MODE_DISABLED` "
+                "on EVERY inactive screen (especially `core_gameplay` when on Splash/Home/Garage/LevelSelect!) so zero UI overlap occurs. "
+                "ACTIVE 246s WALKTHROUGH BOT (`OS.get_environment(\"SK_WALKTHROUGH_BOT\") == \"1\"`): "
+                "0-6s Animated Neon Splash (progress bar 0->100% + startup chime) -> "
+                "6-16s Animated Home Menu (pulsing neon title, coins/level HUD, PLAY/SHOP/LEVELS buttons) -> "
+                "16-34s Garage & Shop (visibly highlight items, buy 2 upgrades with `audio_manager.play_sfx(\"coin\")`, equip theme) -> "
+                "34-46s Level Select (10-level glowing grid, click Level 1 with click SFX) -> "
+                "46-246s Active Live Gameplay across Levels 1 -> Win Overlay (+fanfare SFX) -> Level 2 -> Win Overlay -> Level 3, "
+                "calling `core_gameplay.demo_tick(delta)` every frame with synced `place`/`clear`/`coin`/`win` SFX!"
             ),
         },
     ]
 
 
-def _apply_llm_file_bundle(tools: GodotAgentToolsV5, payload: Any) -> list[str]:
-    written: list[str] = []
-    if not isinstance(payload, dict):
-        return written
-    files = payload.get("files")
-    if isinstance(files, list):
-        for item in files:
-            if isinstance(item, dict) and item.get("path") and isinstance(item.get("content"), str):
-                tools.write_file(str(item["path"]), item["content"])
-                written.append(str(item["path"]))
-    elif isinstance(files, dict):
-        for rel, content in files.items():
-            if isinstance(content, str):
-                tools.write_file(str(rel), content)
-                written.append(str(rel))
-    return written
+def _generate_files_safe(
+    router: StudioRouterV5,
+    role: str,
+    prompt: str,
+    *,
+    fallback_role: str = "decision_router",
+    max_tokens: int = 8192,
+    max_wall_s: float = 85.0,
+) -> tuple[list[tuple[str, str]], str]:
+    """Generate code files using delimiter blocks (immune to JSON escaping errors) with fallback role."""
+    roles = [role] if role == fallback_role else [role, fallback_role]
+    last_err: Exception | None = None
+    for r in roles:
+        try:
+            raw, model_used = router.generate_with_backoff(
+                r,
+                prompt,
+                max_tokens=max_tokens,
+                max_wall_s=max_wall_s,
+            )
+            files = _extract_files_from_llm_text(raw)
+            if files:
+                return files, model_used
+            logger.warning("[AgentCoderV5] No file blocks extracted from role=%s model=%s (%d chars)", r, model_used, len(raw))
+        except Exception as exc:
+            last_err = exc
+            logger.warning("[AgentCoderV5] Generation failed on role=%s: %s", r, str(exc)[:200])
+    logger.warning("[AgentCoderV5] All roles failed to return file blocks: %s", last_err)
+    return [], "failed"
 
 
 def build_game_iteratively_v5(
@@ -451,6 +518,15 @@ def build_game_iteratively_v5(
 
     _write_base_project_skeleton(tools, game_id=game_id, title=title, genre=genre)
     _git_checkpoint(game_dir, f"init: bootstrap Godot 4.8 project skeleton for {game_id}")
+
+    format_instructions = (
+        "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
+        "Output each complete file wrapped in exact delimiters:\n"
+        "<<<FILE:scripts/example.gd>>>\n"
+        "extends Node\n"
+        "...\n"
+        "<<<END_FILE>>>\n"
+    )
 
     milestone_results: list[dict[str, Any]] = []
     for spec in _milestone_specs(title, genre):
@@ -478,23 +554,15 @@ def build_game_iteratively_v5(
             "- NEVER call `add_child(tween)` (use `create_tween()`).\n"
             "- NEVER use `Control.PRESET_TOP` (use `PRESET_TOP_WIDE` / `PRESET_FULL_RECT`).\n"
             "- NEVER call `AudioServer.add_bus()` or `AudioServer.set_bus_parent()` (use `\"Master\"` bus).\n"
-            "- NEVER pass `res://` directly to `AudioStreamWAV.load_from_file()` — use `load(\"res://...\")` or procedural `AudioStreamWAV` PCM buffer.\n"
-            'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
+            "- NEVER pass `res://` directly to `AudioStreamWAV.load_from_file()` — use `load(\"res://...\")` or procedural `AudioStreamWAV`.\n"
+            f"{format_instructions}"
         )
 
         written_files: list[str] = []
-        model_used = ""
-        try:
-            data, model_used = router.generate_json_safe(
-                "godot_coder",
-                prompt,
-                schema_hint='{"files": [{"path": "scripts/example.gd", "content": "extends Node\\n"}]}',
-                max_tokens=6144,
-                max_wall_s=75.0,
-            )
-            written_files = _apply_llm_file_bundle(tools, data)
-        except Exception as exc:
-            logger.warning("[AgentCoderV5] %s initial generation error: %s", m_id, exc)
+        files_out, model_used = _generate_files_safe(router, "godot_coder", prompt, fallback_role="decision_router")
+        for rel, content in files_out:
+            tools.write_file(rel, content)
+            written_files.append(rel)
 
         check = tools.run_godot_check(milestone_id=m_id)
         fix_rounds = 0
@@ -515,29 +583,27 @@ def build_game_iteratively_v5(
                 f"Exact Godot Errors with File & Line Numbers:\n{err_summary}\n\n"
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
                 f"{json.dumps(broken_context)[:18000]}\n\n"
-                "Fix EVERY syntax, parse, type, class/instance, audio, and API error across ALL broken files above so "
+                "Fix EVERY syntax, parse, type, class/instance, screen-isolation, audio, and API error across ALL broken files above so "
                 "`godot --headless --check-only --script` AND `--quit-after 30` exit 0 with ZERO SCRIPT ERRORs.\n"
                 "CRITICAL REMINDERS:\n"
                 "- GDScript comments use `#`, NEVER `//`!\n"
                 "- NEVER call non-static methods/properties on a class name — always instantiate `load(\"res://scripts/...\").new()`.\n"
                 "- NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
-                "- AudioManager MUST start looping BGM via `AudioStreamPlayer.play()` in `_ready()` using `load(\"res://...\")` or procedural `AudioStreamWAV`.\n"
                 "- Return COMPLETE, valid, clean GDScript file contents (no line-number prefixes) for every file you fix.\n"
-                'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
+                f"{format_instructions}"
             )
-            try:
-                fix_data, fix_model = router.generate_json_safe(
-                    repair_role,
-                    fix_prompt,
-                    schema_hint='{"files": [{"path": "scripts/...", "content": "..."}]}',
-                    fallback_role=repair_fallback,
-                    max_tokens=8192,
-                    max_wall_s=85.0,
-                )
-                model_used = f"{model_used}->{fix_model}"
-                written_files.extend(_apply_llm_file_bundle(tools, fix_data))
-            except Exception as exc:
-                logger.warning("[AgentCoderV5] %s repair round %d failed: %s", m_id, fix_rounds, exc)
+            fix_files, fix_model = _generate_files_safe(
+                router,
+                repair_role,
+                fix_prompt,
+                fallback_role=repair_fallback,
+                max_tokens=8192,
+                max_wall_s=85.0,
+            )
+            model_used = f"{model_used}->{fix_model}"
+            for rel, content in fix_files:
+                tools.write_file(rel, content)
+                written_files.append(rel)
             check = tools.run_godot_check(milestone_id=m_id)
 
         if check["ok"]:
@@ -584,38 +650,66 @@ def repair_from_qa_defects(
     defects: list[str],
     router: StudioRouterV5 | None = None,
 ) -> dict[str, Any]:
-    """Iteratively patch a Godot 4.8 project based on Native Video+Audio QA or recording defects."""
+    """Iteratively patch a Godot 4.8 project based on Native Video+Audio QA or recording defects (JSON-crash-free)."""
     router = router or StudioRouterV5()
     godot_bin, _ = _ensure_godot_and_templates()
     tools = GodotAgentToolsV5(game_dir, godot_bin, router)
-    scripts = [f for f in tools.list_files("scripts") if f.endswith(".gd")]
-    context = {f: tools.read_file_numbered(f, max_chars=4500) for f in scripts[:6]}
+    target_scripts = [
+        f for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/audio_manager.gd", "scripts/shop_garage.gd")
+        if (game_dir / f).is_file()
+    ]
+    context = {f: tools.read_file_numbered(f, max_chars=4500) for f in target_scripts}
 
     prompt = (
-        f"Native Video+Audio QA / Walkthrough Recorder flagged critical defects in '{game_title}':\n"
+        f"Native Video+Audio QA flagged critical defects in '{game_title}':\n"
         f"{json.dumps(defects, ensure_ascii=False)}\n\n"
         f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{json.dumps(context)[:16000]}\n\n"
-        "Upgrade the Godot 4.8 scripts to permanently fix every defect:\n"
-        "- If audio was silent (-91 dB): ensure `scripts/audio_manager.gd` creates an `AudioStreamPlayer` on `\"Master\"` bus "
-        "with a procedural 16-bit PCM `AudioStreamWAV` synth melody loop (volume_db = -4.0) + `load(\"res://assets/audio/sfx/...\")`, "
-        "calls `.play()` in `_ready()`, and is instantiated + `add_child()`ed in `scripts/main.gd`.\n"
-        "- If video was static/small: ensure `scripts/main.gd` actively animates and runs `SK_WALKTHROUGH_BOT=1` tour across "
-        "Splash -> Home -> Shop -> Level Select -> active Gameplay (`core_gameplay.demo_tick(delta)`).\n"
-        "- Keep `SCRIPT ERROR = 0`.\n"
-        'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
+        "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
+        "1. SCREEN ISOLATION: `main.gd` MUST have `show_screen(name)` that sets `.visible = false` and "
+        "`process_mode = Node.PROCESS_MODE_DISABLED` on ALL inactive screens (especially hiding `core_gameplay` during Splash/Home/Garage/LevelSelect).\n"
+        "2. LIVE 246s WALKTHROUGH: When `SK_WALKTHROUGH_BOT == \"1\"`, `main.gd` MUST smoothly transition: "
+        "Splash (0-6s) -> Home (6-16s) -> Garage/Shop (16-34s, buy 2 upgrades + coin SFX) -> Level Select (34-46s) -> "
+        "Active Gameplay Levels 1, 2, 3+ (46-246s, calling `core_gameplay.demo_tick(delta)` every frame so pieces move, clear lines, burst particles, and trigger Win overlays).\n"
+        "3. VISUAL POLISH: Rich dark midnight-navy neon background (`#0A0D1E`), glowing `StyleBoxFlat` cards, crisp HUD, zero flat grey placeholders.\n"
+        "4. AUDIO POLISH: Upbeat multi-note synthwave melody BGM (NOT a flat low drone!) + synced `click`/`coin`/`place`/`clear`/`win` SFX.\n"
+        "5. Keep `SCRIPT ERROR = 0`.\n\n"
+        "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
+        "<<<FILE:scripts/main.gd>>>\n...\n<<<END_FILE>>>\n"
     )
-    data, model_used = router.generate_json_safe(
+    files_out, model_used = _generate_files_safe(
+        router,
         "decision_router",
         prompt,
         fallback_role="godot_coder",
         max_tokens=8192,
         max_wall_s=85.0,
     )
-    written = _apply_llm_file_bundle(tools, data)
+    written: list[str] = []
+    for rel, content in files_out:
+        tools.write_file(rel, content)
+        written.append(rel)
+
     check = tools.run_godot_check(milestone_id="M5_ADMANAGER_WALKTHROUGH")
+    # If QA patch introduced a syntax slip, run up to 2 quick compile-fix rounds
+    for _ in range(2):
+        if check["ok"]:
+            break
+        err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-10:])
+        broken = {f: tools.read_file_numbered(f, max_chars=6000) for f in (check.get("broken_files") or target_scripts) if tools.read_file(f)}
+        fix_p = (
+            f"Fix these Godot 4.8 compile errors after QA patch:\n{err_summary}\n\n"
+            f"Files:\n{json.dumps(broken)[:14000]}\n\n"
+            "Output ONLY fixed files using `<<<FILE:scripts/...>>>\n...\n<<<END_FILE>>>`."
+        )
+        fix_files, _ = _generate_files_safe(router, "decision_router", fix_p, fallback_role="godot_coder", max_tokens=8192, max_wall_s=75.0)
+        for rel, content in fix_files:
+            tools.write_file(rel, content)
+            written.append(rel)
+        check = tools.run_godot_check(milestone_id="M5_ADMANAGER_WALKTHROUGH")
+
     if check["ok"]:
         _git_checkpoint(game_dir, f"qa-fix: addressed {len(defects)} Video/Audio QA defects")
-    return {"status": "PASS" if check["ok"] else "FAIL", "model_used": model_used, "written": written, "check": check}
+    return {"status": "PASS" if check["ok"] else "FAIL", "model_used": model_used, "written": sorted(set(written)), "check": check}
 
 
 def run_v5_upg4_self_test(out_dir: str = "stage4_5_outputs") -> dict[str, Any]:
