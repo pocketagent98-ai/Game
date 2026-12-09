@@ -58,7 +58,8 @@
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 0
+      "retries": 1,
+      "last_error_fixed": "Per-script --check-only across all .gd files + include error-referenced scripts in agent_coder_v5.py repair loop + Godot 4.8 API guardrails (no add_child(tween), no PRESET_TOP, no AudioServer.add_bus)"
     },
     {
       "id": "V5-GAME-2",
