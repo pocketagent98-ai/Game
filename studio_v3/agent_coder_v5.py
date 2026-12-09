@@ -4,18 +4,16 @@ Replaces hardcoded demo templates with a real LLM-driven iterative coding agent:
 - 4 Lean Tools: `read_file`, `write_file`, `list_files`, `run_godot_check`
 - Godot-Only Smart Skill Router (max 2-3 Godot 4.8 skills per call; blocks Unity/Unreal/Roblox)
 - 5 Progressive Milestones:
-  1. Playable Core Loop + Mobile Touch Controls + Strict Screen Isolation Architecture
+  1. Playable Core Loop + Mobile Touch Controls + Strict Screen Isolation Architecture (1280x720 full-bleed)
   2. 10 Progressive Levels + Difficulty/Reward Curve
   3. Animated Home, Garage/Shop, Upgrade Economy & Offline Save (`user://save_v5.json`)
-  4. VFX (`maneki-vfx` shaders), Lighting/Clearcoat & Multi-Note Audio Integration (`genny` SFX + Synthwave BGM)
+  4. VFX (`maneki-vfx` shaders), Lighting/Clearcoat & Looping Multi-Note Audio (`genny` SFX + Synthwave BGM)
   5. AdManager Hooks, Active 246s Walkthrough Bot & Visual Polish
-- Uses robust `<<<FILE:path>>>...<<<END_FILE>>>` delimiter parsing (with JSON fallback) so large GDScript
-  files with quotes/escapes NEVER fail with `JSONDecodeError`.
-- Pure-code scene safety: enforces programmatic node creation (`var x := VBoxContainer.new(); add_child(x)`)
-  and blocks `@onready var x = $Child` / `get_node(...)` crashes on `.new()`-instantiated scripts.
-- After each milestone: real `godot --headless --check-only --script` across EVERY `.gd` file,
-  headless boot (`--quit-after 30`), PLUS a fast headless runtime walkthrough smoke test
-  (`SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180`) on M5.
+- Uses robust `<<<FILE:path>>>...<<<END_FILE>>>` delimiter parsing (with JSON fallback) + `generate_strong_code()`.
+- Pure-code scene safety: enforces programmatic node creation (`var x := VBoxContainer.new(); add_child(x)`),
+  blocks `@onready var x = $Child` / `get_node(...)`, enforces `LOOP_FORWARD` + `loop_end` on procedural BGM,
+  and verifies REAL screen transitions (`HOME` -> `SHOP` -> `LEVEL_SELECT` -> `GAMEPLAY` + `DEMO_MOVE`) in the
+  M5 fast headless walkthrough smoke test BEFORE the 4-minute recording!
 """
 
 from __future__ import annotations
@@ -46,26 +44,32 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
     ),
     "godot4_mobile_touch_ui": (
-        "Build vibrant dark-neon mobile CanvasLayer UI programmatically in `_ready()` (NEVER `@onready $Node`!), "
-        "rich `#0A0D1E` midnight navy backdrop (NEVER flat grey!), `Control.PRESET_FULL_RECT`, `Control.PRESET_TOP_WIDE`, "
-        "`Control.PRESET_BOTTOM_WIDE`, `Control.PRESET_CENTER` (NEVER `PRESET_TOP`), glowing `StyleBoxFlat` rounded cards "
-        "with cyan/magenta/gold borders, large touch buttons (min 64px height), and strict single-active-screen isolation."
+        "Build vibrant dark-neon 1280x720 CanvasLayer UI programmatically in `_ready()` (NEVER `@onready $Node`!). "
+        "Mount ALL Control screens inside a `CanvasLayer` with explicit `size = Vector2(1280, 720)` and "
+        "`set_anchors_preset(Control.PRESET_FULL_RECT)` so Controls NEVER collapse to (0,0) under a Node root! "
+        "Use rich `#0A0D1E` midnight navy backdrop (NEVER flat grey or black!), glowing `StyleBoxFlat` rounded cards "
+        "with cyan/magenta/gold borders, large touch buttons (min 56px height), and strict single-active-screen isolation."
     ),
     "godot4_3d_lighting_pbr": (
         "Use `WorldEnvironment` with `Environment` (ACES tonemap, subtle glow), `DirectionalLight3D` "
         "with soft shadows, `StandardMaterial3D` with `metallic`, `roughness`, `clearcoat_enabled = true`."
     ),
     "godot4_2d_puzzle_grid": (
-        "Build crisp 8x8 glowing neon grid board centered cleanly in viewport, 3 vibrant polyomino pieces in bottom "
-        "tray, smooth placement highlight, row & column clear with glowing flash, combo multiplier popups, "
-        "surge fever meter, and `CPUParticles2D` bursts on every placement & clear."
+        "Build a full-viewport 1280x720 cyberpunk puzzle scene: deep animated `#0A0D1E` neon backdrop filling "
+        "`Rect2(0, 0, 1280, 720)`, crisp centered 8x8 glowing neon grid board (`cell_size = 56`, board `448x448` "
+        "drawn via `_draw()` + beveled glowing tiles at `origin = Vector2(360, 118)`), 3 vibrant glowing polyomino "
+        "pieces in a styled right-side tray (`x = 870..1230`), top HUD bar (`Level`, `Score / Target`, `Coins`, "
+        "`Combo`, `Surge Meter`), animated placement highlight, row/column clear flash, floating `+100 COMBO!` "
+        "popups, and `CPUParticles2D` bursts on every placement & clear. Call `queue_redraw()` on every state change!"
     ),
     "godot4_audio_bus_sfx": (
         "Load imported `.wav` files with `load(\"res://assets/audio/sfx/...\")` (NEVER pass raw `res://` to "
         "`AudioStreamWAV.load_from_file()`!). Use `AudioStreamPlayer` on `bus = \"Master\"` (NEVER `AudioServer.add_bus()`). "
-        "In `_ready()`, synthesize an upbeat multi-note arpeggiated synthwave melody (8-note major/pentatonic chord "
-        "progression at 440-880Hz, NOT a flat low-frequency drone!) in a looping `AudioStreamWAV` at `volume_db = -8.0` "
-        "AND play bright synced SFX (`sfx_ui_click`, `sfx_coin`, `sfx_block_place`, `sfx_line_clear`, `sfx_win_fanfare`, "
+        "In `_ready()`, synthesize an upbeat 4-second multi-note arpeggiated synthwave melody (8-note chord progression "
+        "at 261-523Hz, NOT a flat drone!) in an `AudioStreamWAV` AND YOU MUST SET BOTH "
+        "`bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count` "
+        "(otherwise Godot 4 stops playback after 4 seconds!) at `volume_db = -8.0`, then call `.play()`, PLUS play "
+        "bright synced SFX (`sfx_ui_click`, `sfx_coin`, `sfx_block_place`, `sfx_line_clear`, `sfx_win_fanfare`, "
         "`sfx_nitro_boost`) on every UI click, purchase, move, and win."
     ),
     "godot4_offline_save_json": (
@@ -184,7 +188,7 @@ class GodotAgentToolsV5:
         return f"WROTE {rel_path} ({len(content)} chars)"
 
     def run_godot_check(self, milestone_id: str = "") -> dict[str, Any]:
-        """Run real Godot 4.8 headless import + per-script `--check-only` + boot check + M5 fast walkthrough smoke test."""
+        """Run real Godot 4.8 headless import + per-script `--check-only` + boot check + M5 walkthrough smoke test."""
         subprocess.run(
             [str(self.godot_bin), "--headless", "--path", str(self.project_dir), "--import"],
             capture_output=True,
@@ -236,6 +240,7 @@ class GodotAgentToolsV5:
         combined_logs.append((proc.stdout or "") + "\n" + (proc.stderr or ""))
 
         smoke_rc = 0
+        smoke_output = ""
         if milestone_id == "M5_ADMANAGER_WALKTHROUGH":
             smoke_env = os.environ.copy()
             smoke_env["SK_WALKTHROUGH_BOT"] = "1"
@@ -249,7 +254,7 @@ class GodotAgentToolsV5:
                     "--path",
                     str(self.project_dir),
                     "--quit-after",
-                    "180",
+                    "240",
                 ],
                 env=smoke_env,
                 capture_output=True,
@@ -258,9 +263,8 @@ class GodotAgentToolsV5:
                 check=False,
             )
             smoke_rc = smoke_proc.returncode
-            combined_logs.append(
-                "[walkthrough-fast-smoke]\n" + (smoke_proc.stdout or "") + "\n" + (smoke_proc.stderr or "")
-            )
+            smoke_output = (smoke_proc.stdout or "") + "\n" + (smoke_proc.stderr or "")
+            combined_logs.append("[walkthrough-fast-smoke]\n" + smoke_output)
 
         combined = "\n".join(combined_logs)
 
@@ -313,7 +317,7 @@ class GodotAgentToolsV5:
                 if rel_gd not in broken_files:
                     broken_files.append(rel_gd)
 
-        # Contract checks for M4 (real audio playback) & M5 (walkthrough bot + screen isolation + audio wiring)
+        # Contract checks for M4 (looping AudioStreamWAV BGM + real audio playback) & M5
         if milestone_id in ("M4_VFX_AUDIO_POLISH", "M5_ADMANAGER_WALKTHROUGH"):
             audio_src = self.read_file("scripts/audio_manager.gd", max_chars=12000)
             if audio_src:
@@ -331,9 +335,16 @@ class GodotAgentToolsV5:
                     )
                     if "scripts/audio_manager.gd" not in broken_files:
                         broken_files.append("scripts/audio_manager.gd")
+                if "LOOP_FORWARD" not in audio_src or "loop_end" not in audio_src:
+                    script_error_count += 1
+                    error_with_loc.append(
+                        "CONTRACT ERROR: scripts/audio_manager.gd MUST set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count` so BGM loops continuously across the entire 246s walkthrough instead of stopping after 4 seconds!"
+                    )
+                    if "scripts/audio_manager.gd" not in broken_files:
+                        broken_files.append("scripts/audio_manager.gd")
 
         if milestone_id == "M5_ADMANAGER_WALKTHROUGH":
-            main_src = self.read_file("scripts/main.gd", max_chars=14000)
+            main_src = self.read_file("scripts/main.gd", max_chars=16000)
             if main_src:
                 if "SK_WALKTHROUGH_BOT" not in main_src:
                     script_error_count += 1
@@ -345,7 +356,7 @@ class GodotAgentToolsV5:
                 if "SK_WALKTHROUGH_FAST_SMOKE" not in main_src:
                     script_error_count += 1
                     error_with_loc.append(
-                        "CONTRACT ERROR: scripts/main.gd missing `SK_WALKTHROUGH_FAST_SMOKE` fast-transition multiplier (e.g. `var speed_scale = 20.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`) so runtime smoke test exercises Gameplay in 3s!"
+                        "CONTRACT ERROR: scripts/main.gd missing `SK_WALKTHROUGH_FAST_SMOKE` fast-transition multiplier (`var bot_speed = 25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`) so runtime smoke test exercises ALL screens + Gameplay!"
                     )
                     if "scripts/main.gd" not in broken_files:
                         broken_files.append("scripts/main.gd")
@@ -363,6 +374,33 @@ class GodotAgentToolsV5:
                     )
                     if "scripts/main.gd" not in broken_files:
                         broken_files.append("scripts/main.gd")
+
+            # Runtime verification: prove Splash -> Home -> Shop -> Level Select -> Gameplay + DEMO_MOVE actually ran!
+            smoke_upper = smoke_output.upper()
+            missing_transitions: list[str] = []
+            if "[WALKTHROUGH] SCREEN=HOME" not in smoke_upper:
+                missing_transitions.append("[WALKTHROUGH] SCREEN=HOME")
+            if "[WALKTHROUGH] SCREEN=SHOP" not in smoke_upper and "[WALKTHROUGH] SCREEN=GARAGE" not in smoke_upper:
+                missing_transitions.append("[WALKTHROUGH] SCREEN=SHOP")
+            if "[WALKTHROUGH] SCREEN=LEVEL_SELECT" not in smoke_upper:
+                missing_transitions.append("[WALKTHROUGH] SCREEN=LEVEL_SELECT")
+            if "[WALKTHROUGH] SCREEN=GAMEPLAY" not in smoke_upper:
+                missing_transitions.append("[WALKTHROUGH] SCREEN=GAMEPLAY")
+            if "[WALKTHROUGH] DEMO_MOVE" not in smoke_upper:
+                missing_transitions.append("[WALKTHROUGH] DEMO_MOVE")
+            if missing_transitions:
+                script_error_count += 1
+                error_with_loc.append(
+                    "CONTRACT ERROR: M5 fast walkthrough smoke test did NOT execute all required screens/gameplay moves! "
+                    f"Missing runtime log markers: {missing_transitions}. "
+                    "Ensure `main.gd` prints `[WALKTHROUGH] SCREEN=HOME/SHOP/LEVEL_SELECT/GAMEPLAY` inside `show_screen()` "
+                    "and advances `bot_timer += delta * (25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0)` "
+                    "through 0-6s Splash -> 6-16s Home -> 16-34s Shop -> 34-46s Level Select -> 46-246s Gameplay, "
+                    "AND `core_gameplay.gd` prints `[WALKTHROUGH] DEMO_MOVE` when placing a block/driving in `demo_tick(delta)`!"
+                )
+                for f in ("scripts/main.gd", "scripts/core_gameplay.gd"):
+                    if f not in broken_files:
+                        broken_files.append(f)
 
         ok = proc.returncode == 0 and smoke_rc == 0 and script_error_count == 0
         return {
@@ -395,10 +433,9 @@ def _write_base_project_skeleton(
     title: str,
     genre: str,
 ) -> None:
-    """Bootstrap minimal valid Godot 4.8 project.godot, shaders, SFX, and main scene container."""
-    is_3d = "racing" in genre.lower() or "3d" in genre.lower()
-    win_w, win_h = (1280, 720) if is_3d else (720, 1280)
-    orient = "landscape" if is_3d else "portrait"
+    """Bootstrap full-bleed 1280x720 Godot 4.8 project.godot, shaders, SFX, and main scene container."""
+    win_w, win_h = 1280, 720
+    orient = "landscape"
 
     project_godot = (
         "; Engine configuration file.\n"
@@ -411,7 +448,7 @@ def _write_base_project_skeleton(
         f"window/size/viewport_width={win_w}\n"
         f"window/size/viewport_height={win_h}\n"
         'window/stretch/mode="canvas_items"\n'
-        'window/stretch/aspect="keep"\n'
+        'window/stretch/aspect="expand"\n'
         f'window/handheld/orientation="{orient}"\n\n'
         "[rendering]\n"
         'renderer/rendering_method="gl_compatibility"\n'
@@ -442,20 +479,23 @@ def _select_skill_context(router: StudioRouterV5, milestone_desc: str) -> tuple[
 def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
     is_racing = "racing" in genre.lower() or "drift" in genre.lower()
     core_desc = (
-        "3D Arcade Highway Drift Racing: Camera3D chase cam, WorldEnvironment + DirectionalLight3D, "
+        "3D Arcade Highway Drift Racing (1280x720 landscape): Camera3D chase cam, WorldEnvironment + DirectionalLight3D, "
         "scrolling neon highway road with guardrails & speedlines, sculpted multi-part player car (chassis, cabin, "
         "4 rotating wheels, glowing headlights/taillights), AI traffic vehicles, drift physics, nitro boost flame, "
-        "coin pickups, speed/score/level HUD, and mobile touch steer/drift/nitro controls."
+        "coin pickups, speed/score/level HUD inside a CanvasLayer, and mobile touch steer/drift/nitro controls."
         if is_racing
-        else "2D Neon Block Surge Puzzle: Deep midnight-navy glowing cyberpunk backdrop (`#0A0D1E`), centered 8x8 "
-        "neon grid board with beveled glowing cells, 3 colorful polyomino block pieces in bottom tray, live "
-        "placement preview & animations, row/column clear flash + `CPUParticles2D` bursts + floating `+100 COMBO!` "
-        "labels, surge fever meter, top HUD (Level, Score/Target, Coins, Combo), and mobile touch controls."
+        else "2D Neon Block Surge Puzzle (full-bleed 1280x720 viewport): Deep midnight-navy glowing cyberpunk backdrop "
+        "drawn across the entire `1280x720` screen (`#0A0D1E` with subtle animated neon grid lines), a crisp centered "
+        "8x8 glowing neon board (`cell_size = 56`, `board_origin = Vector2(360, 118)`, beveled glowing cells with cyan/"
+        "magenta/gold/emerald colors drawn in `_draw()`), 3 colorful polyomino block pieces in a glowing right-hand tray "
+        "(`x = 870..1230`), live placement highlight & animated ghost preview, row/column clear flash + `CPUParticles2D` "
+        "bursts + floating `+100 COMBO!` labels, surge fever meter bar, crisp top HUD (`Level`, `Score / Target`, "
+        "`Coins`, `Combo`) in a `CanvasLayer`, and full touch/mouse drag-or-tap controls."
     )
     return [
         {
             "id": "M1_CORE_LOOP",
-            "title": "Playable Core Loop + Strict Screen Isolation + Mobile Touch Controls",
+            "title": "Playable Core Loop + Full-Bleed 1280x720 CanvasLayer UI + Screen Isolation",
             "target_files": ["scripts/game_state.gd", "scripts/core_gameplay.gd", "scripts/main.gd"],
             "goal": (
                 f"Implement Milestone 1 for '{title}' ({genre}): {core_desc} "
@@ -463,10 +503,14 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "unlocked_items, upgrades, and offline JSON save_game()/load_game() at `user://save_v5.json`), "
                 "`scripts/core_gameplay.gd` (extends Node2D or Node3D MUST explicitly declare `var current_level: int = 1`, "
                 "`signal level_completed(score: int, coins: int)`, `func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void`, "
-                "and `func demo_tick(delta: float) -> void` that actively plays a move every ~0.8s with visible animations, "
-                "particle bursts, and score gains — build ALL child nodes programmatically in `_ready()`, NEVER `@onready $Child`!), "
-                "and `scripts/main.gd` (extends Node, with a strict `show_screen(screen_name: String)` state machine that "
-                "guards `if is_instance_valid(scr):` and hides/disables ALL other screens via `.visible = false` so `core_gameplay` "
+                "and `func demo_tick(delta: float) -> void` that actively places a piece / advances gameplay every ~0.8s with "
+                "visible board updates via `queue_redraw()`, particle bursts, floating score popups, score gains, AND prints "
+                "`print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))` on each move — build ALL child nodes programmatically "
+                "in `_ready()`, NEVER `@onready $Child`, NEVER render a blank black screen!), "
+                "and `scripts/main.gd` (extends Node, creating a `CanvasLayer` `ui_layer` for ALL Control screens with "
+                "explicit `size = Vector2(1280, 720)` and `PRESET_FULL_RECT`, plus a strict `show_screen(screen_name: String)` "
+                "state machine that prints `print(\"[WALKTHROUGH] SCREEN=\" + screen_name.to_upper())`, guards "
+                "`if is_instance_valid(scr):`, and hides/disables ALL other screens via `.visible = false` so `core_gameplay` "
                 "NEVER overlaps Home, Shop, or Level Select!)."
             ),
         },
@@ -487,18 +531,18 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/shop_garage.gd"],
             "goal": (
                 f"Implement Milestone 3 for '{title}': Create `scripts/shop_garage.gd` (extends Control, full-rect "
-                "opaque dark-neon panel `#0C1026` built 100% programmatically in `_ready()` with `.new()` + `add_child()` — "
-                "NEVER use `@onready var x = $Child` or `get_node(...)`!) displaying 5 original unlockable items "
-                "(cars or neon block themes) with coin prices, 3 upgrade tracks (max level 5) with escalating costs, "
-                "buy/equip/upgrade buttons, animated preview card, `buy_next_demo_upgrade()` helper for walkthrough, "
-                "and persistence through the passed `game_state` Node instance (`user://save_v5.json`). Use ONLY valid "
-                "Godot 4 Control presets (`PRESET_FULL_RECT`, `PRESET_TOP_WIDE`, `PRESET_BOTTOM_WIDE`, `PRESET_CENTER`) "
-                "and `create_tween()`."
+                "`size = Vector2(1280, 720)` opaque dark-neon panel `#0C1026` built 100% programmatically in `_ready()` "
+                "with `.new()` + `add_child()` — NEVER use `@onready var x = $Child` or `get_node(...)`!) displaying "
+                "5 original unlockable items (cars or neon block themes) with coin prices, 3 upgrade tracks (max level 5) "
+                "with escalating costs, buy/equip/upgrade buttons, animated preview card, `buy_next_demo_upgrade()` helper "
+                "for walkthrough, and persistence through the passed `game_state` Node instance (`user://save_v5.json`). "
+                "Use ONLY valid Godot 4 Control presets (`PRESET_FULL_RECT`, `PRESET_TOP_WIDE`, `PRESET_BOTTOM_WIDE`, "
+                "`PRESET_CENTER`) and `create_tween()`."
             ),
         },
         {
             "id": "M4_VFX_AUDIO_POLISH",
-            "title": "Multi-Note Synthwave Audio Manager (genny SFX + BGM) & VFX",
+            "title": "Continuous Looping Multi-Note Synthwave Audio Manager (genny SFX + BGM) & VFX",
             "target_files": ["scripts/audio_manager.gd"],
             "goal": (
                 f"Implement Milestone 4 for '{title}': Create `scripts/audio_manager.gd` (extends Node) that loads "
@@ -506,9 +550,11 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "(NEVER `AudioStreamWAV.load_from_file(\"res://...\")`!) on default `\"Master\"` bus (NEVER call "
                 "`AudioServer.add_bus()`). In `_ready()`, synthesize an upbeat 4-second multi-note arpeggiated "
                 "synthwave melody (`[261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 329.63, 293.66]` Hz notes with "
-                "envelope decay, NOT a flat low-frequency drone!) in a looping `AudioStreamWAV` (`volume_db = -8.0`) "
-                "and start `.play()` immediately, PLUS a multi-channel `play_sfx(name: String)` player for `click`, "
-                "`coin`, `place`, `clear`, `win`, `lose`, `boost`, `collision`."
+                "warm synth harmonics & bass pulse, NOT a flat low-frequency drone!) in an `AudioStreamWAV` AND YOU MUST "
+                "SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count` "
+                "so the BGM loops seamlessly for the entire 4-minute video at `volume_db = -8.0` and starts `.play()` "
+                "immediately, PLUS a multi-channel `play_sfx(name: String)` player for `click`, `coin`, `place`, "
+                "`clear`, `win`, `lose`, `boost`, `collision`."
             ),
         },
         {
@@ -518,22 +564,24 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "goal": (
                 f"Implement Milestone 5 for '{title}': Create `scripts/ad_manager.gd` (Node) with offline-safe "
                 "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and update `scripts/main.gd` "
-                "so it instantiates and `add_child()`s `game_state`, `level_manager`, `shop_garage`, `audio_manager`, "
-                "`core_gameplay`, and `ad_manager` via `load(\"res://scripts/...\").new()`. "
+                "so it instantiates and `add_child()`s `game_state`, `level_manager`, `audio_manager`, `ad_manager`, "
+                "`core_gameplay` (under root), AND a `CanvasLayer` `ui_layer` holding ALL Control screens (`splash_screen`, "
+                "`home_screen`, `shop_garage`, `level_select_screen`, `win_overlay`) with explicit `size = Vector2(1280, 720)`! "
                 "PURE-CODE SAFETY: NEVER use `@onready $Child` or `get_node(...)`; create every screen container in `_ready()` "
                 "and guard every `.visible = ...` with `if is_instance_valid(node):`! "
-                "SAFE API CONTRACT: Only call methods/properties that exist on `core_gameplay` (use `if core_gameplay.has_method(\"start_level\"): core_gameplay.start_level(lvl, lvl_data)` and NEVER assign undeclared properties!). "
-                "STRICT SCREEN ISOLATION: `show_screen(name)` MUST set `.visible = false` and `process_mode = Node.PROCESS_MODE_DISABLED` "
-                "on EVERY inactive screen (especially `core_gameplay` when on Splash/Home/Garage/LevelSelect!) so zero UI overlap occurs. "
+                "SAFE API CONTRACT: Only call methods/properties that exist on `core_gameplay` (use `if core_gameplay.has_method(\"start_level\"): core_gameplay.start_level(lvl, lvl_data)`). "
+                "STRICT SCREEN ISOLATION: `show_screen(name)` MUST print `print(\"[WALKTHROUGH] SCREEN=\" + name.to_upper())`, "
+                "set `.visible = false` and `process_mode = Node.PROCESS_MODE_DISABLED` on EVERY inactive screen, and set "
+                "`core_gameplay.visible = true` + `core_gameplay.process_mode = Node.PROCESS_MODE_INHERIT` when `name == \"GAMEPLAY\"`! "
                 "ACTIVE 246s WALKTHROUGH BOT (`OS.get_environment(\"SK_WALKTHROUGH_BOT\") == \"1\"`): "
-                "Support `var bot_speed: float = 20.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0` "
-                "multiplying `bot_timer += delta * bot_speed` so fast headless smoke testing exercises ALL screens + gameplay in 3s! "
-                "Normal timeline: 0-6s Animated Neon Splash (progress bar 0->100% + startup chime) -> "
-                "6-16s Animated Home Menu (pulsing neon title, coins/level HUD, PLAY/SHOP/LEVELS buttons) -> "
-                "16-34s Garage & Shop (visibly highlight items, buy 2 upgrades with `audio_manager.play_sfx(\"coin\")`, equip theme) -> "
-                "34-46s Level Select (10-level glowing grid, click Level 1 with click SFX) -> "
-                "46-246s Active Live Gameplay across Levels 1 -> Win Overlay (+fanfare SFX) -> Level 2 -> Win Overlay -> Level 3, "
-                "calling `core_gameplay.demo_tick(delta)` every frame with synced `place`/`clear`/`coin`/`win` SFX!"
+                "Support `var bot_speed: float = 25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0` "
+                "multiplying `bot_timer += delta * bot_speed` so fast headless smoke testing exercises ALL screens + gameplay! "
+                "Normal timeline: 0-6s Animated Neon Splash (`SCREEN=SPLASH`, progress bar 0->100% + startup chime) -> "
+                "6-16s Animated Home Menu (`SCREEN=HOME`, pulsing neon title, coins/level HUD, PLAY/SHOP/LEVELS buttons) -> "
+                "16-34s Garage & Shop (`SCREEN=SHOP`, visibly highlight items, call `shop_garage.buy_next_demo_upgrade()` twice with `audio_manager.play_sfx(\"coin\")`) -> "
+                "34-46s Level Select (`SCREEN=LEVEL_SELECT`, 10-level glowing grid, click Level 1 with click SFX) -> "
+                "46-246s Active Live Gameplay (`SCREEN=GAMEPLAY`) across Levels 1 -> Win Overlay (+fanfare SFX) -> Level 2 -> Win Overlay -> Level 3, "
+                "calling `core_gameplay.demo_tick(delta * bot_speed)` every frame so pieces visibly move, clear lines, burst particles, and print `[WALKTHROUGH] DEMO_MOVE`!"
             ),
         },
     ]
@@ -545,12 +593,26 @@ def _generate_files_safe(
     prompt: str,
     *,
     fallback_role: str = "decision_router",
-    max_tokens: int = 8192,
-    max_wall_s: float = 85.0,
+    max_tokens: int = 12288,
+    max_wall_s: float = 90.0,
 ) -> tuple[list[tuple[str, str]], str]:
-    """Generate code files using delimiter blocks (immune to JSON escaping errors) with fallback role."""
-    roles = [role] if role == fallback_role else [role, fallback_role]
+    """Generate code files via high-precision Gemini strong coder first, falling back to router roles."""
     last_err: Exception | None = None
+    try:
+        raw, model_used = router.generate_strong_code(prompt, max_tokens=max_tokens, max_wall_s=max_wall_s)
+        files = _extract_files_from_llm_text(raw)
+        if files:
+            return files, model_used
+        logger.warning(
+            "[AgentCoderV5] No file blocks extracted from strong_code model=%s (%d chars)",
+            model_used,
+            len(raw),
+        )
+    except Exception as exc:
+        last_err = exc
+        logger.warning("[AgentCoderV5] strong_code failed: %s", str(exc)[:200])
+
+    roles = [role] if role == fallback_role else [role, fallback_role]
     for r in roles:
         try:
             raw, model_used = router.generate_with_backoff(
@@ -603,7 +665,7 @@ def build_game_iteratively_v5(
         skills_used, skills_text = _select_skill_context(router, spec["goal"])
         existing_files = tools.list_files()
         existing_snippets = {
-            f: tools.read_file(f, max_chars=2500)
+            f: tools.read_file(f, max_chars=3000)
             for f in (
                 "scripts/game_state.gd",
                 "scripts/core_gameplay.gd",
@@ -620,9 +682,10 @@ def build_game_iteratively_v5(
             f"Goal: {spec['goal']}\n\n"
             f"Active Godot 4.8 Skills (max 3):\n{skills_text}\n\n"
             f"Existing project files: {json.dumps(existing_files)}\n"
-            f"Key existing scripts (for exact API consistency): {json.dumps(existing_snippets)[:9500]}\n\n"
+            f"Key existing scripts (for exact API consistency): {json.dumps(existing_snippets)[:11000]}\n\n"
             f"Required target files to write/update: {json.dumps(spec['target_files'])}\n"
             "STRICT GODOT 4.8 RULES:\n"
+            "- Viewport is FULL-BLEED 1280x720 (`aspect=\"expand\"`). Place ALL Control UI inside a `CanvasLayer` with explicit `size = Vector2(1280, 720)`.\n"
             "- Every script MUST compile cleanly in Godot 4.8 headless (`SCRIPT ERROR = 0`).\n"
             "- PURE-CODE SCRIPTS HAVE NO .tscn CHILD NODES: NEVER use `@onready var x = $Child` or `get_node(...)`! Create all child nodes programmatically via `.new()` + `add_child()` inside `_ready()`.\n"
             "- Comments MUST use `#` (NEVER C-style `//`!).\n"
@@ -631,7 +694,7 @@ def build_game_iteratively_v5(
             "- NEVER call `add_child(tween)` (use `create_tween()`).\n"
             "- NEVER use `Control.PRESET_TOP` (use `PRESET_TOP_WIDE` / `PRESET_FULL_RECT`).\n"
             "- NEVER call `AudioServer.add_bus()` or `AudioServer.set_bus_parent()` (use `\"Master\"` bus).\n"
-            "- NEVER pass `res://` directly to `AudioStreamWAV.load_from_file()` — use `load(\"res://...\")` or procedural `AudioStreamWAV`.\n"
+            "- NEVER pass `res://` directly to `AudioStreamWAV.load_from_file()` — use `load(\"res://...\")` or procedural `AudioStreamWAV` with BOTH `loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `loop_end = sample_count`.\n"
             f"{format_instructions}"
         )
 
@@ -648,11 +711,10 @@ def build_game_iteratively_v5(
             err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-15:])
             files_to_inspect = sorted(set(list(spec["target_files"]) + list(check.get("broken_files") or [])))
             broken_context = {
-                f: tools.read_file_numbered(f, max_chars=7500)
+                f: tools.read_file_numbered(f, max_chars=8000)
                 for f in files_to_inspect
                 if tools.read_file(f)
             }
-            # Use fast, high-precision Gemini decision_router immediately on repair rounds for reliable multi-file fixes
             repair_role = "decision_router"
             repair_fallback = "godot_coder"
 
@@ -660,11 +722,12 @@ def build_game_iteratively_v5(
                 f"Godot 4.8 headless check FAILED on milestone {m_id} (repair round {fix_rounds}/{max_fix_rounds}).\n"
                 f"Exact Godot Errors with File & Line Numbers:\n{err_summary}\n\n"
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
-                f"{json.dumps(broken_context)[:18000]}\n\n"
-                "Fix EVERY syntax, parse, runtime, null-node, type, class/instance, screen-isolation, audio, and API error across ALL broken files above so "
-                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180` exit 0 with ZERO SCRIPT ERRORs.\n"
+                f"{json.dumps(broken_context)[:20000]}\n\n"
+                "Fix EVERY syntax, parse, runtime, null-node, type, class/instance, screen-isolation, audio-loop, walkthrough-transition, and API error across ALL broken files above so "
+                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 240` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers printed.\n"
                 "CRITICAL REMINDERS:\n"
                 "- NEVER use `@onready var x = $Child` or `get_node(...)` — instantiate all UI/child nodes programmatically in `_ready()` and guard `.visible` with `if is_instance_valid(node):`!\n"
+                "- In `audio_manager.gd`, set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`!\n"
                 "- GDScript comments use `#`, NEVER `//`!\n"
                 "- NEVER call non-static methods/properties on a class name — always instantiate `load(\"res://scripts/...\").new()`.\n"
                 "- NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
@@ -676,8 +739,8 @@ def build_game_iteratively_v5(
                 repair_role,
                 fix_prompt,
                 fallback_role=repair_fallback,
-                max_tokens=8192,
-                max_wall_s=85.0,
+                max_tokens=12288,
+                max_wall_s=90.0,
             )
             model_used = f"{model_used}->{fix_model}"
             for rel, content in fix_files:
@@ -737,22 +800,21 @@ def repair_from_qa_defects(
         f for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/audio_manager.gd", "scripts/shop_garage.gd")
         if (game_dir / f).is_file()
     ]
-    context = {f: tools.read_file_numbered(f, max_chars=4500) for f in target_scripts}
+    context = {f: tools.read_file_numbered(f, max_chars=5500) for f in target_scripts}
 
     prompt = (
         f"Native Video+Audio QA / Walkthrough Recorder flagged critical defects in '{game_title}':\n"
         f"{json.dumps(defects, ensure_ascii=False)}\n\n"
-        f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{json.dumps(context)[:16000]}\n\n"
+        f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{json.dumps(context)[:18000]}\n\n"
         "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`. Fix any `SCRIPT ERROR` / missing property/method mismatches between `main.gd` and `core_gameplay.gd` (`var current_level: int = 1`, `func start_level(lvl_idx: int, lvl_data: Dictionary = {})`, `func demo_tick(delta: float)`).\n"
-        "2. SCREEN ISOLATION: `main.gd` MUST have `show_screen(name)` that guards `if is_instance_valid(scr):` and sets `.visible = false` and "
-        "`process_mode = Node.PROCESS_MODE_DISABLED` on ALL inactive screens (especially hiding `core_gameplay` during Splash/Home/Garage/LevelSelect).\n"
-        "3. LIVE 246s WALKTHROUGH + FAST SMOKE: When `SK_WALKTHROUGH_BOT == \"1\"`, `main.gd` MUST smoothly transition "
-        "(with `var bot_speed = 20.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`): "
-        "Splash (0-6s) -> Home (6-16s) -> Garage/Shop (16-34s, buy 2 upgrades + coin SFX) -> Level Select (34-46s) -> "
-        "Active Gameplay Levels 1, 2, 3+ (46-246s, calling `core_gameplay.demo_tick(delta)` every frame so pieces move, clear lines, burst particles, and trigger Win overlays).\n"
-        "4. VISUAL POLISH: Rich dark midnight-navy neon background (`#0A0D1E`), glowing `StyleBoxFlat` cards, crisp HUD, zero flat grey placeholders.\n"
-        "5. AUDIO POLISH: Upbeat multi-note synthwave melody BGM (NOT a flat low drone!) + synced `click`/`coin`/`place`/`clear`/`win` SFX.\n"
+        "2. FULL-BLEED 1280x720 VISUALS & ZERO BLACK SCREEN: Place ALL Control screens inside a `CanvasLayer` with `size = Vector2(1280, 720)`. In `core_gameplay.gd`, render a full-screen 1280x720 `#0A0D1E` cyberpunk backdrop, a centered glowing 8x8 board (or 3D highway), 3 vibrant polyomino pieces in a visible tray, `CPUParticles2D` bursts, floating combo text, and top HUD — calling `queue_redraw()` on every move!\n"
+        "3. SCREEN ISOLATION: `main.gd` MUST have `show_screen(name)` that prints `[WALKTHROUGH] SCREEN=<NAME>`, guards `if is_instance_valid(scr):`, and sets `.visible = false` + `process_mode = Node.PROCESS_MODE_DISABLED` on ALL inactive screens.\n"
+        "4. LIVE 246s WALKTHROUGH + FAST SMOKE: When `SK_WALKTHROUGH_BOT == \"1\"`, `main.gd` MUST smoothly transition "
+        "(with `var bot_speed = 25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`): "
+        "Splash (0-6s) -> Home (6-16s) -> Shop (16-34s, buy 2 upgrades + coin SFX) -> Level Select (34-46s) -> "
+        "Active Gameplay Levels 1, 2, 3+ (46-246s, calling `core_gameplay.demo_tick(delta * bot_speed)` every frame and printing `[WALKTHROUGH] DEMO_MOVE`).\n"
+        "5. CONTINUOUS LOOPING BGM + SYNCED SFX: In `audio_manager.gd`, set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count` so upbeat multi-note synthwave BGM plays continuously for all 246s alongside synced `click`/`coin`/`place`/`clear`/`win` SFX.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
         "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
         "<<<FILE:scripts/main.gd>>>\n...\n<<<END_FILE>>>\n"
@@ -762,8 +824,8 @@ def repair_from_qa_defects(
         "decision_router",
         prompt,
         fallback_role="godot_coder",
-        max_tokens=8192,
-        max_wall_s=85.0,
+        max_tokens=12288,
+        max_wall_s=90.0,
     )
     written: list[str] = []
     for rel, content in files_out:
@@ -775,13 +837,13 @@ def repair_from_qa_defects(
         if check["ok"]:
             break
         err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-10:])
-        broken = {f: tools.read_file_numbered(f, max_chars=6000) for f in (check.get("broken_files") or target_scripts) if tools.read_file(f)}
+        broken = {f: tools.read_file_numbered(f, max_chars=6500) for f in (check.get("broken_files") or target_scripts) if tools.read_file(f)}
         fix_p = (
-            f"Fix these Godot 4.8 compile/runtime errors after QA patch:\n{err_summary}\n\n"
-            f"Files:\n{json.dumps(broken)[:14000]}\n\n"
+            f"Fix these Godot 4.8 compile/runtime/contract errors after QA patch:\n{err_summary}\n\n"
+            f"Files:\n{json.dumps(broken)[:16000]}\n\n"
             "Output ONLY fixed files using `<<<FILE:scripts/...>>>\n...\n<<<END_FILE>>>`."
         )
-        fix_files, _ = _generate_files_safe(router, "decision_router", fix_p, fallback_role="godot_coder", max_tokens=8192, max_wall_s=75.0)
+        fix_files, _ = _generate_files_safe(router, "decision_router", fix_p, fallback_role="godot_coder", max_tokens=12288, max_wall_s=85.0)
         for rel, content in fix_files:
             tools.write_file(rel, content)
             written.append(rel)

@@ -7,12 +7,15 @@ Implements Section 3 & Section 6 Playbook guarantees on top of StudioRouterV3:
 4. High-limit Gemini Decision Router helpers:
    - `filter_error_logs(raw_log, max_lines=10)` (compresses 500-line CI/Godot logs to top 10 root-cause lines)
    - `select_godot_skills(task_desc, skill_names, max_skills=3)` (max 2-3 Godot-only skills per call)
+   - `generate_strong_code(prompt, max_tokens=12288)` (high-precision Gemini 2.5 Flash / 3.8 Flash code generation
+     for rich, complete Godot 4.8 games without slow timeout or barebones lite-model stubs)
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from typing import Any
@@ -22,6 +25,7 @@ from studio_v3.router_v3 import StudioRouterV3
 logger = logging.getLogger("studio_v3.router_v5_safe")
 
 BACKOFF_SCHEDULE_S = (5.0, 15.0, 30.0)
+STRONG_CODE_MODELS = ("gemini-2.5-flash", "gemini-3.8-flash")
 
 
 def safe_extract_json(raw_text: str) -> Any:
@@ -114,6 +118,73 @@ class StudioRouterV5(StudioRouterV3):
                     continue
                 raise
         raise RuntimeError(f"RouterV5 exhausted retries for role={role}: {last_err}")
+
+    def generate_strong_code(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 12288,
+        max_wall_s: float = 90.0,
+    ) -> tuple[str, str]:
+        """Generate high-quality Godot 4.8 code via Gemini 2.5 Flash / 3.8 Flash with safe router fallback."""
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if api_key:
+            try:
+                from google import genai
+                from google.genai import types
+
+                client = genai.Client(api_key=api_key)
+                for model_name in STRONG_CODE_MODELS:
+                    for attempt in range(2):
+                        self._enforce_v5_rpm_gap()
+                        try:
+                            resp = client.models.generate_content(
+                                model=model_name,
+                                contents=prompt,
+                                config=types.GenerateContentConfig(
+                                    temperature=0.25,
+                                    max_output_tokens=max_tokens,
+                                ),
+                            )
+                            text = (getattr(resp, "text", None) or "").strip()
+                            if text:
+                                logger.info(
+                                    "[RouterV5] generate_strong_code succeeded via %s (%d chars)",
+                                    model_name,
+                                    len(text),
+                                )
+                                return text, f"gemini-direct:{model_name}"
+                            raise RuntimeError(f"Empty response from {model_name}")
+                        except Exception as exc:
+                            msg = str(exc)
+                            transient = any(
+                                code in msg for code in ("429", "503", "Overloaded", "Empty", "timeout", "Timeout")
+                            )
+                            if transient and attempt == 0:
+                                logger.warning(
+                                    "[RouterV5] %s transient error (%s) — backing off 6s",
+                                    model_name,
+                                    msg[:140],
+                                )
+                                time.sleep(6.0)
+                                continue
+                            logger.warning("[RouterV5] %s failed: %s", model_name, msg[:160])
+                            break
+            except Exception as exc:
+                logger.warning("[RouterV5] Direct Gemini strong coder unavailable: %s", str(exc)[:160])
+
+        # Fallback to standard router roles
+        for fallback_role in ("godot_coder", "decision_router"):
+            try:
+                return self.generate_with_backoff(
+                    fallback_role,
+                    prompt,
+                    max_tokens=max_tokens,
+                    max_wall_s=max_wall_s,
+                )
+            except Exception as exc:
+                logger.warning("[RouterV5] Fallback role=%s failed: %s", fallback_role, str(exc)[:160])
+        raise RuntimeError("RouterV5 generate_strong_code failed across all direct and fallback models")
 
     def generate_json_safe(
         self,
