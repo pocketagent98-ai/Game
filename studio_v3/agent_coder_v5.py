@@ -63,27 +63,30 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "with soft shadows, `StandardMaterial3D` with `metallic`, `roughness`, `clearcoat_enabled = true`."
     ),
     "godot4_2d_puzzle_grid": (
-        "Build a FULL-FEATURED 1280x720 2D Neon Block Surge puzzle (NEVER a blank void or number clicker!): "
-        "In `func _draw()`, paint a full-screen `#0A0D1E` cyberpunk backdrop with glowing grid lines across `Rect2(0,0,1280,720)`, "
-        "a crisp centered 8x8 neon board (`board_origin = Vector2(340, 112)`, `cell_size = 58`, `464x464` framed in neon cyan) "
-        "rendering every empty cell (`#141B38`) and every filled cell as a bright beveled glowing neon tile (`draw_rect` outer glow + "
-        "inner highlight + glossy top edge in cyan/magenta/gold/emerald/orange), PLUS a visible right-side Piece Tray (`x = 850..1230`) "
-        "drawing 3 distinct polyomino shapes (L-shape, T-shape, 2x2 square, 1x4 bar, 3x3, Z-shape) with glowing mini-cells, "
-        "PLUS a left-side Surge & Combo panel (`x = 40..290`) showing animated Surge Fever progress bar and active Combo multiplier, "
-        "PLUS a crisp top HUD bar (`Level`, `Score / Target`, `Coins`, `Pause/Restart` buttons) inside a `CanvasLayer`! "
-        "Implement real valid placement check, full row & column line-clear detection with white/cyan flash + screen shake + "
-        "`CPUParticles2D` bursts + short-lived floating `+150 CLEAR!` labels (`queue_free()` after 0.7s!), and emit "
-        "`level_completed.emit(score, coins_earned)` as soon as `score >= target_score`! Call `queue_redraw()` on every move and clear!"
+        "Build a FULL-FEATURED, AAA-POLISH 1280x720 2D Neon Block Surge puzzle (NEVER teleporting blocks or static center-screen VFX!): "
+        "In `func _draw()`, paint a layered `#070B1A` cyberpunk backdrop with animated perspective grid lines (`Rect2(0,0,1280,720)`), "
+        "a crisp centered 8x8 neon board (`board_origin = Vector2(340, 112)`, `cell_size = 58`, `464x464` with multi-layer neon glow border "
+        "tinted to the active level's theme color), every empty cell (`#121A36` with inner recess), and every filled cell as a rich beveled "
+        "neon gem-tile (outer bloom + rounded fill + bright specular top-left bevel + dark bottom-right shadow), PLUS a styled right-side "
+        "Piece Tray (`x = 850..1230`) drawing 3 distinct polyomino shapes, PLUS a left-side Surge Fever & Combo panel (`x = 40..290`), "
+        "PLUS a live top HUD (`Level`, `Score / Target`, live `game_state.coins`, `Pause/Restart`) synced directly to `game_state.coins`! "
+        "ANIMATED DRAG-AND-DROP + GHOST PREVIEW: Support real mouse/touch drag-and-drop AND make `demo_tick(delta)` smoothly glide the "
+        "selected polyomino from its tray slot to the exact target `(row, col)` cell over 0.45s (ease-out) while drawing a translucent glowing "
+        "ghost preview snapped to the target grid cells, picking varied strategic cells across ALL rows/cols that complete lines! "
+        "LOCALIZED VFX: Spawn `CPUParticles2D` bursts and self-freeing floating `+150 CLEAR!` labels (`queue_free()` after 0.7s) at the EXACT "
+        "world coordinates of the placed block or cleared row/column (NEVER at screen center!). "
+        "STRICT ACTIVE GUARD: Only run gameplay/demo_tick when `is_active == true` and `not level_finished`; emit `level_completed` ONCE per level!"
     ),
     "godot4_audio_bus_sfx": (
         "Load imported `.wav` files with `load(\"res://assets/audio/sfx/...\")` (NEVER pass raw `res://` to "
         "`AudioStreamWAV.load_from_file()`!). Use `AudioStreamPlayer` on `bus = \"Master\"` (NEVER `AudioServer.add_bus()`). "
-        "In `_ready()`, synthesize an upbeat 4-second multi-note arpeggiated synthwave melody (8-note chord progression "
-        "at 261-523Hz) in an `AudioStreamWAV`, SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND "
-        "`bgm_stream.loop_end = sample_count`, set BGM `volume_db = -14.0` (so SFX stand out clearly!), and call `.play()`. "
-        "Create a 6-player SFX pool at `volume_db = 0.0` playing distinct bright sounds (`sfx_ui_click`, `sfx_coin`, "
-        "`sfx_block_place`, `sfx_line_clear`, `sfx_combo_surge`, `sfx_win_fanfare`, `sfx_nitro_boost`) on EVERY button click, "
-        "shop purchase, block placement, line clear, and level win!"
+        "In `_ready()`, synthesize a WARM, SMOOTH, PLEASANT 8-second ambient synthwave chord progression (soft sine + gentle "
+        "triangle pad chords at low-mid frequencies 130-392Hz with smooth ADSR fade envelopes on every note and seamless loop crossfade — "
+        "NEVER harsh square waves, high-pitched buzzers, or clipping!), SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` "
+        "AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0` (gentle ambient background), and call `.play()`. "
+        "Create a 6-player SFX pool at `volume_db = -3.0` playing crisp distinct sounds (`sfx_ui_click`, `sfx_coin`, "
+        "`sfx_block_place`, `sfx_line_clear`, `sfx_combo_surge`, `sfx_win_fanfare`, `sfx_lose_buzz`, `sfx_nitro_boost`) ONLY on real "
+        "button clicks, single shop purchases, block placements, line clears, and level wins (NEVER spammed every frame!)."
     ),
     "godot4_offline_save_json": (
         "Persist coins, unlocked items, upgrade levels, and high scores in `user://save_v5.json` "
@@ -615,65 +618,76 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
         },
         {
             "id": "M3_HOME_GARAGE_ECONOMY",
-            "title": "Rich Garage/Shop (5 Themes/Cars + 3 Upgrades + Coin HUD) & Offline Save",
+            "title": "Rich Genre-Matched Shop (5 Themes/Cars + 3 Upgrades + Live Visual Preview + Synced Coin HUD)",
             "target_files": ["scripts/shop_garage.gd"],
             "goal": (
-                f"Implement Milestone 3 for '{title}': Create a RICH `scripts/shop_garage.gd` (>=110 lines, extends Control, "
+                f"Implement Milestone 3 for '{title}' ({genre}): Create a RICH `scripts/shop_garage.gd` (>=120 lines, extends Control, "
                 "full-rect `size = Vector2(1280, 720)` opaque dark-neon panel `#0C1026` built 100% programmatically in `_ready()` "
-                "— NEVER `@onready $Child` or `get_node(...)`!). MUST include: a top header bar with live glowing `COINS: <N>` "
-                "counter + `BACK` button, a left column showing 5 original unlockable neon themes/skins (Neon Cyan, Cyber Magenta, "
-                "Solar Gold, Emerald Pulse, Plasma Violet) with color swatches, prices (0..600), and BUY/EQUIP buttons, a right column "
-                "showing 3 upgrade tracks (Score Multiplier, Coin Magnet, Surge Overdrive — Lv 1..5 with progress bars & UPGRADE buttons), "
-                "an animated live preview card, a `WATCH AD (+250 COINS)` rewarded button, `var audio_manager: Node = null`, "
-                "`func refresh_ui() -> void`, and `func buy_next_demo_upgrade() -> bool` that visibly purchases/upgrades an item, "
-                "deducts coins, saves via `game_state`, flashes the upgraded card, and plays `audio_manager.play_sfx(\"coin\")`!"
+                "— NEVER `@onready $Child` or `get_node(...)`!). "
+                + (
+                    "RACING THEME: Title `GARAGE & UPGRADES`, 5 unlockable cars (Apex GT, Cyber Coupe, Drift Viper, Neon GT-R, Hyper Phantom), "
+                    "3 upgrade tracks (Turbo Boost, Drift Handling, Nitro Capacity), and a live `_draw()` car silhouette preview! "
+                    if is_racing
+                    else "PUZZLE THEME (ZERO racing words like Cars/Bolide/Magnet!): Title `BLOCK THEMES & POWER-UPS`, 5 unlockable Neon Block Themes "
+                    "(Neon Cyan, Cyber Magenta, Solar Gold, Emerald Pulse, Plasma Violet) with real color swatches, realistic prices (0, 150, 250, 400, 600), "
+                    "and BUY/EQUIP buttons; 3 puzzle upgrade tracks (Combo Multiplier, Surge Charge Speed, Line-Clear Bonus — Lv 1..5 with progress bars & UPGRADE buttons); "
+                    "AND an ACTIVE VISUAL PREVIEW sub-Control (`func _draw()`) that ACTUALLY DRAWS a live animated glowing 3x3 beveled neon block cluster in the currently "
+                    "equipped theme's exact colors (NEVER an empty text box!). "
+                )
+                + "STRICT ECONOMY SYNC: Always read and write `game_state.coins` directly (NEVER auto-increment coins in `_process()`!). "
+                "Expose `var game_state: Node = null`, `var audio_manager: Node = null`, `func refresh_ui() -> void`, and "
+                "`func buy_next_demo_upgrade() -> bool` that unlocks & equips the next affordable theme OR buys 1 upgrade ONCE per call, "
+                "deducts the exact price from `game_state.coins`, redraws the live preview in the new theme color, updates the Coin HUD, "
+                "saves via `game_state.save_game()`, and plays `audio_manager.play_sfx(\"coin\")`!"
             ),
         },
         {
             "id": "M4_VFX_AUDIO_POLISH",
-            "title": "Balanced Looping Synthwave BGM (-14 dB) + Loud Synced SFX Pool (0 dB)",
+            "title": "Warm Ambient Looping Synthwave BGM (-18 dB) + Crisp Synced SFX Pool (-3 dB)",
             "target_files": ["scripts/audio_manager.gd"],
             "goal": (
                 f"Implement Milestone 4 for '{title}': Create `scripts/audio_manager.gd` (extends Node) that loads "
                 "imported WAV files from `res://assets/audio/sfx/` using `load(\"res://assets/audio/sfx/...\")` "
                 "(NEVER `AudioStreamWAV.load_from_file(\"res://...\")`!) on default `\"Master\"` bus (NEVER call "
-                "`AudioServer.add_bus()`). In `_ready()`, synthesize an upbeat 4-second multi-note arpeggiated "
-                "synthwave melody (`[261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 329.63, 293.66]` Hz notes with "
-                "warm synth harmonics & bass pulse) in an `AudioStreamWAV`, SET BOTH "
-                "`bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`, "
-                "set BGM `volume_db = -14.0` so SFX pop cleanly over the music, and start `.play()` immediately! "
-                "Create a 6-channel `AudioStreamPlayer` SFX pool at `volume_db = 0.0` exposing `play_sfx(name: String)` "
+                "`AudioServer.add_bus()`). In `_ready()`, synthesize a WARM, SMOOTH, PLEASANT 8-second ambient synthwave "
+                "chord pad (soft pure sine + gentle octave harmonic chords `Cmaj7 -> Am7 -> Fmaj7 -> G6` at 130.8-392.0 Hz "
+                "with smooth 0.08s attack/release envelopes per chord and seamless loop crossfade — NEVER harsh buzzers, "
+                "square waves, or clipping!), SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND "
+                "`bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0`, and start `.play()` immediately! "
+                "Create a 6-channel `AudioStreamPlayer` SFX pool at `volume_db = -3.0` exposing `play_sfx(name: String)` "
                 "mapped to `click`, `coin`, `place`, `clear`, `combo`, `win`, `lose`, `boost`, `collision`!"
             ),
         },
         {
             "id": "M5_ADMANAGER_WALKTHROUGH",
-            "title": "AdManager Hooks + Full 246s Multi-Screen Walkthrough + Win/Retry Loop",
+            "title": "AdManager Hooks + Full 246s Multi-Screen Walkthrough + One-Shot State Machine + Win/Lose/Retry Loop",
             "target_files": ["scripts/ad_manager.gd", "scripts/main.gd"],
             "goal": (
                 f"Implement Milestone 5 for '{title}': Create `scripts/ad_manager.gd` (Node) with offline-safe "
                 "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and create `scripts/main.gd` "
                 "that instantiates and `add_child()`s `game_state`, `level_manager`, `audio_manager`, `ad_manager`, "
-                "`core_gameplay` (setting `core_gameplay.game_state = game_state` and `core_gameplay.audio_manager = audio_manager` "
+                "`core_gameplay` (setting `core_gameplay.game_state = game_state`, `core_gameplay.audio_manager = audio_manager`, "
                 "and connecting `core_gameplay.level_completed`), AND a `CanvasLayer` `ui_layer` holding ALL Control screens "
-                "(`splash_screen`, `home_screen`, `shop_garage`, `level_select_screen`, `win_overlay`) each with explicit "
-                "`size = Vector2(1280, 720)` and rich dark-neon `StyleBoxFlat` cards (ZERO blank panels!). "
-                "PURE-CODE SAFETY: NEVER use `@onready $Child` or `get_node(...)`; guard every `.visible = ...` with `if is_instance_valid(node):`! "
-                "STRICT SCREEN ISOLATION: `show_screen(name)` MUST print `print(\"[WALKTHROUGH] SCREEN=\" + name.to_upper())`, "
-                "hide & disable ALL inactive screens, and show `core_gameplay` ONLY when `name == \"GAMEPLAY\"` (or behind `win_overlay`). "
-                "WIN OVERLAY: When `core_gameplay` emits `level_completed(score, coins)`, award coins to `game_state`, call "
-                "`audio_manager.play_sfx(\"win\")`, show `win_overlay` (`show_screen(\"WIN\")`) displaying LEVEL COMPLETE, "
-                "earned score, coins, 3 glowing stars, `NEXT LEVEL` and `RETRY` buttons! "
+                "(`splash_screen`, `home_screen`, `shop_garage`, `level_select_screen`, `win_overlay`, `lose_overlay`) each with "
+                "explicit `size = Vector2(1280, 720)` and rich dark-neon `StyleBoxFlat` cards (ZERO blank panels!). "
+                "STRICT SCREEN & STATE ISOLATION (ZERO POPUP LEAKS, ZERO RUNAWAY COINS): "
+                "- `core_gameplay` MUST start hidden & paused (`visible = false`, `set_process(false)`). NEVER run `demo_tick()` or "
+                "process `level_completed` unless `current_screen == \"GAMEPLAY\"`! "
+                "- `_on_level_completed(score, coins)` MUST guard `if current_screen != \"GAMEPLAY\": return` so WIN overlay NEVER "
+                "flashes over Splash, Home, Shop, or Level Select! "
+                "- Use ONE-SHOT boolean flags (`did_home`, `did_shop`, `did_buy_1`, `did_buy_2`, `did_level_select`, `did_start_l1`, "
+                "`did_demo_lose`) so EVERY walkthrough transition and EVERY `buy_next_demo_upgrade()` fires EXACTLY ONCE (never every frame!). "
+                "- Animate Splash progress bar smoothly from 0% to 100% over 0-5s (NEVER stuck at 75%!). "
+                "- Keep `game_state.coins` 100% synchronized across Home, Shop, Level Select, and Gameplay HUDs (`shop_garage.refresh_ui()` on open). "
                 "ACTIVE 246s WALKTHROUGH BOT (`OS.get_environment(\"SK_WALKTHROUGH_BOT\") == \"1\"`): "
                 "Support `var bot_speed: float = 25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0` "
                 "multiplying `bot_timer += delta * bot_speed`! "
-                "Normal timeline: 0-5s Animated Neon Splash (`SCREEN=SPLASH`, glowing progress bar + chime) -> "
-                "5-14s Animated Home Menu (`SCREEN=HOME`, neon title, live Coins/Level HUD, PLAY/SHOP/LEVELS buttons + click SFX) -> "
-                "14-31s Garage & Shop (`SCREEN=SHOP`, call `shop_garage.buy_next_demo_upgrade()` at 19s & 25s with `coin` SFX) -> "
-                "31-42s Level Select (`SCREEN=LEVEL_SELECT`, 10-level glowing grid, click Level 1 with `click` SFX) -> "
-                "42-246s Active Live Gameplay (`SCREEN=GAMEPLAY`): call `core_gameplay.demo_tick(delta * bot_speed)` every frame; "
-                "when `win_overlay` appears (`SCREEN=WIN`), celebrate for 6s (scaled by `bot_speed`), play `click` SFX, and auto-advance "
-                "to the next level (Level 1 -> WIN -> Level 2 -> WIN -> Level 3 -> WIN -> Level 4)!"
+                "Timeline: 0-5s Animated Splash (0%->100% bar, `SCREEN=SPLASH`) -> "
+                "5-14s Home Menu (`SCREEN=HOME`, live Coins/Level HUD, PLAY/SHOP/LEVELS buttons + click SFX) -> "
+                "14-32s Shop (`SCREEN=SHOP`, call `shop_garage.buy_next_demo_upgrade()` ONCE at 19s to unlock+equip Cyber Magenta & ONCE at 25s for an upgrade, updating the live preview & Coin HUD) -> "
+                "32-42s Level Select (`SCREEN=LEVEL_SELECT`, 10-level glowing grid, click Level 1) -> "
+                "42-246s Active Live Gameplay (`SCREEN=GAMEPLAY`): call `core_gameplay.demo_tick(delta * bot_speed)` ONLY while `current_screen == \"GAMEPLAY\"`. "
+                "Progress sequentially across ALL levels: Level 1 -> WIN (5s) -> Level 2 -> WIN (5s) -> Level 3 (show one brief `GAME OVER / RETRY` demo overlay once -> click RETRY -> beat Level 3 -> WIN) -> Level 4 -> WIN -> Level 5 -> WIN -> Level 6 (never stuck looping 1-3!)."
             ),
         },
     ]
@@ -909,10 +923,10 @@ def repair_from_qa_defects(
         f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{context_text}\n\n"
         "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`.\n"
-        "2. REAL PLAYABLE VISUALS (ZERO VOID / ZERO TEXT-BLOB): In `core_gameplay.gd`, implement `func _draw()` painting a full-screen 1280x720 `#0A0D1E` cyberpunk backdrop, a centered 8x8 glowing neon board (`draw_rect` beveled tiles), 3 polyomino pieces in a styled right-hand tray, left-hand Surge meter, top HUD (`Level`, `Score/Target`, `Coins`, `Pause`), `CPUParticles2D` bursts, and self-freeing floating labels (`queue_free()` after 0.7s). Emit `level_completed` when `score >= target_score`!\n"
-        "3. RICH SHOP & GARAGE: Populate `shop_garage.gd` with live coin balance HUD, 5 unlockable themes/cars, 3 upgrade tracks, and `buy_next_demo_upgrade()` playing `coin` SFX.\n"
-        "4. LIVE 246s WALKTHROUGH + WIN/RETRY LOOP: Smoothly transition Splash (0-5s) -> Home (5-14s) -> Shop (14-31s, 2 demo purchases) -> Level Select (31-42s) -> Gameplay Levels 1 -> Win Overlay (`SCREEN=WIN`, 3 stars + fanfare SFX) -> Level 2 -> Win Overlay -> Level 3!\n"
-        "5. BALANCED AUDIO: Continuous looping BGM (`LOOP_FORWARD` + `loop_end`, `-14 dB`) + loud synced SFX (`0 dB`: `click`/`coin`/`place`/`clear`/`win`) triggered on every UI & gameplay event.\n"
+        "2. ANIMATED DRAG-AND-DROP + LOCALIZED VFX: In `core_gameplay.gd`, animate pieces gliding smoothly (0.45s ease-out) from the right tray onto varied strategic 8x8 cells with a translucent ghost preview silhouette, spawn `CPUParticles2D` bursts and floating `+150` popups at the EXACT placed/cleared tile coordinates (NEVER screen center!), and read/display `game_state.coins` directly in the HUD!\n"
+        "3. GENRE-MATCHED SHOP + LIVE PREVIEW + REALISTIC COINS: Populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, genre-matched items (no racing words in puzzle!), exact `game_state.coins` sync (ZERO runaway auto-increment!), and one-shot `buy_next_demo_upgrade()`.\n"
+        "4. ZERO POPUP LEAKS + FULL LEVEL 1->6 & RETRY PROGRESSION: Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`, use one-shot booleans for every timed walkthrough step, animate Splash 0%->100%, and advance cleanly Level 1 -> WIN -> Level 2 -> WIN -> Level 3 (with brief Game Over/Retry showcase) -> Level 4 -> Level 5 -> Level 6!\n"
+        "5. WARM PLEASING AUDIO: Smooth sine/triangle synthwave chord pad BGM (`LOOP_FORWARD` + `loop_end`, `-18 dB`, zero harsh buzzer/clipping) + crisp synced SFX (`-3 dB`) ONLY on real discrete events.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
         "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
         "<<<FILE:scripts/core_gameplay.gd>>>\n...\n<<<END_FILE>>>\n"
