@@ -7,7 +7,7 @@ Implements Section 3 & Section 6 Playbook guarantees on top of StudioRouterV3:
 4. High-limit Gemini Decision Router helpers:
    - `filter_error_logs(raw_log, max_lines=10)` (compresses 500-line CI/Godot logs to top 10 root-cause lines)
    - `select_godot_skills(task_desc, skill_names, max_skills=3)` (max 2-3 Godot-only skills per call)
-   - `generate_strong_code(prompt, max_tokens=12288)` (high-precision Gemini 2.5 Flash / 3.8 Flash code generation
+   - `generate_strong_code(prompt, max_tokens=16384)` (high-precision Gemini 2.5 Flash / 3.8 Flash code generation
      for rich, complete Godot 4.8 games without slow timeout or barebones lite-model stubs)
 """
 
@@ -123,7 +123,7 @@ class StudioRouterV5(StudioRouterV3):
         self,
         prompt: str,
         *,
-        max_tokens: int = 12288,
+        max_tokens: int = 16384,
         max_wall_s: float = 90.0,
     ) -> tuple[str, str]:
         """Generate high-quality Godot 4.8 code via Gemini 2.5 Flash / 3.8 Flash with safe router fallback."""
@@ -162,11 +162,11 @@ class StudioRouterV5(StudioRouterV3):
                             )
                             if transient and attempt == 0:
                                 logger.warning(
-                                    "[RouterV5] %s transient error (%s) — backing off 6s",
+                                    "[RouterV5] %s transient error (%s) — backing off 10s",
                                     model_name,
                                     msg[:140],
                                 )
-                                time.sleep(6.0)
+                                time.sleep(10.0)
                                 continue
                             logger.warning("[RouterV5] %s failed: %s", model_name, msg[:160])
                             break
