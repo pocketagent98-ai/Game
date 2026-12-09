@@ -320,6 +320,7 @@ def run_v5_full_game_pipeline(tag: str, out_dir: str = "stage6_outputs", hf_repo
 
     for qa_round in range(1, 4):
         os.environ["SK_WALKTHROUGH_BOT"] = "1"
+        os.environ.pop("SK_WALKTHROUGH_FAST_SMOKE", None)
         rec_res = record_e2e_walkthrough_mp4(game_dir, wt_path, duration_s=246, min_duration_s=240.0)
         if rec_res.get("status") != "PASS":
             probe = rec_res.get("probe") or {}
@@ -327,12 +328,25 @@ def run_v5_full_game_pipeline(tag: str, out_dir: str = "stage6_outputs", hf_repo
             if not probe.get("real_audio_present"):
                 rec_defects.append(
                     f"Audio was silent (mean={probe.get('audio_mean_db')}dB, max={probe.get('audio_max_db')}dB). "
-                    "Fix scripts/audio_manager.gd to play a continuous looping AudioStreamWAV (procedural PCM synth + SFX) at -4.0 dB on Master bus in _ready(), and ensure scripts/main.gd instantiates & add_child(audio_manager)."
+                    "Fix scripts/audio_manager.gd to play a continuous looping AudioStreamWAV (procedural PCM synth + SFX) at -8.0 dB on Master bus in _ready(), and ensure scripts/main.gd instantiates & add_child(audio_manager)."
                 )
             if int(probe.get("size_bytes", 0)) < 500_000:
                 rec_defects.append(
                     f"Video was nearly static ({probe.get('size_bytes')} bytes for 246s). "
                     "Fix scripts/main.gd so SK_WALKTHROUGH_BOT=1 actively animates and tours Splash -> Home -> Shop -> Level Select -> live CoreGameplay.demo_tick(delta) with moving visuals and particles."
+                )
+            err_count = int(rec_res.get("godot_script_errors", 0))
+            if err_count > 0:
+                log_tail = rec_res.get("godot_log_tail") or []
+                err_lines = [
+                    ln.strip()
+                    for ln in log_tail
+                    if any(k in ln for k in ("SCRIPT ERROR", "PARSE ERROR", "Compile Error", "at:"))
+                ][:12]
+                err_excerpt = " | ".join(err_lines) if err_lines else "Runtime SCRIPT ERROR detected during walkthrough."
+                rec_defects.append(
+                    f"Godot emitted {err_count} runtime SCRIPT ERRORs during walkthrough recording: {err_excerpt}. "
+                    "Fix the exact property/method mismatch in scripts/main.gd and scripts/core_gameplay.gd so SCRIPT ERROR = 0."
                 )
             if qa_round < 3 and rec_defects:
                 logger.warning("[V5-GAME] Walkthrough recording round %d failed (%s). Auto-repairing via agent_coder_v5...", qa_round, rec_defects)

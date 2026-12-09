@@ -14,7 +14,7 @@
     },
     {
       "id": "V5-UPG-2",
-      "task": "Fix router_v3.py Safe JSON Parser + 30 RPM Cap + Gemini Decision Router",
+      "task": "Upgrade router_v5_safe.py (Safe JSON Parser + 30 RPM Backoff + Gemini Decision Router)",
       "status": "DONE",
       "retries": 0,
       "module": "studio_v3/router_v5_safe.py",
@@ -59,9 +59,9 @@
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 4,
+      "retries": 5,
       "last_qa_score": 1.5,
-      "last_error_fixed": "Run #52 passed coding + 4.55MB video+audio recording and reached strict gemini-4-hydrogen QA (1.50/10: overlapping UI/static frame + JSON parse crash in repair_from_qa_defects). Replaced fragile JSON code-bundle output with <<<FILE:path>>> delimiter parser in agent_coder_v5.py + enforced strict screen isolation (.visible=false/PROCESS_MODE_DISABLED), upbeat multi-note synthwave BGM + synced SFX, and active 246s multi-screen walkthrough."
+      "last_error_fixed": "Run #53 passed all 5 milestones + 246s video+audio probe PASS (979KB, -8.0dB, real_audio_present=true), failing only on runtime SCRIPT ERROR (`current_level` property mismatch in main.gd:295 -> CoreGameplay). Added M5 fast headless walkthrough smoke test (`SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180`), explicit CoreGameplay API contract + snippet visibility in agent_coder_v5.py, and `godot_script_errors` defect extraction in release_publisher_v5.py."
     },
     {
       "id": "V5-GAME-2",
