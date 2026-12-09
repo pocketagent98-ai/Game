@@ -99,21 +99,25 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
 
 
 def _sanitize_gdscript(content: str) -> str:
-    """Fix common C/JS-style comment slips (`// comment`) in generated GDScript without touching `res://` or `user://`."""
+    """Fix C/JS-style comment slips (`//`) and strip any stray file-block delimiters or markdown fences."""
     fixed_lines: list[str] = []
+    delim_re = re.compile(r"^\s*<{2,3}\s*(?:END[\s_]*FILE|FILE:[^\n>]*)\s*>{0,3}\s*$", flags=re.IGNORECASE)
+    fence_re = re.compile(r"^\s*```[a-zA-Z0-9_]*\s*$")
     for line in content.splitlines():
+        if delim_re.match(line) or fence_re.match(line):
+            continue
         if re.match(r"^\s*//", line):
             line = re.sub(r"^(\s*)//", r"\1#", line, count=1)
         else:
-            m = re.search(r"(?<=\s)//(?!/)" , line)
+            m = re.search(r"(?<=\s)//(?!/)", line)
             if m:
                 prefix = line[: m.start()]
                 if prefix.count('"') % 2 == 0 and prefix.count("'") % 2 == 0:
                     line = prefix + "#" + line[m.end() :]
         fixed_lines.append(line)
     out = "\n".join(fixed_lines)
-    if content.endswith("\n"):
-        out += "\n"
+    if content.endswith("\n") or out:
+        out = out.rstrip("\n") + "\n"
     return out
 
 
@@ -123,14 +127,18 @@ def _extract_files_from_llm_text(raw_text: str) -> list[tuple[str, str]]:
     if not raw_text:
         return extracted
 
-    # 1. Primary: `<<<FILE:path>>>...<<<END_FILE>>>` (also tolerates truncated last block without <<<END_FILE>>>)
+    # 1. Primary: `<<<FILE:path>>>...<<<END_FILE>>>` (tolerates 2-3 angle brackets, spaces, or unclosed last block)
     pattern = re.compile(
-        r"<<<FILE:\s*([^\s>]+)\s*>>>\s*\n([\s\S]*?)(?:<<<END_FILE>>>|(?=<<<FILE:)|\Z)",
+        r"<{2,3}\s*FILE:\s*([^\s>]+)\s*>{2,3}\s*\n([\s\S]*?)(?:<{2,3}\s*END[\s_]*FILE\s*>{2,3}|(?=<{2,3}\s*FILE:)|\Z)",
         flags=re.IGNORECASE,
+    )
+    stray_delim_re = re.compile(
+        r"^\s*<{2,3}\s*(?:END[\s_]*FILE|FILE:[^\n>]*)\s*>{0,3}\s*$",
+        flags=re.MULTILINE | re.IGNORECASE,
     )
     for m in pattern.finditer(raw_text):
         rel = m.group(1).strip().strip('"').strip("'").lstrip("/")
-        body = m.group(2)
+        body = stray_delim_re.sub("", m.group(2))
         body = re.sub(r"^```[a-zA-Z0-9_]*\n", "", body.strip())
         body = re.sub(r"\n```$", "", body)
         if rel and body.strip():
