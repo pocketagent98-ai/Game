@@ -10,7 +10,8 @@ Replaces hardcoded demo templates with a real LLM-driven iterative coding agent:
   4. VFX (`maneki-vfx` shaders), Lighting/Clearcoat & Audio Integration (`genny` SFX + BGM)
   5. AdManager Hooks, Walkthrough Automation & Polish
 - After each milestone: real `godot --headless --check-only --script` across EVERY `.gd` file
-  PLUS headless boot (`--quit-after 30`), automated error-referenced-file repair loop (up to 3 rounds),
+  PLUS headless boot (`--quit-after 30`), line-numbered error-referenced-file repair loop with
+  model escalation (`godot_coder` -> `decision_router` Gemini Flash on rounds 2-3),
   and local Git rollback checkpoint commit.
 """
 
@@ -33,9 +34,11 @@ logger = logging.getLogger("studio_v3.agent_coder_v5")
 
 GODOT_SKILLS_CATALOG: dict[str, str] = {
     "godot4_gdscript_typing": (
-        "Strict Godot 4.8 GDScript: typed vars (`var score: int = 0`), `@onready`, `super._ready()`, "
-        "NEVER call `add_child(tween)` (use `var tw := create_tween()`), NEVER use Godot 3 APIs "
-        "(`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
+        "Strict Godot 4.8 GDScript: comments MUST use `#` (NEVER `//`!). Typed vars (`var score: int = 0`), "
+        "`@onready`, `super._ready()`, NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
+        "NEVER call non-static methods on a class_name directly (always instantiate with `.new()` and pass "
+        "the instance or use a `Node` child), NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, "
+        "`update()`, `instance()`)."
     ),
     "godot4_mobile_touch_ui": (
         "Build responsive mobile CanvasLayer UI with `Control.PRESET_FULL_RECT`, `Control.PRESET_TOP_WIDE`, "
@@ -57,13 +60,37 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
     ),
     "godot4_offline_save_json": (
         "Persist coins, unlocked items, upgrade levels, and high scores in `user://save_v5.json` "
-        "using `FileAccess.open()` + `JSON.stringify()` / `JSON.parse_string()` with safe defaults."
+        "using `FileAccess.open()` + `JSON.stringify()` / `JSON.parse_string()` with safe defaults. "
+        "Instantiate `GameState` via `load(\"res://scripts/game_state.gd\").new()` in `main.gd` and pass it "
+        "to sub-screens; NEVER call `GameState.load_game()` or `GameState.instance` statically."
     ),
     "godot4_ad_manager_hooks": (
         "Create a clean offline-safe `AdManager` node with `show_rewarded_ad(callback: Callable)` "
         "and `show_interstitial()` that never crashes offline and grants fair rewards."
     ),
 }
+
+
+def _sanitize_gdscript(content: str) -> str:
+    """Fix common C/JS-style comment slips (`// comment`) in generated GDScript without touching `res://` or `user://`."""
+    fixed_lines: list[str] = []
+    for line in content.splitlines():
+        # Replace leading `//` comments with `#`
+        if re.match(r"^\s*//", line):
+            line = re.sub(r"^(\s*)//", r"\1#", line, count=1)
+        else:
+            # Replace inline ` // comment` when not preceded by `:` (preserves res://, user://, http://)
+            # Only apply if there are no quote characters after the `//` token or even count of quotes before it
+            m = re.search(r"(?<=\s)//(?!/)", line)
+            if m:
+                prefix = line[: m.start()]
+                if prefix.count('"') % 2 == 0 and prefix.count("'") % 2 == 0:
+                    line = prefix + "#" + line[m.end() :]
+        fixed_lines.append(line)
+    out = "\n".join(fixed_lines)
+    if content.endswith("\n"):
+        out += "\n"
+    return out
 
 
 class GodotAgentToolsV5:
@@ -98,9 +125,18 @@ class GodotAgentToolsV5:
             return ""
         return p.read_text(encoding="utf-8", errors="replace")[:max_chars]
 
+    def read_file_numbered(self, rel_path: str, max_chars: int = 10000) -> str:
+        """Read a file with 1-based line numbers so repair prompts match Godot's `file.gd:LINE` diagnostics."""
+        raw = self.read_file(rel_path, max_chars=max_chars)
+        if not raw:
+            return ""
+        return "\n".join(f"{idx:03d}: {ln}" for idx, ln in enumerate(raw.splitlines(), start=1))
+
     def write_file(self, rel_path: str, content: str) -> str:
         p = self._safe_path(rel_path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        if rel_path.endswith(".gd"):
+            content = _sanitize_gdscript(content)
         p.write_text(content, encoding="utf-8")
         return f"WROTE {rel_path} ({len(content)} chars)"
 
@@ -158,22 +194,44 @@ class GodotAgentToolsV5:
         combined_logs.append((proc.stdout or "") + "\n" + (proc.stderr or ""))
         combined = "\n".join(combined_logs)
 
-        script_errors = [
-            ln.strip()
-            for ln in combined.splitlines()
-            if any(k in ln for k in ("SCRIPT ERROR", "PARSE ERROR", "Compile Error", "Parser Error", "Failed to load script"))
-        ]
+        # Pair every error line with its immediately following `at: ... (res://scripts/file.gd:LINE)` location
+        raw_lines = combined.splitlines()
+        error_with_loc: list[str] = []
+        script_error_count = 0
+        for idx, ln in enumerate(raw_lines):
+            s = ln.strip()
+            if any(k in s for k in ("SCRIPT ERROR", "PARSE ERROR", "Compile Error", "Parser Error", "Failed to load script")):
+                script_error_count += 1
+                loc = ""
+                if idx + 1 < len(raw_lines) and raw_lines[idx + 1].strip().startswith("at:"):
+                    loc = f"  [{raw_lines[idx + 1].strip()}]"
+                entry = f"{s}{loc}"
+                if entry not in error_with_loc:
+                    error_with_loc.append(entry)
+
         # Extract all res://scripts/*.gd files mentioned in errors so the repair loop always fixes the right file
         broken_files = sorted(set(re.findall(r"res://(scripts/[^\s:)\"']+\.gd)", combined)))
-        filtered = self.router.filter_error_logs(combined, max_lines=10) if script_errors else []
-        ok = proc.returncode == 0 and len(script_errors) == 0
+        # If GameState / LevelManager / CoreGameplay cross-file contract errors appear, include them too
+        for cls_name, rel_script in (
+            ("GameState", "scripts/game_state.gd"),
+            ("CoreGameplay", "scripts/core_gameplay.gd"),
+            ("LevelManager", "scripts/level_manager.gd"),
+            ("ShopGarage", "scripts/shop_garage.gd"),
+            ("AudioManager", "scripts/audio_manager.gd"),
+            ("AdManager", "scripts/ad_manager.gd"),
+        ):
+            if cls_name in combined and (self.project_dir / rel_script).is_file():
+                if rel_script not in broken_files:
+                    broken_files.append(rel_script)
+
+        ok = proc.returncode == 0 and script_error_count == 0
         return {
             "ok": ok,
             "returncode": proc.returncode,
-            "script_error_count": len(script_errors),
-            "broken_files": broken_files,
-            "error_lines": filtered or script_errors[:10],
-            "log_tail": combined.splitlines()[-25:],
+            "script_error_count": script_error_count,
+            "broken_files": sorted(set(broken_files)),
+            "error_lines": error_with_loc[:15],
+            "log_tail": raw_lines[-25:],
         }
 
 
@@ -259,11 +317,13 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/game_state.gd", "scripts/core_gameplay.gd", "scripts/main.gd"],
             "goal": (
                 f"Implement Milestone 1 for '{title}' ({genre}): {core_desc} "
-                "Create `scripts/game_state.gd` (Node storing coins, level, score, unlocked items, "
-                "upgrades, and offline JSON save/load at `user://save_v5.json`), `scripts/core_gameplay.gd` "
-                "(Node2D or Node3D implementing the complete playable loop, HUD, mobile touch buttons, win/lose "
-                "conditions, and clean `demo_tick(delta)` hook for automated walkthrough testing), and "
-                "`scripts/main.gd` (bootstrapping Splash -> Home -> Garage/Shop -> LevelSelect -> Gameplay -> Win/Lose)."
+                "Create `scripts/game_state.gd` (extends Node, storing coins, level, score, unlocked_items, "
+                "upgrades, and offline JSON save_game()/load_game() at `user://save_v5.json`), "
+                "`scripts/core_gameplay.gd` (extends Node2D or Node3D implementing the complete playable loop, "
+                "HUD, mobile touch buttons, win/lose signals, and `demo_tick(delta)` hook), and "
+                "`scripts/main.gd` (extends Node, instantiating `var game_state = load(\"res://scripts/game_state.gd\").new()` "
+                "and `add_child(game_state)`, NEVER calling static methods on `GameState`, and wiring "
+                "Splash -> Home -> Garage/Shop -> LevelSelect -> Gameplay -> Win/Lose)."
             ),
         },
         {
@@ -285,8 +345,9 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 f"Implement Milestone 3 for '{title}': Create `scripts/shop_garage.gd` (Control) displaying "
                 "5 original unlockable items (cars or neon block themes) with coin prices, 3 upgrade tracks "
                 "(max level 5) with escalating costs, buy/equip/upgrade buttons, animated preview card, and "
-                "persistence through `game_state.gd` (`user://save_v5.json`). Use ONLY valid Godot 4 Control presets "
-                "(`PRESET_FULL_RECT`, `PRESET_TOP_WIDE`, `PRESET_BOTTOM_WIDE`, `PRESET_CENTER`) and `create_tween()`."
+                "persistence through the passed `game_state` Node instance (`user://save_v5.json`). Use ONLY valid "
+                "Godot 4 Control presets (`PRESET_FULL_RECT`, `PRESET_TOP_WIDE`, `PRESET_BOTTOM_WIDE`, `PRESET_CENTER`) "
+                "and `create_tween()`."
             ),
         },
         {
@@ -309,8 +370,9 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "goal": (
                 f"Implement Milestone 5 for '{title}': Create `scripts/ad_manager.gd` (Node) with offline-safe "
                 "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and update `scripts/main.gd` "
-                "so it wires `GameState`, `LevelManager`, `ShopGarage`, `AudioManager`, `CoreGameplay`, and `AdManager` "
-                "together seamlessly—and supports `SK_WALKTHROUGH_BOT=1` env mode that smoothly tours "
+                "so it instantiates and wires `game_state`, `level_manager`, `shop_garage`, `audio_manager`, "
+                "`core_gameplay`, and `ad_manager` via `load(\"res://scripts/...\").new()` (NEVER calling non-static "
+                "methods on class names directly), and supports `SK_WALKTHROUGH_BOT=1` env mode that smoothly tours "
                 "Splash -> Home -> Garage/Shop (buys upgrade) -> Level Select -> plays 2-3 progressive levels "
                 "-> Win/Retry loop with continuous audio and crisp UI transitions."
             ),
@@ -375,6 +437,8 @@ def build_game_iteratively_v5(
             f"Required target files to write/update: {json.dumps(spec['target_files'])}\n"
             "STRICT GODOT 4.8 RULES:\n"
             "- Every script MUST compile cleanly in Godot 4.8 headless (`SCRIPT ERROR = 0`).\n"
+            "- Comments MUST use `#` (NEVER C-style `//`!).\n"
+            "- NEVER call non-static functions or members on a `class_name` directly (instantiate with `load(\"res://scripts/...\").new()`).\n"
             "- NEVER call `add_child(tween)` (use `create_tween()`).\n"
             "- NEVER use `Control.PRESET_TOP` (use `PRESET_TOP_WIDE` / `PRESET_FULL_RECT`).\n"
             "- NEVER call `AudioServer.add_bus()` or `AudioServer.set_bus_parent()` (use `\"Master\"` bus).\n"
@@ -396,30 +460,45 @@ def build_game_iteratively_v5(
         except Exception as exc:
             logger.warning("[AgentCoderV5] %s initial generation error: %s", m_id, exc)
 
-        # Iterative Godot check + automated repair loop including ALL error-referenced files
+        # Iterative Godot check + automated repair loop with exact line numbers & model escalation
         check = tools.run_godot_check()
         fix_rounds = 0
         while not check["ok"] and fix_rounds < max_fix_rounds:
             fix_rounds += 1
             err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-15:])
             files_to_inspect = sorted(set(list(spec["target_files"]) + list(check.get("broken_files") or [])))
-            broken_context = {f: tools.read_file(f, max_chars=3500) for f in files_to_inspect if tools.read_file(f)}
+            broken_context = {
+                f: tools.read_file_numbered(f, max_chars=7500)
+                for f in files_to_inspect
+                if tools.read_file(f)
+            }
+            # Escalate to strong reasoning model (`decision_router` = Gemini Flash) on repair rounds 2-3
+            repair_role = "godot_coder" if fix_rounds == 1 else "decision_router"
+            repair_fallback = "decision_router" if fix_rounds == 1 else "godot_coder"
+
             fix_prompt = (
                 f"Godot 4.8 headless check FAILED on milestone {m_id} (repair round {fix_rounds}/{max_fix_rounds}).\n"
-                f"Filtered Godot Errors:\n{err_summary}\n\n"
-                f"Broken & target files:\n{json.dumps(broken_context)[:9000]}\n\n"
-                "Fix ALL syntax, type, API, and null-reference errors across EVERY broken file listed above so "
-                "`godot --headless --check-only` AND `--quit-after 30` exit 0 with ZERO SCRIPT ERRORs.\n"
-                "- Reminder: NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
+                f"Exact Godot Errors with File & Line Numbers:\n{err_summary}\n\n"
+                f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
+                f"{json.dumps(broken_context)[:18000]}\n\n"
+                "Fix EVERY syntax, parse, type, class/instance, and API error across ALL broken files above so "
+                "`godot --headless --check-only --script` AND `--quit-after 30` exit 0 with ZERO SCRIPT ERRORs.\n"
+                "CRITICAL REMINDERS:\n"
+                "- GDScript comments use `#`, NEVER `//`!\n"
+                "- NEVER call non-static methods/properties on a class name (e.g. `GameState.load_game()` or `GameState.instance`) — "
+                "always instantiate `var game_state = load(\"res://scripts/game_state.gd\").new()` and call methods on the instance.\n"
+                "- NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
+                "- Return COMPLETE, valid, clean GDScript file contents (no line-number prefixes) for every file you fix.\n"
                 'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
             )
             try:
                 fix_data, fix_model = router.generate_json_safe(
-                    "godot_coder",
+                    repair_role,
                     fix_prompt,
                     schema_hint='{"files": [{"path": "scripts/...", "content": "..."}]}',
-                    max_tokens=6144,
-                    max_wall_s=75.0,
+                    fallback_role=repair_fallback,
+                    max_tokens=8192,
+                    max_wall_s=85.0,
                 )
                 model_used = f"{model_used}->{fix_model}"
                 written_files.extend(_apply_llm_file_bundle(tools, fix_data))
@@ -486,7 +565,13 @@ def repair_from_qa_defects(
         "stronger audio playback, smoother transitions, anti-demo depth). Keep `SCRIPT ERROR = 0`.\n"
         'Return ONLY valid JSON: {"files": [{"path": "scripts/...", "content": "..."}]}.'
     )
-    data, model_used = router.generate_json_safe("godot_coder", prompt, max_tokens=6144, max_wall_s=75.0)
+    data, model_used = router.generate_json_safe(
+        "decision_router",
+        prompt,
+        fallback_role="godot_coder",
+        max_tokens=8192,
+        max_wall_s=85.0,
+    )
     written = _apply_llm_file_bundle(tools, data)
     check = tools.run_godot_check()
     if check["ok"]:

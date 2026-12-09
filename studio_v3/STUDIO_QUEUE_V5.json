@@ -1,15 +1,16 @@
 {
-  "studio_version": "master_final_v5.0",
-  "nim_rpm_cap": 30,
-  "max_retries_per_task": 3,
-  "schedule_interval_hours": 2,
+  "version": "5.0",
+  "target_repo": "pocketagent98-ai/Game",
+  "hf_vault": "Kumarverma11/apex-drift-studio-vault",
+  "schedule_interval": "every_2_hours",
   "tasks": [
     {
       "id": "V5-UPG-1",
       "task": "Fix .yml STUDIO_PAT + Tool Caching + PulseAudio Setup",
       "status": "DONE",
       "retries": 0,
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48056435071"
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48056435071",
+      "note": ".github/workflows/studio_v3_stages.yml & sync_workflows.yml are LIVE with STUDIO_PAT + caching + PulseAudio."
     },
     {
       "id": "V5-UPG-2",
@@ -37,7 +38,7 @@
     },
     {
       "id": "V5-UPG-5",
-      "task": "Upgrade walkthrough_recorder_v4.py (4-10 Min + Real Audio) & Strict video_qa_auditor_v4.py (No 8.4 Bias)",
+      "task": "Upgrade video_qa_auditor_v4.py (Strict Native Video+Audio QA, zero 8.4 bias)",
       "status": "DONE",
       "retries": 0,
       "module": "studio_v3/video_qa_auditor_v4.py",
@@ -58,8 +59,8 @@
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 1,
-      "last_error_fixed": "Per-script --check-only across all .gd files + include error-referenced scripts in agent_coder_v5.py repair loop + Godot 4.8 API guardrails (no add_child(tween), no PRESET_TOP, no AudioServer.add_bus)"
+      "retries": 2,
+      "last_error_fixed": "Preserve Godot file:line `at:` locations + line-numbered broken file context + // comment sanitizer + GameState instance contract + escalate repair rounds 2-3 to decision_router (Gemini Flash)"
     },
     {
       "id": "V5-GAME-2",
