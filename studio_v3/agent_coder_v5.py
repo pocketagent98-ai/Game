@@ -45,6 +45,8 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "Always create child nodes programmatically in `_ready()` (`var box := VBoxContainer.new(); add_child(box)`), "
         "guard with `if is_instance_valid(node):`, NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
         "ALWAYS call `tw.tween_callback(lbl.queue_free)` on floating score labels so they NEVER pile up into a blob, "
+        "NEVER use `:=` on Variant/untyped expressions (`dict.get(...)`, `node.prop`, untyped arithmetic) — Godot 4.8 throws Parse Error `Cannot infer the type`; ALWAYS declare explicit types (`var next_lvl: int = int(game_state.current_level) + 1`), "
+        "NEVER reference `delta` outside `_process(delta: float)` / `_physics_process(delta: float)` (pass `delta: float` as a parameter to helper functions), "
         "NEVER call non-static methods on a class_name directly (always instantiate with `.new()`), "
         "NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
     ),
@@ -203,7 +205,7 @@ class GodotAgentToolsV5:
             return ""
         return p.read_text(encoding="utf-8", errors="replace")[:max_chars]
 
-    def read_file_numbered(self, rel_path: str, max_chars: int = 10000) -> str:
+    def read_file_numbered(self, rel_path: str, max_chars: int = 28000) -> str:
         """Read a file with 1-based line numbers so repair prompts match Godot's `file.gd:LINE` diagnostics."""
         raw = self.read_file(rel_path, max_chars=max_chars)
         if not raw:
@@ -419,7 +421,7 @@ class GodotAgentToolsV5:
                         broken_files.append("scripts/audio_manager.gd")
 
         if milestone_id == "M5_ADMANAGER_WALKTHROUGH":
-            main_src = self.read_file("scripts/main.gd", max_chars=24000)
+            main_src = self.read_file("scripts/main.gd", max_chars=40000)
             if main_src:
                 if "SK_WALKTHROUGH_BOT" not in main_src:
                     script_error_count += 1
@@ -721,7 +723,7 @@ def build_game_iteratively_v5(
     title: str,
     genre: str,
     router: StudioRouterV5 | None = None,
-    max_fix_rounds: int = 3,
+    max_fix_rounds: int = 4,
 ) -> dict[str, Any]:
     """Build a complete Godot 4.8 game across 5 iterative LLM-coded milestones with real Godot checks."""
     t0 = time.monotonic()
@@ -771,6 +773,8 @@ def build_game_iteratively_v5(
             "- Every script MUST compile cleanly in Godot 4.8 headless (`SCRIPT ERROR = 0`).\n"
             "- PURE-CODE SCRIPTS HAVE NO .tscn CHILD NODES: NEVER use `@onready var x = $Child` or `get_node(...)`! Create all child nodes programmatically via `.new()` + `add_child()` inside `_ready()`.\n"
             "- Comments MUST use `#` (NEVER C-style `//`!).\n"
+            "- NEVER use `:=` on Variant/untyped expressions (`dict.get(...)`, `game_state.current_level + 1`, `node.prop`) — ALWAYS use explicit types like `var next_lvl: int = int(game_state.current_level) + 1`!\n"
+            "- NEVER reference `delta` outside `_process(delta: float)` or `_physics_process(delta: float)` — pass `delta: float` explicitly to helper functions!\n"
             "- NEVER call non-static functions or members on a `class_name` directly (instantiate with `load(\"res://scripts/...\").new()`).\n"
             "- NEVER assign or call undeclared properties/methods on another script — match the exact declarations in existing scripts above.\n"
             "- NEVER call `add_child(tween)` (use `create_tween()`), and ALWAYS `queue_free()` temporary floating labels after 0.7s.\n"
@@ -792,11 +796,12 @@ def build_game_iteratively_v5(
             fix_rounds += 1
             err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-15:])
             files_to_inspect = sorted(set(list(spec["target_files"]) + list(check.get("broken_files") or [])))
-            broken_context = {
-                f: tools.read_file_numbered(f, max_chars=9000)
+            broken_blocks = [
+                f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=28000)}"
                 for f in files_to_inspect
-                if tools.read_file(f)
-            }
+                if tools.read_file(f, max_chars=28000)
+            ]
+            broken_context_text = "\n\n".join(broken_blocks)[:56000]
             repair_role = "decision_router"
             repair_fallback = "godot_coder"
 
@@ -804,13 +809,15 @@ def build_game_iteratively_v5(
                 f"Godot 4.8 headless check FAILED on milestone {m_id} (repair round {fix_rounds}/{max_fix_rounds}).\n"
                 f"Exact Godot Errors with File & Line Numbers:\n{err_summary}\n\n"
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
-                f"{json.dumps(broken_context)[:22000]}\n\n"
+                f"{broken_context_text}\n\n"
                 "Fix EVERY syntax, parse, runtime, null-node, depth-contract, type, class/instance, screen-isolation, audio-loop, walkthrough-transition, and API error across ALL broken files above so "
                 "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --fixed-fps 60 --quit-after 360` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers (including `SCREEN=WIN` & `DEMO_MOVE`) printed.\n"
                 "CRITICAL REMINDERS:\n"
                 "- NEVER use `@onready var x = $Child` or `get_node(...)` — instantiate all UI/child nodes programmatically in `_ready()` and guard `.visible` with `if is_instance_valid(node):`!\n"
                 "- In `audio_manager.gd`, set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`!\n"
                 "- GDScript comments use `#`, NEVER `//`!\n"
+                "- NEVER use `:=` on Variant/untyped expressions (`dict.get(...)`, `node.prop`, untyped arithmetic) — ALWAYS declare explicit types (`var next_lvl: int = int(game_state.current_level) + 1`)!\n"
+                "- NEVER reference `delta` outside `_process(delta: float)` / `_physics_process(delta: float)` — pass `delta: float` as a parameter!\n"
                 "- NEVER call non-static methods/properties on a class name — always instantiate `load(\"res://scripts/...\").new()`.\n"
                 "- NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
                 "- Return COMPLETE, valid, clean GDScript file contents (no line-number prefixes) for every file you fix.\n"
@@ -883,12 +890,15 @@ def repair_from_qa_defects(
         f for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/audio_manager.gd", "scripts/shop_garage.gd")
         if (game_dir / f).is_file()
     ]
-    context = {f: tools.read_file_numbered(f, max_chars=6000) for f in target_scripts}
+    context_text = "\n\n".join(
+        f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=24000)}"
+        for f in target_scripts
+    )[:56000]
 
     prompt = (
         f"Native Video+Audio QA / Walkthrough Recorder flagged critical defects in '{game_title}':\n"
         f"{json.dumps(defects, ensure_ascii=False)}\n\n"
-        f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{json.dumps(context)[:20000]}\n\n"
+        f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{context_text}\n\n"
         "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`.\n"
         "2. REAL PLAYABLE VISUALS (ZERO VOID / ZERO TEXT-BLOB): In `core_gameplay.gd`, implement `func _draw()` painting a full-screen 1280x720 `#0A0D1E` cyberpunk backdrop, a centered 8x8 glowing neon board (`draw_rect` beveled tiles), 3 polyomino pieces in a styled right-hand tray, left-hand Surge meter, top HUD (`Level`, `Score/Target`, `Coins`, `Pause`), `CPUParticles2D` bursts, and self-freeing floating labels (`queue_free()` after 0.7s). Emit `level_completed` when `score >= target_score`!\n"
@@ -917,10 +927,14 @@ def repair_from_qa_defects(
         if check["ok"]:
             break
         err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-10:])
-        broken = {f: tools.read_file_numbered(f, max_chars=7000) for f in (check.get("broken_files") or target_scripts) if tools.read_file(f)}
+        broken_text = "\n\n".join(
+            f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=28000)}"
+            for f in (check.get("broken_files") or target_scripts)
+            if tools.read_file(f, max_chars=28000)
+        )[:56000]
         fix_p = (
             f"Fix these Godot 4.8 compile/runtime/contract errors after QA patch:\n{err_summary}\n\n"
-            f"Files:\n{json.dumps(broken)[:18000]}\n\n"
+            f"Files:\n{broken_text}\n\n"
             "Output ONLY fixed files using `<<<FILE:scripts/...>>>\n...\n<<<END_FILE>>>`."
         )
         fix_files, _ = _generate_files_safe(router, "decision_router", fix_p, fallback_role="godot_coder", max_tokens=16384, max_wall_s=85.0)
