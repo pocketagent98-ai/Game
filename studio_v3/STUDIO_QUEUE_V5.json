@@ -59,9 +59,9 @@
       "tag": "v3.0-neon-block-surge",
       "genre": "puzzle_2d_3d",
       "status": "IN_PROGRESS",
-      "retries": 5,
+      "retries": 6,
       "last_qa_score": 1.5,
-      "last_error_fixed": "Run #53 passed all 5 milestones + 246s video+audio probe PASS (979KB, -8.0dB, real_audio_present=true), failing only on runtime SCRIPT ERROR (`current_level` property mismatch in main.gd:295 -> CoreGameplay). Added M5 fast headless walkthrough smoke test (`SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180`), explicit CoreGameplay API contract + snippet visibility in agent_coder_v5.py, and `godot_script_errors` defect extraction in release_publisher_v5.py."
+      "last_error_fixed": "Run #54 M5 fast smoke test caught `@onready $BuyNextUpgradeBtn` null-node crash in pure-code shop_garage.gd + main.gd:58 null visible assignment. Permanently banned `@onready $Child`/`get_node()` on pure-code scripts via static contract check in agent_coder_v5.py, captured `ERROR: Node not found:`, and switched repair rounds to Gemini decision_router immediately."
     },
     {
       "id": "V5-GAME-2",

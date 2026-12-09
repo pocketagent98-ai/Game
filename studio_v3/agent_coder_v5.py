@@ -11,10 +11,11 @@ Replaces hardcoded demo templates with a real LLM-driven iterative coding agent:
   5. AdManager Hooks, Active 246s Walkthrough Bot & Visual Polish
 - Uses robust `<<<FILE:path>>>...<<<END_FILE>>>` delimiter parsing (with JSON fallback) so large GDScript
   files with quotes/escapes NEVER fail with `JSONDecodeError`.
+- Pure-code scene safety: enforces programmatic node creation (`var x := VBoxContainer.new(); add_child(x)`)
+  and blocks `@onready var x = $Child` / `get_node(...)` crashes on `.new()`-instantiated scripts.
 - After each milestone: real `godot --headless --check-only --script` across EVERY `.gd` file,
   headless boot (`--quit-after 30`), PLUS a fast headless runtime walkthrough smoke test
-  (`SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180`) on M5 so runtime errors inside
-  `start_gameplay()` / `demo_tick()` are caught and auto-repaired BEFORE the 4-minute recording.
+  (`SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180`) on M5.
 """
 
 from __future__ import annotations
@@ -38,15 +39,17 @@ logger = logging.getLogger("studio_v3.agent_coder_v5")
 GODOT_SKILLS_CATALOG: dict[str, str] = {
     "godot4_gdscript_typing": (
         "Strict Godot 4.8 GDScript: comments MUST use `#` (NEVER `//`!). Typed vars (`var score: int = 0`), "
-        "`@onready`, `super._ready()`, NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
-        "NEVER call non-static methods on a class_name directly (always instantiate with `.new()` and pass "
-        "the instance), NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
+        "PURE-CODE SCRIPTS HAVE NO .tscn CHILD NODES — NEVER use `@onready var x = $Child` or `get_node(...)`! "
+        "Always create child nodes programmatically in `_ready()` (`var box := VBoxContainer.new(); add_child(box)`), "
+        "guard with `if is_instance_valid(node):`, NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
+        "NEVER call non-static methods on a class_name directly (always instantiate with `.new()`), "
+        "NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
     ),
     "godot4_mobile_touch_ui": (
-        "Build vibrant dark-neon mobile CanvasLayer UI (rich `#0A0D1E` midnight navy backdrop, NEVER flat grey!), "
-        "`Control.PRESET_FULL_RECT`, `Control.PRESET_TOP_WIDE`, `Control.PRESET_BOTTOM_WIDE`, `Control.PRESET_CENTER` (NEVER `PRESET_TOP`), "
-        "glowing `StyleBoxFlat` rounded cards with cyan/magenta/gold borders, large touch buttons (min 64px height), "
-        "and strict single-active-screen visibility isolation so screens NEVER overlap."
+        "Build vibrant dark-neon mobile CanvasLayer UI programmatically in `_ready()` (NEVER `@onready $Node`!), "
+        "rich `#0A0D1E` midnight navy backdrop (NEVER flat grey!), `Control.PRESET_FULL_RECT`, `Control.PRESET_TOP_WIDE`, "
+        "`Control.PRESET_BOTTOM_WIDE`, `Control.PRESET_CENTER` (NEVER `PRESET_TOP`), glowing `StyleBoxFlat` rounded cards "
+        "with cyan/magenta/gold borders, large touch buttons (min 64px height), and strict single-active-screen isolation."
     ),
     "godot4_3d_lighting_pbr": (
         "Use `WorldEnvironment` with `Environment` (ACES tonemap, subtle glow), `DirectionalLight3D` "
@@ -191,7 +194,8 @@ class GodotAgentToolsV5:
         )
 
         combined_logs: list[str] = []
-        for rel_gd in [f for f in self.list_files("scripts") if f.endswith(".gd")]:
+        all_gd = [f for f in self.list_files("scripts") if f.endswith(".gd")]
+        for rel_gd in all_gd:
             p_chk = subprocess.run(
                 [
                     str(self.godot_bin),
@@ -265,7 +269,17 @@ class GodotAgentToolsV5:
         script_error_count = 0
         for idx, ln in enumerate(raw_lines):
             s = ln.strip()
-            if any(k in s for k in ("SCRIPT ERROR", "PARSE ERROR", "Compile Error", "Parser Error", "Failed to load script")):
+            if any(
+                k in s
+                for k in (
+                    "SCRIPT ERROR",
+                    "PARSE ERROR",
+                    "Compile Error",
+                    "Parser Error",
+                    "Failed to load script",
+                    "ERROR: Node not found:",
+                )
+            ):
                 script_error_count += 1
                 loc = ""
                 if idx + 1 < len(raw_lines) and raw_lines[idx + 1].strip().startswith("at:"):
@@ -286,6 +300,18 @@ class GodotAgentToolsV5:
             if cls_name in combined and (self.project_dir / rel_script).is_file():
                 if rel_script not in broken_files:
                     broken_files.append(rel_script)
+
+        # Pure-code safety contract: block `@onready var ... = $Child` / `get_node(` on scripts without .tscn children
+        onready_pat = re.compile(r"^\s*@onready\s+var\s+.*=\s*(\$|get_node\s*\()", flags=re.MULTILINE)
+        for rel_gd in all_gd:
+            src = self.read_file(rel_gd, max_chars=16000)
+            if src and onready_pat.search(src):
+                script_error_count += 1
+                error_with_loc.append(
+                    f"CONTRACT ERROR: {rel_gd} uses `@onready var ... = $Child` / `get_node(...)`, which returns NULL because pure-code `.new()` scripts have NO pre-existing scene children! Replace `@onready` with plain `var` members created via `.new()` + `add_child()` inside `_ready()`."
+                )
+                if rel_gd not in broken_files:
+                    broken_files.append(rel_gd)
 
         # Contract checks for M4 (real audio playback) & M5 (walkthrough bot + screen isolation + audio wiring)
         if milestone_id in ("M4_VFX_AUDIO_POLISH", "M5_ADMANAGER_WALKTHROUGH"):
@@ -438,9 +464,10 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "`scripts/core_gameplay.gd` (extends Node2D or Node3D MUST explicitly declare `var current_level: int = 1`, "
                 "`signal level_completed(score: int, coins: int)`, `func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void`, "
                 "and `func demo_tick(delta: float) -> void` that actively plays a move every ~0.8s with visible animations, "
-                "particle bursts, and score gains), and `scripts/main.gd` (extends Node, with a strict `show_screen(screen_name: String)` "
-                "state machine that hides/disables ALL other screens via `.visible = false` so `core_gameplay` NEVER "
-                "overlaps Home, Shop, or Level Select!)."
+                "particle bursts, and score gains — build ALL child nodes programmatically in `_ready()`, NEVER `@onready $Child`!), "
+                "and `scripts/main.gd` (extends Node, with a strict `show_screen(screen_name: String)` state machine that "
+                "guards `if is_instance_valid(scr):` and hides/disables ALL other screens via `.visible = false` so `core_gameplay` "
+                "NEVER overlaps Home, Shop, or Level Select!)."
             ),
         },
         {
@@ -460,7 +487,8 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/shop_garage.gd"],
             "goal": (
                 f"Implement Milestone 3 for '{title}': Create `scripts/shop_garage.gd` (extends Control, full-rect "
-                "opaque dark-neon panel `#0C1026` so nothing bleeds through) displaying 5 original unlockable items "
+                "opaque dark-neon panel `#0C1026` built 100% programmatically in `_ready()` with `.new()` + `add_child()` — "
+                "NEVER use `@onready var x = $Child` or `get_node(...)`!) displaying 5 original unlockable items "
                 "(cars or neon block themes) with coin prices, 3 upgrade tracks (max level 5) with escalating costs, "
                 "buy/equip/upgrade buttons, animated preview card, `buy_next_demo_upgrade()` helper for walkthrough, "
                 "and persistence through the passed `game_state` Node instance (`user://save_v5.json`). Use ONLY valid "
@@ -492,6 +520,8 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and update `scripts/main.gd` "
                 "so it instantiates and `add_child()`s `game_state`, `level_manager`, `shop_garage`, `audio_manager`, "
                 "`core_gameplay`, and `ad_manager` via `load(\"res://scripts/...\").new()`. "
+                "PURE-CODE SAFETY: NEVER use `@onready $Child` or `get_node(...)`; create every screen container in `_ready()` "
+                "and guard every `.visible = ...` with `if is_instance_valid(node):`! "
                 "SAFE API CONTRACT: Only call methods/properties that exist on `core_gameplay` (use `if core_gameplay.has_method(\"start_level\"): core_gameplay.start_level(lvl, lvl_data)` and NEVER assign undeclared properties!). "
                 "STRICT SCREEN ISOLATION: `show_screen(name)` MUST set `.visible = false` and `process_mode = Node.PROCESS_MODE_DISABLED` "
                 "on EVERY inactive screen (especially `core_gameplay` when on Splash/Home/Garage/LevelSelect!) so zero UI overlap occurs. "
@@ -594,6 +624,7 @@ def build_game_iteratively_v5(
             f"Required target files to write/update: {json.dumps(spec['target_files'])}\n"
             "STRICT GODOT 4.8 RULES:\n"
             "- Every script MUST compile cleanly in Godot 4.8 headless (`SCRIPT ERROR = 0`).\n"
+            "- PURE-CODE SCRIPTS HAVE NO .tscn CHILD NODES: NEVER use `@onready var x = $Child` or `get_node(...)`! Create all child nodes programmatically via `.new()` + `add_child()` inside `_ready()`.\n"
             "- Comments MUST use `#` (NEVER C-style `//`!).\n"
             "- NEVER call non-static functions or members on a `class_name` directly (instantiate with `load(\"res://scripts/...\").new()`).\n"
             "- NEVER assign or call undeclared properties/methods on another script — match the exact declarations in existing scripts above.\n"
@@ -621,17 +652,19 @@ def build_game_iteratively_v5(
                 for f in files_to_inspect
                 if tools.read_file(f)
             }
-            repair_role = "godot_coder" if fix_rounds == 1 else "decision_router"
-            repair_fallback = "decision_router" if fix_rounds == 1 else "godot_coder"
+            # Use fast, high-precision Gemini decision_router immediately on repair rounds for reliable multi-file fixes
+            repair_role = "decision_router"
+            repair_fallback = "godot_coder"
 
             fix_prompt = (
                 f"Godot 4.8 headless check FAILED on milestone {m_id} (repair round {fix_rounds}/{max_fix_rounds}).\n"
                 f"Exact Godot Errors with File & Line Numbers:\n{err_summary}\n\n"
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
                 f"{json.dumps(broken_context)[:18000]}\n\n"
-                "Fix EVERY syntax, parse, runtime, type, class/instance, screen-isolation, audio, and API error across ALL broken files above so "
+                "Fix EVERY syntax, parse, runtime, null-node, type, class/instance, screen-isolation, audio, and API error across ALL broken files above so "
                 "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --quit-after 180` exit 0 with ZERO SCRIPT ERRORs.\n"
                 "CRITICAL REMINDERS:\n"
+                "- NEVER use `@onready var x = $Child` or `get_node(...)` — instantiate all UI/child nodes programmatically in `_ready()` and guard `.visible` with `if is_instance_valid(node):`!\n"
                 "- GDScript comments use `#`, NEVER `//`!\n"
                 "- NEVER call non-static methods/properties on a class name — always instantiate `load(\"res://scripts/...\").new()`.\n"
                 "- NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
@@ -711,8 +744,8 @@ def repair_from_qa_defects(
         f"{json.dumps(defects, ensure_ascii=False)}\n\n"
         f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{json.dumps(context)[:16000]}\n\n"
         "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
-        "1. ZERO RUNTIME ERRORS: Fix any `SCRIPT ERROR` / missing property/method mismatches between `main.gd` and `core_gameplay.gd` (ensure `var current_level: int = 1`, `func start_level(lvl_idx: int, lvl_data: Dictionary = {})`, `func demo_tick(delta: float)` match!).\n"
-        "2. SCREEN ISOLATION: `main.gd` MUST have `show_screen(name)` that sets `.visible = false` and "
+        "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`. Fix any `SCRIPT ERROR` / missing property/method mismatches between `main.gd` and `core_gameplay.gd` (`var current_level: int = 1`, `func start_level(lvl_idx: int, lvl_data: Dictionary = {})`, `func demo_tick(delta: float)`).\n"
+        "2. SCREEN ISOLATION: `main.gd` MUST have `show_screen(name)` that guards `if is_instance_valid(scr):` and sets `.visible = false` and "
         "`process_mode = Node.PROCESS_MODE_DISABLED` on ALL inactive screens (especially hiding `core_gameplay` during Splash/Home/Garage/LevelSelect).\n"
         "3. LIVE 246s WALKTHROUGH + FAST SMOKE: When `SK_WALKTHROUGH_BOT == \"1\"`, `main.gd` MUST smoothly transition "
         "(with `var bot_speed = 20.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`): "
@@ -738,7 +771,6 @@ def repair_from_qa_defects(
         written.append(rel)
 
     check = tools.run_godot_check(milestone_id="M5_ADMANAGER_WALKTHROUGH")
-    # If QA patch introduced a syntax/runtime slip, run up to 2 quick compile+smoke fix rounds
     for _ in range(2):
         if check["ok"]:
             break
