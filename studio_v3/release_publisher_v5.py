@@ -367,11 +367,19 @@ def run_v5_full_game_pipeline(tag: str, out_dir: str = "stage6_outputs", hf_repo
         if qa_res.get("status") == "PASS":
             break
 
-        defects = qa_res.get("scorecard", {}).get("critical_defects") or [
-            f"Overall score {qa_res.get('scorecard', {}).get('overall_score', 0.0)} < 8.0; improve visuals, HUD, gameplay depth, and audio sync."
-        ]
+        sc = qa_res.get("scorecard") or {}
+        defects = list(sc.get("critical_defects") or [])
+        polish_recs = list(sc.get("polish_recommendations") or [])
+        for rec in polish_recs:
+            defects.append(f"POLISH_REQUIRED: {rec}")
+        defects.append(
+            f"SUBSCORES (need >=8.0 overall): visual_quality={sc.get('visual_quality', 0)}, "
+            f"audio_sync={sc.get('audio_sync', 0)}, ui_ux={sc.get('ui_ux', 0)}, "
+            f"gameplay_depth={sc.get('gameplay_depth', 0)}, anti_demo_score={sc.get('anti_demo_score', 0)}, "
+            f"overall={sc.get('overall_score', 0)}. ADDITIVE POLISH ONLY — preserve all working screens, levels 1-10, and audio while upgrading weak subscores to >=8.5!"
+        )
         if qa_round < 3:
-            logger.warning("[V5-GAME] QA round %d failed (score=%.2f). Running agent_coder_v5 repair...", qa_round, float(qa_res.get("scorecard", {}).get("overall_score", 0.0)))
+            logger.warning("[V5-GAME] QA round %d failed (score=%.2f). Running agent_coder_v5 repair...", qa_round, float(sc.get("overall_score", 0.0)))
             repair_from_qa_defects(game_dir=game_dir, game_title=title, defects=defects, router=router)
 
     if qa_res.get("status") != "PASS":
