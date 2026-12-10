@@ -88,8 +88,8 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "In `_ready()`, synthesize a RICH, MODERN, MULTI-LAYERED 8-second ambient synthwave BGM: warm detuned sine+triangle pad chords "
         "(`Cmaj7 -> Am7 -> Fmaj7 -> G6` at 130-392Hz) + soft pulsing sub-bass (`65-110Hz`) + gentle shimmering arpeggio motif (`261-523Hz`) "
         "with smooth ADSR envelopes and seamless loop crossfade (NEVER harsh square waves, retro bleeps, or clipping!), SET BOTH "
-        "`bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0`, and call `.play()`. "
-        "Create an 8-player SFX pool at `volume_db = -3.0` with `play_sfx(name: String, pitch_scale: float = 1.0)` playing modern harmonic "
+        "`bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -12.0`, and call `.play()`. "
+        "Create an 8-player SFX pool at `volume_db = -2.0` with `play_sfx(name: String, pitch_scale: float = 1.0)` playing modern harmonic "
         "musical sounds (warm percussive thud for `place`, shimmering major-triad chord chime for `clear`, pitch-rising harmonic swell for `combo` "
         "using `pitch_scale = 1.0 + min(combo, 6) * 0.08`, crisp metallic chime for `coin`, celebratory arpeggio fanfare for `win`, soft descending "
         "synth for `lose`, dramatic bass sweep for `boost`/power-up) ONLY on real discrete events (NEVER spammed every frame!)."
@@ -316,7 +316,7 @@ class GodotAgentToolsV5:
                         "--path",
                         str(self.project_dir),
                         "--quit-after",
-                        "360",
+                        "420",
                     ],
                     env=smoke_env,
                     capture_output=True,
@@ -486,32 +486,41 @@ class GodotAgentToolsV5:
                     if "scripts/main.gd" not in broken_files:
                         broken_files.append("scripts/main.gd")
 
-            # Runtime verification: prove Splash -> Home -> Shop -> Level Select -> Gameplay -> DEMO_MOVE -> WIN actually ran!
+            # Runtime verification: prove full multi-level progression (ZERO frozen WIN modals, ZERO 1-block instant wins!)
             smoke_upper = smoke_output.upper()
             missing_transitions: list[str] = []
             if "[WALKTHROUGH] SCREEN=HOME" not in smoke_upper:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=HOME")
             if "[WALKTHROUGH] SCREEN=SHOP" not in smoke_upper and "[WALKTHROUGH] SCREEN=GARAGE" not in smoke_upper:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=SHOP")
+            if "[WALKTHROUGH] SHOP_BUY" not in smoke_upper:
+                missing_transitions.append("[WALKTHROUGH] SHOP_BUY")
             if "[WALKTHROUGH] SCREEN=LEVEL_SELECT" not in smoke_upper:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=LEVEL_SELECT")
-            if "[WALKTHROUGH] SCREEN=GAMEPLAY" not in smoke_upper:
+            gameplay_hits = smoke_upper.count("[WALKTHROUGH] SCREEN=GAMEPLAY")
+            if gameplay_hits < 1:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=GAMEPLAY")
-            if "[WALKTHROUGH] DEMO_MOVE" not in smoke_upper:
-                missing_transitions.append("[WALKTHROUGH] DEMO_MOVE")
+            demo_move_hits = smoke_upper.count("[WALKTHROUGH] DEMO_MOVE")
+            if demo_move_hits < 10:
+                missing_transitions.append(f"[WALKTHROUGH] DEMO_MOVE x10+ (got {demo_move_hits})")
             if "[WALKTHROUGH] SCREEN=WIN" not in smoke_upper:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=WIN")
+            has_level2 = ("[WALKTHROUGH] LEVEL=2" in smoke_upper) or (gameplay_hits >= 2)
+            if not has_level2:
+                missing_transitions.append("[WALKTHROUGH] LEVEL=2 (WIN modal FROZE instead of advancing to Level 2!)")
             if missing_transitions:
                 script_error_count += 1
                 error_with_loc.append(
-                    "CONTRACT ERROR: M5 fast walkthrough smoke test did NOT execute all required screens/gameplay/win loop! "
-                    f"Missing runtime log markers: {missing_transitions}. "
-                    "Ensure `main.gd` prints `[WALKTHROUGH] SCREEN=HOME/SHOP/LEVEL_SELECT/GAMEPLAY/WIN` inside `show_screen()`, "
-                    "advances `bot_timer += delta * (25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0)` "
-                    "through 0-6s Splash -> 6-16s Home -> 16-34s Shop -> 34-46s Level Select -> 46-246s Gameplay, "
-                    "AND `core_gameplay.gd` prints `[WALKTHROUGH] DEMO_MOVE` on each move AND emits `level_completed` within ~25s of Level 1 so `main.gd` shows the Win overlay (`SCREEN=WIN`) and advances to Level 2 & Level 3!"
+                    "CONTRACT ERROR: M5 fast walkthrough smoke test failed multi-level runtime contract! "
+                    f"Missing/failed markers: {missing_transitions}. "
+                    "FIX ALL 3: "
+                    "(1) `shop_garage.gd` MUST print `[WALKTHROUGH] SHOP_BUY` when `buy_next_demo_upgrade()` succeeds; "
+                    "(2) `core_gameplay.gd` MUST print `[WALKTHROUGH] LEVEL=<n>` in `start_level()`, reset `score = 0` & `level_finished = false`, "
+                    "and require >=8-12 moves (~25s, printing `[WALKTHROUGH] DEMO_MOVE` each move) to reach `target_score` (NEVER 1-block instant win!); "
+                    "(3) `main.gd` MUST run a `win_timer += delta * bot_speed` while `current_screen == \"WIN\"` and after 4.0s automatically hide `win_overlay`, "
+                    "increment `current_level`, call `core_gameplay.start_level(current_level, lvl_data)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!"
                 )
-                for f in ("scripts/main.gd", "scripts/core_gameplay.gd"):
+                for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/shop_garage.gd"):
                     if f not in broken_files:
                         broken_files.append(f)
 
@@ -621,7 +630,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "and offline JSON save_game()/load_game() at `user://save_v5.json`), and `scripts/core_gameplay.gd` "
                 "(extends Node2D or Node3D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
                 "`var game_state: Node = null`, `signal level_completed(score: int, coins: int)`, "
-                "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void`, and `func demo_tick(delta: float) -> void` "
+                "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `level_finished = false`, `is_active = true`, clear/rebuild the board for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(delta: float) -> void` "
                 "that actively picks a valid piece & grid cell every ~0.85s, places the polyomino on the 8x8 board, clears full rows/cols, "
                 "spawns `CPUParticles2D` bursts + self-freeing floating score popup, plays `place`/`clear` SFX via `audio_manager`, "
                 "calls `queue_redraw()`, prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` "
@@ -661,12 +670,12 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "Expose `var game_state: Node = null`, `var audio_manager: Node = null`, `func refresh_ui() -> void`, and "
                 "`func buy_next_demo_upgrade() -> bool` that unlocks & equips the next affordable theme OR buys 1 upgrade ONCE per call, "
                 "deducts the exact price from `game_state.coins`, redraws the live preview in the new theme color, updates the Coin HUD, "
-                "saves via `game_state.save_game()`, and plays `audio_manager.play_sfx(\"coin\")`!"
+                "saves via `game_state.save_game()`, prints `print(\"[WALKTHROUGH] SHOP_BUY coins=\" + str(game_state.coins))`, and plays `audio_manager.play_sfx(\"coin\")`! NEVER dump raw array/dictionary text on screen — use styled `PanelContainer` cards with color swatches and BUY/EQUIP buttons!"
             ),
         },
         {
             "id": "M4_VFX_AUDIO_POLISH",
-            "title": "Warm Ambient Looping Synthwave BGM (-18 dB) + Crisp Synced SFX Pool (-3 dB)",
+            "title": "Warm Ambient Looping Synthwave BGM (-12 dB) + Crisp Synced SFX Pool (-2 dB)",
             "target_files": ["scripts/audio_manager.gd"],
             "goal": (
                 f"Implement Milestone 4 for '{title}': Create `scripts/audio_manager.gd` (extends Node) that loads "
@@ -676,8 +685,8 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "BGM (warm detuned sine+triangle pad chords `Cmaj7 -> Am7 -> Fmaj7 -> G6` + soft pulsing sub-bass 65-110Hz + "
                 "gentle shimmering arpeggio motif 261-523Hz with smooth 0.08s ADSR envelopes and seamless loop crossfade — "
                 "NEVER harsh retro bleeps, square waves, or clipping!), SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` "
-                "AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0`, and start `.play()` immediately! "
-                "Create an 8-channel `AudioStreamPlayer` SFX pool at `volume_db = -3.0` exposing `play_sfx(name: String, pitch_scale: float = 1.0)` "
+                "AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -12.0`, and start `.play()` immediately! "
+                "Create an 8-channel `AudioStreamPlayer` SFX pool at `volume_db = -2.0` exposing `play_sfx(name: String, pitch_scale: float = 1.0)` "
                 "with modern musical harmonic tones (NOT retro bleeps) mapped to `click`, `coin`, `place`, `clear`, `combo`, `win`, `lose`, `boost`, `collision`!"
             ),
         },
@@ -711,7 +720,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "14-32s Shop (`SCREEN=SHOP`, call `shop_garage.buy_next_demo_upgrade()` ONCE at 19s to unlock+equip Cyber Magenta & ONCE at 25s for an upgrade, updating the live preview & Coin HUD) -> "
                 "32-42s Level Select (`SCREEN=LEVEL_SELECT`, 10-level glowing grid, click Level 1) -> "
                 "42-246s Active Live Gameplay (`SCREEN=GAMEPLAY`): call `core_gameplay.demo_tick(delta * bot_speed)` ONLY while `current_screen == \"GAMEPLAY\"`. "
-                "Progress sequentially across ALL levels: Level 1 -> WIN (5s) -> Level 2 -> WIN (5s) -> Level 3 (show one brief `GAME OVER / RETRY` demo overlay once -> click RETRY -> beat Level 3 -> WIN) -> Level 4 -> WIN -> Level 5 -> WIN -> Level 6 (never stuck looping 1-3!)."
+                "CRITICAL AUTO-ADVANCE FROM WIN/LOSE (NEVER FREEZE ON LEVEL COMPLETE!): Maintain `var overlay_timer: float = 0.0` in `_process(delta)`: whenever `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed`, and when `overlay_timer >= 4.0`, AUTOMATICALLY hide `win_overlay`, increment `game_state.current_level += 1`, call `core_gameplay.start_level(game_state.current_level, level_manager.get_level(game_state.current_level))`, and call `show_screen(\"GAMEPLAY\")`! Likewise for `LOSE` (retry after 3.5s). Progress sequentially: Level 1 -> WIN (4s) -> Level 2 -> WIN (4s) -> Level 3 (one brief GAME OVER / RETRY -> beat Level 3 -> WIN) -> Level 4 -> WIN -> Level 5 -> WIN -> Level 6!"
             ),
         },
     ]
@@ -858,7 +867,7 @@ def build_game_iteratively_v5(
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
                 f"{broken_context_text}\n\n"
                 "Fix EVERY syntax, parse, runtime, null-node, depth-contract, type, class/instance, screen-isolation, audio-loop, walkthrough-transition, and API error across ALL broken files above so "
-                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --fixed-fps 60 --quit-after 360` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers (including `SCREEN=WIN` & `DEMO_MOVE`) printed.\n"
+                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --fixed-fps 60 --quit-after 420` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers (including `SHOP_BUY`, `DEMO_MOVE` x10+, `SCREEN=WIN`, & `LEVEL=2`) printed.\n"
                 "CRITICAL REMINDERS:\n"
                 "- NEVER use `@onready var x = $Child` or `get_node(...)` — instantiate all UI/child nodes programmatically in `_ready()` and guard `.visible` with `if is_instance_valid(node):`!\n"
                 "- In `audio_manager.gd`, set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`!\n"
@@ -950,8 +959,8 @@ def repair_from_qa_defects(
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`, guard `show_screen(name)` with `if current_screen == name: return`, and guard all array indices & node/tween refs with `is_instance_valid(...)` so `SCRIPT ERROR = 0` for the entire 246s run.\n"
         "2. RICH PER-LEVEL VISUAL VARIETY + MECHANICS + JUICY VFX: In `core_gameplay.gd`, render a distinct per-level animated neon backdrop (drifting starfield + perspective grid tinted to each level's `theme_hex`), add Locked Ice Obstacle cells & 2x Multiplier Bonus cells from Level 2+, add an active `SURGE NOVA` row-blast power-up button (used in gameplay & demo_tick when charged), apply `game_state.equipped_item` colors uniformly to BOTH board & tray blocks, animate pieces gliding smoothly (0.45s ease-out) with a translucent ghost preview, and trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150` popups at exact tile coordinates!\n"
         "3. GENRE-MATCHED SHOP + LIVE PREVIEW + REALISTIC COINS: Populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, genre-matched items (no racing words in puzzle!), exact `game_state.coins` sync (ZERO runaway auto-increment!), and one-shot `buy_next_demo_upgrade()`.\n"
-        "4. ZERO POPUP LEAKS + FULL LEVEL 1->6 & RETRY PROGRESSION: Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`, use one-shot booleans for every timed walkthrough step, animate Splash 0%->100%, and advance cleanly Level 1 -> WIN -> Level 2 -> WIN -> Level 3 (with brief Game Over/Retry showcase) -> Level 4 -> Level 5 -> Level 6!\n"
-        "5. MODERN LUSH SYNTHWAVE AUDIO: Multi-layered ambient synthwave BGM (warm pad chords + soft sub-bass + gentle arpeggio, `LOOP_FORWARD` + `loop_end`, `-18 dB`, zero harsh buzzer/clipping) + harmonic musical SFX (`-3 dB`, NOT retro bleeps!) with rising combo `pitch_scale` ONLY on real discrete events.\n"
+        "4. ZERO FROZEN WIN MODALS + FULL LEVEL 1->6 & RETRY PROGRESSION: Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`; reset `score = 0` & `level_finished = false` in `start_level()` (NEVER 1-block instant win — require >=10 moves per level!); and in `main.gd` `_process(delta)`, while `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed` and at `>= 4.0` AUTOMATICALLY hide `win_overlay`, advance to `current_level + 1`, call `core_gameplay.start_level(...)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!\n"
+        "5. MODERN LUSH SYNTHWAVE AUDIO: Multi-layered ambient synthwave BGM (warm pad chords + soft sub-bass + gentle arpeggio, `LOOP_FORWARD` + `loop_end`, `-12 dB`, zero harsh buzzer/clipping) + harmonic musical SFX (`-2 dB`, NOT retro bleeps!) with rising combo `pitch_scale` ONLY on real discrete events.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
         "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
         "<<<FILE:scripts/core_gameplay.gd>>>\n...\n<<<END_FILE>>>\n"
