@@ -1,75 +1,59 @@
 {
-  "version": "5.0",
-  "target_repo": "pocketagent98-ai/Game",
-  "hf_vault": "Kumarverma11/apex-drift-studio-vault",
-  "schedule_interval": "every_2_hours",
+  "studio_version": "5.0",
+  "repository": "pocketagent98-ai/Game",
+  "updated_at": "2026-12-10T21:08:00Z",
   "tasks": [
     {
       "id": "V5-UPG-1",
-      "task": "Fix .yml STUDIO_PAT + Tool Caching + PulseAudio Setup",
-      "status": "DONE",
-      "retries": 0,
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48056435071",
-      "note": ".github/workflows/studio_v3_stages.yml & sync_workflows.yml are LIVE with STUDIO_PAT + caching + PulseAudio."
+      "title": "Router v5 Safe + Strict JSON Extractor + 2s Gap Lock & Backoff",
+      "status": "DONE"
     },
     {
       "id": "V5-UPG-2",
-      "task": "Upgrade router_v5_safe.py (Safe JSON Parser + 30 RPM Backoff + Gemini Decision Router)",
-      "status": "DONE",
-      "retries": 0,
-      "module": "studio_v3/router_v5_safe.py",
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48070916747"
+      "title": "Offline Procedural SFX/VFX & Zero-Copyright Asset Pipeline",
+      "status": "DONE"
     },
     {
       "id": "V5-UPG-3",
-      "task": "Upgrade asset_scout_v4.py (CC0 APIs + 3-Step VLM Gate >=8/10 + Forma + genny)",
-      "status": "DONE",
-      "retries": 0,
-      "module": "studio_v3/asset_factory_v5.py",
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48085273604"
+      "title": "Real Iterative Godot 4.8 Coding Agent (agent_coder_v5.py)",
+      "status": "DONE"
     },
     {
       "id": "V5-UPG-4",
-      "task": "Build agent_coder_v5.py (Real Iterative Godot 4.8 Agent + Godot-only Skill Router)",
-      "status": "DONE",
-      "retries": 0,
-      "module": "studio_v3/agent_coder_v5.py",
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48116112622"
+      "title": "PulseAudio + FFmpeg Real 4+ Min Video+Audio Walkthrough Recorder",
+      "status": "DONE"
     },
     {
       "id": "V5-UPG-5",
-      "task": "Upgrade video_qa_auditor_v4.py (Strict Native Video+Audio QA, zero 8.4 bias)",
-      "status": "DONE",
-      "retries": 0,
-      "module": "studio_v3/video_qa_auditor_v4.py",
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48135100326"
+      "title": "Strict Native Video+Audio QA Auditor (>= 8.0/10, Zero 8.4 Bias)",
+      "status": "DONE"
     },
     {
       "id": "V5-UPG-6",
-      "task": "Upgrade stage6_security_release.py (Signed APK/AAB + Real gh release create + Dual Archive)",
+      "title": "Real Signed APK + STUDIO_PAT GitHub Release + HF Archive Gate",
       "status": "DONE",
-      "retries": 0,
-      "module": "studio_v3/release_publisher_v5.py",
-      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48158775598",
-      "verified_release": "https://github.com/pocketagent98-ai/Game/releases/tag/v5.0-upg6-verified"
+      "release_url": "https://github.com/pocketagent98-ai/Game/releases/tag/v5.0-upg6-verified"
     },
     {
       "id": "V5-GAME-1",
-      "name": "Neon Block Surge",
-      "tag": "v3.0-neon-block-surge",
+      "game_tag": "v3.0-neon-block-surge",
+      "title": "Neon Block Surge v3.0",
       "genre": "puzzle_2d_3d",
-      "status": "IN_PROGRESS",
-      "retries": 6,
-      "last_qa_score": 1.5,
-      "last_error_fixed": "Run #54 M5 fast smoke test caught `@onready $BuyNextUpgradeBtn` null-node crash in pure-code shop_garage.gd + main.gd:58 null visible assignment. Permanently banned `@onready $Child`/`get_node()` on pure-code scripts via static contract check in agent_coder_v5.py, captured `ERROR: Node not found:`, and switched repair rounds to Gemini decision_router immediately."
+      "status": "DONE",
+      "workflow_run_url": "https://github.com/pocketagent98-ai/Game/actions/runs/48622399604",
+      "qa_score": 8.3,
+      "qa_model": "gemini-2.5-flash",
+      "release_url": "https://github.com/pocketagent98-ai/Game/releases/tag/v3.0-neon-block-surge",
+      "apk_url": "https://github.com/pocketagent98-ai/Game/releases/download/v3.0-neon-block-surge/v3.0-neon-block-surge-release.apk",
+      "walkthrough_url": "https://github.com/pocketagent98-ai/Game/releases/download/v3.0-neon-block-surge/v3.0-neon-block-surge_walkthrough.mp4",
+      "hf_archive_url": "https://huggingface.co/datasets/Kumarverma11/apex-drift-studio-vault/tree/main/projects/v3.0-neon-block-surge/final"
     },
     {
       "id": "V5-GAME-2",
-      "name": "Turbo Drift Horizon",
-      "tag": "v3.0-turbo-drift-horizon",
+      "game_tag": "v3.0-turbo-drift-horizon",
+      "title": "Turbo Drift Horizon v3.0",
       "genre": "racing_3d",
-      "status": "PENDING",
-      "retries": 0
+      "status": "IN_PROGRESS"
     }
   ]
 }
