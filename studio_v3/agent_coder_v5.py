@@ -65,18 +65,22 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
     ),
     "godot4_2d_puzzle_grid": (
         "Build a FULL-FEATURED, AAA-POLISH 1280x720 2D Neon Block Surge puzzle (NEVER teleporting blocks or static center-screen VFX!): "
-        "In `func _draw()`, paint a DISTINCT PER-LEVEL animated cyberpunk backdrop (`Rect2(0,0,1280,720)`) tinted to the active level's "
-        "`theme_hex` from `data/levels.json` with drifting neon starfield particles, animated perspective grid lines, and a pulsing radial "
-        "aura around the centered 8x8 neon board (`board_origin = Vector2(340, 112)`, `cell_size = 58`, `464x464` with multi-layer neon glow border). "
+        "In `func _draw()` (calling `queue_redraw()` every frame with `bg_time += delta`), paint a LUSH, DYNAMIC MULTI-LAYER PARALLAX "
+        "cyberpunk backdrop (`Rect2(0,0,1280,720)`) tinted to the active level's `theme_hex` from `data/levels.json`: (1) deep vertical gradient, "
+        "(2) 2-layer parallax drifting starfield + 24 glowing floating bokeh orbs moving at distinct speeds, (3) animated scrolling perspective "
+        "synthwave grid lines, and (4) audio-beat pulsing concentric neon aura rings around the centered 8x8 board (`board_origin = Vector2(340, 112)`, "
+        "`cell_size = 58`, `464x464` with multi-layer neon glow border). Pre-seed DISTINCT board patterns per level 1..10 (ice corners, cross 2x gold, "
+        "pillars, diamond fortress, etc.) so EVERY level looks and plays differently! "
         "Draw every empty cell (`#121A36` with inner recess), every filled cell as a rich beveled neon gem-tile colored by `game_state.equipped_item` "
         "(applied uniformly to BOTH placed board blocks AND right-side tray pieces!), PLUS starting Level 2+ draw special **Locked Ice Obstacle Cells** "
         "(crystalline cyan shield unlocked when adjacent/cleared) and **2x Multiplier Bonus Cells** (glowing gold star tile doubling clear score)! "
         "Include a styled right-side Piece Tray (`x = 850..1230`) drawing 3 distinct polyomino shapes, a left-side Surge Fever & Power-Up panel "
         "(`x = 40..290`) with an animated Surge meter AND an active **`SURGE NOVA` (Row Blast)** power-up button that blasts a full row when charged, "
         "and a live top HUD (`Level + Zone Name`, `Score / Target`, live `game_state.coins`, `Pause/Restart`) synced directly to `game_state.coins`! "
-        "ANIMATED DRAG-AND-DROP + GHOST PREVIEW: Support real mouse/touch drag-and-drop AND make `demo_tick(delta)` smoothly glide the "
-        "selected polyomino from its tray slot to the exact target `(row, col)` cell over 0.45s (ease-out) while drawing a translucent glowing "
-        "ghost preview snapped to the target grid cells, triggering `SURGE NOVA` when charged! "
+        "ANIMATED DRAG-AND-DROP + PARTICLE TRAIL + GHOST PREVIEW: Support real mouse/touch drag-and-drop AND make `demo_tick(delta)` smoothly glide the "
+        "selected polyomino from its tray slot to the exact target `(row, col)` cell over 0.45s (ease-out), leaving a sparkling neon particle trail "
+        "(glowing fading trail dots/orbs along the glide path) while drawing a translucent glowing ghost preview snapped to the target grid cells, "
+        "and triggering `SURGE NOVA` with a full-row laser beam sweep whenever charged! "
         "DRAMATIC LOCALIZED VFX: On line clear or `SURGE NOVA`, draw an expanding neon shockwave ring, apply damped screen shake (`shake_intensity`), "
         "spawn vibrant multi-color `CPUParticles2D` bursts and self-freeing floating `+150 CLEAR!` / `2x BONUS!` labels (`queue_free()` after 0.7s) "
         "at the EXACT world coordinates of the placed block or cleared row/column (NEVER screen center!). "
@@ -654,10 +658,11 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "title": "10 Progressive Levels + Escalating Difficulty",
             "target_files": ["scripts/level_manager.gd", "data/levels.json"],
             "goal": (
-                f"Implement Milestone 2 for '{title}': Create `data/levels.json` with 10 distinct progressive "
-                "levels (level 1..10, unique neon zone name, neon color theme hex, target_score 450..3200 so Level 1 finishes in ~25s, "
-                "difficulty multiplier, coin_reward 120..600) and `scripts/level_manager.gd` to load `res://data/levels.json` safely "
-                "with built-in fallback and expose `get_level(idx: int) -> Dictionary` and `get_total_levels() -> int`."
+                f"Implement Milestone 2 for '{title}': Create `data/levels.json` with 10 genuinely distinct progressive "
+                "levels (level 1..10, unique neon zone name, distinct vivid `theme_hex` biome color, distinct `board_pattern` key such as "
+                "`open_grid`, `ice_corners`, `gold_cross`, `twin_pillars`, `diamond_frost`, `cyber_fortress`, `laser_lanes`, `vortex_core`, `prism_vault`, `hyper_nexus`, "
+                "`mechanic_label`, target_score 450..2600 so each level takes ~20-26s in walkthrough, difficulty multiplier, coin_reward 120..600) "
+                "and `scripts/level_manager.gd` to load `res://data/levels.json` safely with built-in 10-level fallback and expose `get_level(idx: int) -> Dictionary` and `get_total_levels() -> int`."
             ),
         },
         {
@@ -732,7 +737,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "14-32s Shop (`SCREEN=SHOP`, call `shop_garage.buy_next_demo_upgrade()` ONCE at 19s to unlock+equip Cyber Magenta & ONCE at 25s for an upgrade, updating the live preview & Coin HUD) -> "
                 "32-42s Level Select (`SCREEN=LEVEL_SELECT`, 10-level glowing grid, click Level 1) -> "
                 "42-246s Active Live Gameplay (`SCREEN=GAMEPLAY`): call `core_gameplay.demo_tick(delta * bot_speed)` ONLY while `current_screen == \"GAMEPLAY\"`. "
-                "CRITICAL AUTO-ADVANCE FROM WIN/LOSE (NEVER FREEZE ON LEVEL COMPLETE!): Maintain `var overlay_timer: float = 0.0` in `_process(delta)`: whenever `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed`, and when `overlay_timer >= 4.0`, AUTOMATICALLY hide `win_overlay`, increment `game_state.current_level += 1`, call `core_gameplay.start_level(game_state.current_level, level_manager.get_level(game_state.current_level))`, and call `show_screen(\"GAMEPLAY\")`! Likewise for `LOSE` (retry after 3.5s). Progress sequentially: Level 1 -> WIN (4s) -> Level 2 -> WIN (4s) -> Level 3 (one brief GAME OVER / RETRY -> beat Level 3 -> WIN) -> Level 4 -> WIN -> Level 5 -> WIN -> Level 6!"
+                "CRITICAL AUTO-ADVANCE FROM WIN/LOSE (NEVER FREEZE ON LEVEL COMPLETE!): Maintain `var overlay_timer: float = 0.0` in `_process(delta)`: whenever `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed`, and when `overlay_timer >= 4.0`, AUTOMATICALLY hide `win_overlay`, increment `game_state.current_level += 1`, call `core_gameplay.start_level(game_state.current_level, level_manager.get_level(game_state.current_level))`, and call `show_screen(\"GAMEPLAY\")`! Likewise for `LOSE` (retry after 3.5s). NEVER loop back to Level 1 after Level 5! Progress sequentially through ALL distinct levels 1 -> 2 -> 3 (one brief GAME OVER / RETRY -> beat Level 3) -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 across the 246s walkthrough! Make `win_overlay` dynamically display the cleared level's unique `zone_name`, animated 3-star rating, score, max combo, coins earned, and `NEXT: LEVEL N+1` banner so every victory screen feels distinct and rewarding!"
             ),
         },
     ]
@@ -879,7 +884,7 @@ def build_game_iteratively_v5(
                 f"Line-numbered Broken & Target Files (do NOT include line numbers in your output!):\n"
                 f"{broken_context_text}\n\n"
                 "Fix EVERY syntax, parse, runtime, null-node, depth-contract, type, class/instance, screen-isolation, audio-loop, walkthrough-transition, and API error across ALL broken files above so "
-                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --fixed-fps 60 --quit-after 420` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers (including `SHOP_BUY`, `DEMO_MOVE` x10+, `SCREEN=WIN`, & `LEVEL=2`) printed.\n"
+                "`godot --headless --check-only --script`, `--quit-after 30`, AND `SK_WALKTHROUGH_BOT=1 SK_WALKTHROUGH_FAST_SMOKE=1 --fixed-fps 60 --quit-after 360` exit 0 with ZERO SCRIPT ERRORs and ALL `[WALKTHROUGH]` markers (including `SCREEN=WIN` & `DEMO_MOVE`) printed.\n"
                 "CRITICAL REMINDERS:\n"
                 "- NEVER use `@onready var x = $Child` or `get_node(...)` — instantiate all UI/child nodes programmatically in `_ready()` and guard `.visible` with `if is_instance_valid(node):`!\n"
                 "- In `audio_manager.gd`, set BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`!\n"
@@ -968,11 +973,11 @@ def repair_from_qa_defects(
         f"Native Video+Audio QA / Walkthrough Recorder flagged critical defects in '{game_title}':\n"
         f"{json.dumps(defects, ensure_ascii=False)}\n\n"
         f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{context_text}\n\n"
-        "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
+        "ADDITIVE POLISH ONLY — NEVER delete, simplify, or regress existing working screens, levels 1-10, Shop preview, or audio! Upgrade the Godot 4.8 scripts to permanently fix EVERY defect & polish recommendation:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`, guard `show_screen(name)` with `if current_screen == name: return`, and guard all array indices & node/tween refs with `is_instance_valid(...)` so `SCRIPT ERROR = 0` for the entire 246s run.\n"
-        "2. RICH PER-LEVEL VISUAL VARIETY + MECHANICS + JUICY VFX: In `core_gameplay.gd`, render a distinct per-level animated neon backdrop (drifting starfield + perspective grid tinted to each level's `theme_hex`), add Locked Ice Obstacle cells & 2x Multiplier Bonus cells from Level 2+, add an active `SURGE NOVA` row-blast power-up button (used in gameplay & demo_tick when charged), apply `game_state.equipped_item` colors uniformly to BOTH board & tray blocks, animate pieces gliding smoothly (0.45s ease-out) with a translucent ghost preview, and trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150` popups at exact tile coordinates!\n"
+        "2. DYNAMIC PARALLAX ATMOSPHERE + PARTICLE TRAILS + DISTINCT 10-LEVEL BOARDS: In `core_gameplay.gd`, update `bg_time += delta` and call `queue_redraw()` every frame to draw a rich 2-layer parallax starfield + 24 drifting glowing neon bokeh orbs + scrolling synthwave perspective grid + beat-pulsing radial aura rings tinted to each level's unique `theme_hex`; pre-seed DISTINCT board layouts across ALL 10 levels (Locked Ice cells, 2x Golden Multiplier cells, obstacle patterns) with a live Zone & Mechanic HUD badge; draw glowing **particle trails** behind pieces as they glide (0.45s ease-out) with a translucent ghost preview; trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150 COMBO!` popups at exact tile coordinates + `SURGE NOVA` laser row-blast!\n"
         "3. GENRE-MATCHED SHOP (NO STUCK OVERLAY / NO CANVASLAYER) + LIVE PREVIEW + REALISTIC COINS: NEVER create a `CanvasLayer` inside `shop_garage.gd` or `core_gameplay.gd` (a child CanvasLayer ignores parent `.visible = false` and permanently obscures Gameplay!). Set `mouse_filter = Control.MOUSE_FILTER_STOP` on all screen Controls, hide ALL inactive screens in `main.gd`'s `show_screen()`, populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, exact `game_state.coins` sync (ZERO phantom/runaway coins!), and one-shot `buy_next_demo_upgrade()`.\n"
-        "4. ZERO FROZEN WIN MODALS + FULL LEVEL 1->6 & RETRY PROGRESSION: Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`; reset `score = 0` & `level_finished = false` in `start_level()` (NEVER 1-block instant win — require >=10 moves per level!); and in `main.gd` `_process(delta)`, while `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed` and at `>= 4.0` AUTOMATICALLY hide `win_overlay`, advance to `current_level + 1`, call `core_gameplay.start_level(...)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!\n"
+        "4. ZERO FROZEN WIN MODALS + NON-REPEATING LEVEL 1->10 & RETRY PROGRESSION (NEVER loop back to Level 1 after Level 5; display unique cleared Zone Name, animated stars & stats on `win_overlay`!): Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`; reset `score = 0` & `level_finished = false` in `start_level()` (NEVER 1-block instant win — require >=10 moves per level!); and in `main.gd` `_process(delta)`, while `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed` and at `>= 4.0` AUTOMATICALLY hide `win_overlay`, advance to `current_level + 1`, call `core_gameplay.start_level(...)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!\n"
         "5. MODERN LUSH SYNTHWAVE AUDIO: Multi-layered ambient synthwave BGM (warm pad chords + soft sub-bass + gentle arpeggio, `LOOP_FORWARD` + `loop_end`, `-12 dB`, zero harsh buzzer/clipping) + harmonic musical SFX (`-2 dB`, NOT retro bleeps!) with rising combo `pitch_scale` ONLY on real discrete events.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
         "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
