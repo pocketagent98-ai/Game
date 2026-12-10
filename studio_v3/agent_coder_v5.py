@@ -49,6 +49,7 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "NEVER reference `delta` outside `_process(delta: float)` / `_physics_process(delta: float)` (pass `delta: float` as a parameter to helper functions), "
         "NEVER call non-static methods on a class_name directly (always instantiate with `.new()`), "
         "NEVER mutate a `const` Array or `const` Dictionary (Godot 4.8 makes `const` collections read-only and throws `Invalid assignment on read-only value` — always use `var` or store unlock state in `game_state.unlocked_items`!), "
+        "NEVER call `.has(...)` on a `Node` (e.g. `game_state.has(\"coins\")` throws `Nonexistent function has in base Node` — access `game_state.coins` / `game_state.upgrades` directly or check `\"prop\" in node`!), "
         "NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
     ),
     "godot4_mobile_touch_ui": (
@@ -882,13 +883,16 @@ def build_game_iteratively_v5(
         while not check["ok"] and fix_rounds < max_fix_rounds:
             fix_rounds += 1
             err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-15:])
-            files_to_inspect = sorted(set(list(spec["target_files"]) + list(check.get("broken_files") or [])))
+            raw_broken = list(check.get("broken_files") or [])
+            files_to_inspect = sorted(set(raw_broken)) if raw_broken else sorted(set(spec["target_files"]))
+            # Put files explicitly named in Godot error_lines FIRST so they are never truncated
+            files_to_inspect.sort(key=lambda fn: (0 if fn in err_summary else 1, fn))
             broken_blocks = [
-                f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=28000)}"
+                f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=40000)}"
                 for f in files_to_inspect
-                if tools.read_file(f, max_chars=28000)
+                if tools.read_file(f, max_chars=40000)
             ]
-            broken_context_text = "\n\n".join(broken_blocks)[:56000]
+            broken_context_text = "\n\n".join(broken_blocks)[:140000]
             repair_role = "decision_router"
             repair_fallback = "godot_coder"
 
@@ -979,9 +983,9 @@ def repair_from_qa_defects(
         if (game_dir / f).is_file()
     ]
     context_text = "\n\n".join(
-        f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=24000)}"
+        f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=36000)}"
         for f in target_scripts
-    )[:56000]
+    )[:140000]
 
     prompt = (
         f"Native Video+Audio QA / Walkthrough Recorder flagged critical defects in '{game_title}':\n"
@@ -1016,10 +1020,10 @@ def repair_from_qa_defects(
             break
         err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-10:])
         broken_text = "\n\n".join(
-            f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=28000)}"
+            f"--- FILE: {f} ---\n{tools.read_file_numbered(f, max_chars=40000)}"
             for f in (check.get("broken_files") or target_scripts)
-            if tools.read_file(f, max_chars=28000)
-        )[:56000]
+            if tools.read_file(f, max_chars=40000)
+        )[:140000]
         fix_p = (
             f"Fix these Godot 4.8 compile/runtime/contract errors after QA patch:\n{err_summary}\n\n"
             f"Files:\n{broken_text}\n\n"
