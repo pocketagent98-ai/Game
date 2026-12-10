@@ -48,6 +48,7 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "NEVER use `:=` on Variant/untyped expressions (`dict.get(...)`, `node.prop`, untyped arithmetic) — Godot 4.8 throws Parse Error `Cannot infer the type`; ALWAYS declare explicit types (`var next_lvl: int = int(game_state.current_level) + 1`), "
         "NEVER reference `delta` outside `_process(delta: float)` / `_physics_process(delta: float)` (pass `delta: float` as a parameter to helper functions), "
         "NEVER call non-static methods on a class_name directly (always instantiate with `.new()`), "
+        "NEVER mutate a `const` Array or `const` Dictionary (Godot 4.8 makes `const` collections read-only and throws `Invalid assignment on read-only value` — always use `var` or store unlock state in `game_state.unlocked_items`!), "
         "NEVER use Godot 3 APIs (`yield`, `KinematicBody`, `Spatial`, `update()`, `instance()`)."
     ),
     "godot4_mobile_touch_ui": (
@@ -504,24 +505,26 @@ class GodotAgentToolsV5:
 
             # Runtime verification: prove full multi-level progression (ZERO frozen WIN modals, ZERO 1-block instant wins!)
             smoke_upper = smoke_output.upper()
+            def _has_wt_screen(scr: str) -> bool:
+                return bool(re.search(rf"\[WALKTHROUGH\]\s*(?:SHOW_)?SCREEN\s*[:=]\s*{scr}\b", smoke_upper))
             missing_transitions: list[str] = []
-            if "[WALKTHROUGH] SCREEN=HOME" not in smoke_upper:
+            if not _has_wt_screen("HOME"):
                 missing_transitions.append("[WALKTHROUGH] SCREEN=HOME")
-            if "[WALKTHROUGH] SCREEN=SHOP" not in smoke_upper and "[WALKTHROUGH] SCREEN=GARAGE" not in smoke_upper:
+            if not (_has_wt_screen("SHOP") or _has_wt_screen("GARAGE")):
                 missing_transitions.append("[WALKTHROUGH] SCREEN=SHOP")
             if "[WALKTHROUGH] SHOP_BUY" not in smoke_upper:
                 missing_transitions.append("[WALKTHROUGH] SHOP_BUY")
-            if "[WALKTHROUGH] SCREEN=LEVEL_SELECT" not in smoke_upper:
+            if not _has_wt_screen("LEVEL_SELECT"):
                 missing_transitions.append("[WALKTHROUGH] SCREEN=LEVEL_SELECT")
-            gameplay_hits = smoke_upper.count("[WALKTHROUGH] SCREEN=GAMEPLAY")
+            gameplay_hits = len(re.findall(r"\[WALKTHROUGH\]\s*(?:SHOW_)?SCREEN\s*[:=]\s*GAMEPLAY\b", smoke_upper))
             if gameplay_hits < 1:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=GAMEPLAY")
             demo_move_hits = smoke_upper.count("[WALKTHROUGH] DEMO_MOVE")
             if demo_move_hits < 10:
                 missing_transitions.append(f"[WALKTHROUGH] DEMO_MOVE x10+ (got {demo_move_hits})")
-            if "[WALKTHROUGH] SCREEN=WIN" not in smoke_upper:
+            if not _has_wt_screen("WIN"):
                 missing_transitions.append("[WALKTHROUGH] SCREEN=WIN")
-            has_level2 = "[WALKTHROUGH] LEVEL=2" in smoke_upper
+            has_level2 = bool(re.search(r"\[WALKTHROUGH\]\s*LEVEL\s*[:=]\s*2\b", smoke_upper))
             if not has_level2:
                 missing_transitions.append("[WALKTHROUGH] LEVEL=2 (WIN modal FROZE or Level 1 never completed to Level 2!)")
             if missing_transitions:
