@@ -43,7 +43,7 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "Strict Godot 4.8 GDScript: comments MUST use `#` (NEVER `//`!). Typed vars (`var score: int = 0`), "
         "PURE-CODE SCRIPTS HAVE NO .tscn CHILD NODES — NEVER use `@onready var x = $Child` or `get_node(...)`! "
         "Always create child nodes programmatically in `_ready()` (`var box := VBoxContainer.new(); add_child(box)`), "
-        "guard with `if is_instance_valid(node):`, NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
+        "guard with `if is_instance_valid(node):` BEFORE any cast or property access (NEVER store `queue_free()` nodes in an Array iterated in `_process()` without `is_instance_valid(x)`, or Godot 4.8 throws `Trying to cast a freed object`!), NEVER call `add_child(tween)` (use `var tw := create_tween()`), "
         "ALWAYS call `tw.tween_callback(lbl.queue_free)` on floating score labels so they NEVER pile up into a blob, "
         "NEVER use `:=` on Variant/untyped expressions (`dict.get(...)`, `node.prop`, untyped arithmetic) — Godot 4.8 throws Parse Error `Cannot infer the type`; ALWAYS declare explicit types (`var next_lvl: int = int(game_state.current_level) + 1`), "
         "NEVER reference `delta` outside `_process(delta: float)` / `_physics_process(delta: float)` (pass `delta: float` as a parameter to helper functions), "
@@ -732,7 +732,7 @@ def _generate_files_safe(
     prompt: str,
     *,
     fallback_role: str = "decision_router",
-    max_tokens: int = 16384,
+    max_tokens: int = 32768,
     max_wall_s: float = 90.0,
 ) -> tuple[list[tuple[str, str]], str]:
     """Generate code files via high-precision Gemini strong coder first, falling back to router roles."""
@@ -778,7 +778,7 @@ def build_game_iteratively_v5(
     title: str,
     genre: str,
     router: StudioRouterV5 | None = None,
-    max_fix_rounds: int = 4,
+    max_fix_rounds: int = 5,
 ) -> dict[str, Any]:
     """Build a complete Godot 4.8 game across 5 iterative LLM-coded milestones with real Godot checks."""
     t0 = time.monotonic()
@@ -876,7 +876,8 @@ def build_game_iteratively_v5(
                 "- NEVER reference `delta` outside `_process(delta: float)` / `_physics_process(delta: float)` — pass `delta: float` as a parameter!\n"
                 "- NEVER call non-static methods/properties on a class name — always instantiate `load(\"res://scripts/...\").new()`.\n"
                 "- NEVER call `add_child(tween)`, NEVER use `PRESET_TOP`, NEVER call `AudioServer.add_bus()`/`set_bus_parent()`.\n"
-                "- Return COMPLETE, valid, clean GDScript file contents (no line-number prefixes) for every file you fix.\n"
+                "- NEVER iterate an Array of Nodes/Labels/Particles that call `queue_free()` without checking `if is_instance_valid(item):` first (prevents `Trying to cast a freed object`)!\n"
+                "- Output ONLY the specific file(s) that have errors or need changes (do NOT re-emit already-valid files with 0 errors), and ALWAYS write each edited file completely through its final function and `<<<END_FILE>>>`!\n"
                 f"{format_instructions}"
             )
             fix_files, fix_model = _generate_files_safe(
@@ -884,7 +885,7 @@ def build_game_iteratively_v5(
                 repair_role,
                 fix_prompt,
                 fallback_role=repair_fallback,
-                max_tokens=16384,
+                max_tokens=32768,
                 max_wall_s=90.0,
             )
             model_used = f"{model_used}->{fix_model}"
@@ -970,7 +971,7 @@ def repair_from_qa_defects(
         "decision_router",
         prompt,
         fallback_role="godot_coder",
-        max_tokens=16384,
+        max_tokens=32768,
         max_wall_s=90.0,
     )
     written: list[str] = []
@@ -993,7 +994,7 @@ def repair_from_qa_defects(
             f"Files:\n{broken_text}\n\n"
             "Output ONLY fixed files using `<<<FILE:scripts/...>>>\n...\n<<<END_FILE>>>`."
         )
-        fix_files, _ = _generate_files_safe(router, "decision_router", fix_p, fallback_role="godot_coder", max_tokens=16384, max_wall_s=85.0)
+        fix_files, _ = _generate_files_safe(router, "decision_router", fix_p, fallback_role="godot_coder", max_tokens=32768, max_wall_s=85.0)
         for rel, content in fix_files:
             tools.write_file(rel, content)
             written.append(rel)
