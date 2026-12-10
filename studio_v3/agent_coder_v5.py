@@ -52,8 +52,9 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
     ),
     "godot4_mobile_touch_ui": (
         "Build vibrant dark-neon 1280x720 CanvasLayer UI programmatically in `_ready()` (NEVER `@onready $Node`!). "
-        "Mount ALL Control screens inside a `CanvasLayer` with explicit `size = Vector2(1280, 720)` and "
-        "`set_anchors_preset(Control.PRESET_FULL_RECT)` so Controls NEVER collapse to (0,0) under a Node root! "
+        "ONLY `main.gd` creates a single `ui_layer := CanvasLayer.new()` and mounts ALL Control screens inside it with explicit "
+        "`size = Vector2(1280, 720)`, `set_anchors_preset(Control.PRESET_FULL_RECT)`, and `mouse_filter = Control.MOUSE_FILTER_STOP`! "
+        "NEVER create a `CanvasLayer` inside `shop_garage.gd` or `core_gameplay.gd` (in Godot 4, a child CanvasLayer ignores parent `.visible = false` and stays permanently stuck on top of Gameplay!). "
         "Use rich `#0A0D1E` midnight navy backdrop (NEVER flat grey or empty black!), glowing `StyleBoxFlat` rounded cards "
         "with cyan/magenta/gold borders, persistent coin/level HUD bar, large touch buttons (min 56px height), "
         "zero blank/unlabeled panels, and strict single-active-screen isolation."
@@ -386,6 +387,17 @@ class GodotAgentToolsV5:
                 if rel_gd not in broken_files:
                     broken_files.append(rel_gd)
 
+        # Anti-Stuck-Overlay Contract: NEVER allow child CanvasLayer inside sub-screens (ignores parent .visible = false in Godot 4!)
+        for sub_screen in ("scripts/shop_garage.gd", "scripts/core_gameplay.gd"):
+            sub_src = self.read_file(sub_screen, max_chars=24000)
+            if sub_src and "CanvasLayer" in sub_src:
+                script_error_count += 1
+                error_with_loc.append(
+                    f"CONTRACT ERROR: {sub_screen} references/creates a `CanvasLayer`, which IGNORES parent `.visible = false` in Godot 4 and stays permanently stuck obscuring other screens! Remove `CanvasLayer` from {sub_screen} and attach all UI Controls directly to `self` (only `scripts/main.gd` owns the single `ui_layer: CanvasLayer`)."
+                )
+                if sub_screen not in broken_files:
+                    broken_files.append(sub_screen)
+
         # Anti-Stub Gameplay Depth Contract (M1 & M5)
         is_racing = "racing" in self.genre.lower() or "drift" in self.genre.lower()
         if milestone_id in ("M1_CORE_LOOP", "M5_ADMANAGER_WALKTHROUGH"):
@@ -613,7 +625,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
         "is a bright beveled glowing neon tile (`draw_rect` outer glow + fill + glossy highlight in cyan/magenta/gold/emerald/orange), "
         "3 vibrant polyomino block pieces in a styled right-hand tray (`x = 850..1230`) with glowing mini-blocks & active selection "
         "highlight, a left-hand Surge Fever & Combo panel (`x = 40..290`) with an animated glowing Surge meter bar, a crisp top HUD "
-        "(`Level`, `Score / Target`, `Coins`, `Combo`, `PAUSE`, `RESTART`) inside a `CanvasLayer`, real placement validation + full "
+        "(`Level`, `Score / Target`, `Coins`, `Combo`, `PAUSE`, `RESTART`) mounted directly under `self` (NEVER create a `CanvasLayer` inside `core_gameplay.gd`!), real placement validation + full "
         "row/column line-clearing with bright flash + subtle camera/board shake + `CPUParticles2D` bursts + short-lived floating "
         "`+150 COMBO!` labels that ALWAYS `queue_free()` after 0.7s (NEVER pile up!), synced `audio_manager.play_sfx(\"place\"/\"clear\"/\"coin\")`, "
         "and `level_completed.emit(score, coins_earned)` once `score >= target_score` (tuned so demo bot completes Level 1 in ~25s)!"
@@ -654,7 +666,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/shop_garage.gd"],
             "goal": (
                 f"Implement Milestone 3 for '{title}' ({genre}): Create a RICH `scripts/shop_garage.gd` (>=120 lines, extends Control, "
-                "full-rect `size = Vector2(1280, 720)` opaque dark-neon panel `#0C1026` built 100% programmatically in `_ready()` "
+                "full-rect `size = Vector2(1280, 720)` opaque dark-neon panel `#0C1026` with `mouse_filter = Control.MOUSE_FILTER_STOP` built 100% programmatically in `_ready()` (NEVER create a `CanvasLayer` inside `shop_garage.gd` — `main.gd` already mounts it in `ui_layer`!) "
                 "— NEVER `@onready $Child` or `get_node(...)`!). "
                 + (
                     "RACING THEME: Title `GARAGE & UPGRADES`, 5 unlockable cars (Apex GT, Cyber Coupe, Drift Viper, Neon GT-R, Hyper Phantom), "
@@ -705,7 +717,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "STRICT SCREEN & STATE ISOLATION (ZERO POPUP LEAKS, ZERO RUNAWAY COINS): "
                 "- `core_gameplay` MUST start hidden & paused (`visible = false`, `set_process(false)`). NEVER run `demo_tick()` or "
                 "process `level_completed` unless `current_screen == \"GAMEPLAY\"`! "
-                "- `show_screen(name: String)` MUST guard `if current_screen == name: return` so screen transitions and `[WALKTHROUGH] SCREEN=...` logs NEVER double-fire! "
+                "- `show_screen(name: String)` MUST guard `if current_screen == name: return`, FIRST hide EVERY screen (`splash_screen.visible = false`, `home_screen.visible = false`, `shop_garage.visible = false`, `level_select_screen.visible = false`, `win_overlay.visible = false`, `lose_overlay.visible = false`, `core_gameplay.visible = false`), and ONLY THEN show the requested screen so Shop or Home NEVER stays stuck on top of Gameplay! "
                 "- `_on_level_completed(score, coins)` MUST guard `if current_screen != \"GAMEPLAY\": return` so WIN overlay NEVER "
                 "flashes over Splash, Home, Shop, or Level Select! Guard all node/tween accesses with `is_instance_valid(...)` so runtime script errors stay strictly 0! "
                 "- Use ONE-SHOT boolean flags (`did_home`, `did_shop`, `did_buy_1`, `did_buy_2`, `did_level_select`, `did_start_l1`, "
@@ -959,7 +971,7 @@ def repair_from_qa_defects(
         "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`, guard `show_screen(name)` with `if current_screen == name: return`, and guard all array indices & node/tween refs with `is_instance_valid(...)` so `SCRIPT ERROR = 0` for the entire 246s run.\n"
         "2. RICH PER-LEVEL VISUAL VARIETY + MECHANICS + JUICY VFX: In `core_gameplay.gd`, render a distinct per-level animated neon backdrop (drifting starfield + perspective grid tinted to each level's `theme_hex`), add Locked Ice Obstacle cells & 2x Multiplier Bonus cells from Level 2+, add an active `SURGE NOVA` row-blast power-up button (used in gameplay & demo_tick when charged), apply `game_state.equipped_item` colors uniformly to BOTH board & tray blocks, animate pieces gliding smoothly (0.45s ease-out) with a translucent ghost preview, and trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150` popups at exact tile coordinates!\n"
-        "3. GENRE-MATCHED SHOP + LIVE PREVIEW + REALISTIC COINS: Populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, genre-matched items (no racing words in puzzle!), exact `game_state.coins` sync (ZERO runaway auto-increment!), and one-shot `buy_next_demo_upgrade()`.\n"
+        "3. GENRE-MATCHED SHOP (NO STUCK OVERLAY / NO CANVASLAYER) + LIVE PREVIEW + REALISTIC COINS: NEVER create a `CanvasLayer` inside `shop_garage.gd` or `core_gameplay.gd` (a child CanvasLayer ignores parent `.visible = false` and permanently obscures Gameplay!). Set `mouse_filter = Control.MOUSE_FILTER_STOP` on all screen Controls, hide ALL inactive screens in `main.gd`'s `show_screen()`, populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, exact `game_state.coins` sync (ZERO phantom/runaway coins!), and one-shot `buy_next_demo_upgrade()`.\n"
         "4. ZERO FROZEN WIN MODALS + FULL LEVEL 1->6 & RETRY PROGRESSION: Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`; reset `score = 0` & `level_finished = false` in `start_level()` (NEVER 1-block instant win — require >=10 moves per level!); and in `main.gd` `_process(delta)`, while `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed` and at `>= 4.0` AUTOMATICALLY hide `win_overlay`, advance to `current_level + 1`, call `core_gameplay.start_level(...)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!\n"
         "5. MODERN LUSH SYNTHWAVE AUDIO: Multi-layered ambient synthwave BGM (warm pad chords + soft sub-bass + gentle arpeggio, `LOOP_FORWARD` + `loop_end`, `-12 dB`, zero harsh buzzer/clipping) + harmonic musical SFX (`-2 dB`, NOT retro bleeps!) with rising combo `pitch_scale` ONLY on real discrete events.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
