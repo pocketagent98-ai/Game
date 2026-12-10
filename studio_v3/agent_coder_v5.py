@@ -521,31 +521,31 @@ class GodotAgentToolsV5:
                 missing_transitions.append(f"[WALKTHROUGH] DEMO_MOVE x10+ (got {demo_move_hits})")
             if "[WALKTHROUGH] SCREEN=WIN" not in smoke_upper:
                 missing_transitions.append("[WALKTHROUGH] SCREEN=WIN")
-            has_level2 = ("[WALKTHROUGH] LEVEL=2" in smoke_upper) or (gameplay_hits >= 2)
+            has_level2 = "[WALKTHROUGH] LEVEL=2" in smoke_upper
             if not has_level2:
-                missing_transitions.append("[WALKTHROUGH] LEVEL=2 (WIN modal FROZE instead of advancing to Level 2!)")
+                missing_transitions.append("[WALKTHROUGH] LEVEL=2 (WIN modal FROZE or Level 1 never completed to Level 2!)")
             if missing_transitions:
                 script_error_count += 1
+                wt_lines = [ln.strip() for ln in smoke_output.splitlines() if "[WALKTHROUGH]" in ln or "ERROR" in ln][:20]
+                wt_trace = " | ".join(wt_lines) if wt_lines else "(no [WALKTHROUGH] lines printed)"
                 if "[WALKTHROUGH] SCREEN=SHOP" in missing_transitions:
                     error_with_loc.append(
                         "CONTRACT ERROR: M5 fast walkthrough smoke test (480 frames @ 60 FPS = 8.0s real time) stalled BEFORE t=14s (`[WALKTHROUGH] SCREEN=SHOP` never fired)! "
-                        f"Missing markers: {missing_transitions}. "
+                        f"Missing markers: {missing_transitions}. Observed trace: {wt_trace}. "
                         "ROOT CAUSE IN `scripts/main.gd`: `bot_timer` did NOT advance at `25x` speed during `SK_WALKTHROUGH_FAST_SMOKE=1` (or `bot_enabled` was false / `_process` returned early)! "
                         "FIX ONLY `scripts/main.gd`: set `var bot_speed: float = 25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`, "
-                        "ALWAYS run `bot_timer += delta * bot_speed` in `_process(delta)` when `SK_WALKTHROUGH_BOT == \"1\"`, and trigger `HOME` (>=5s) -> `SHOP` (>=14s, calling `buy_next_demo_upgrade()` at 19s & 25s) -> `LEVEL_SELECT` (>=32s) -> `GAMEPLAY` (>=42s, calling `core_gameplay.demo_tick(delta * bot_speed)`) -> `WIN` (auto-advance after 4.0s `overlay_timer += delta * bot_speed` to Level 2)!"
+                        "ALWAYS run `bot_timer += delta * bot_speed` in `_process(delta)` when `SK_WALKTHROUGH_BOT == \"1\"`, wire `shop_garage.game_state = game_state` & `shop_garage.audio_manager = audio_manager`, and trigger `HOME` (>=5s) -> `SHOP` (>=14s, calling `buy_next_demo_upgrade()` at 19s & 25s) -> `LEVEL_SELECT` (>=32s) -> `GAMEPLAY` (>=42s, calling `core_gameplay.demo_tick(delta * bot_speed)`) -> `WIN` (auto-advance after 4.0s `overlay_timer += delta * bot_speed` to Level 2)!"
                     )
                     if "scripts/main.gd" not in broken_files:
                         broken_files.append("scripts/main.gd")
                 else:
                     error_with_loc.append(
                         "CONTRACT ERROR: M5 fast walkthrough smoke test failed multi-level runtime contract! "
-                        f"Missing/failed markers: {missing_transitions}. "
-                        "FIX ALL 3: "
-                        "(1) `shop_garage.gd` MUST print `[WALKTHROUGH] SHOP_BUY` when `buy_next_demo_upgrade()` succeeds; "
-                        "(2) `core_gameplay.gd` MUST print `[WALKTHROUGH] LEVEL=<n>` in `start_level()`, reset `score = 0` & `level_finished = false`, "
-                        "and require >=8-12 moves (~25s, printing `[WALKTHROUGH] DEMO_MOVE` each move) to reach `target_score` (NEVER 1-block instant win!); "
-                        "(3) `main.gd` MUST run a `win_timer += delta * bot_speed` while `current_screen == \"WIN\"` and after 4.0s automatically hide `win_overlay`, "
-                        "increment `current_level`, call `core_gameplay.start_level(current_level, lvl_data)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!"
+                        f"Missing/failed markers: {missing_transitions}. Observed trace: {wt_trace}. "
+                        "FIX ALL 3 ROOT CAUSES: "
+                        "(1) In `main.gd`, MUST wire `shop_garage.game_state = game_state` and `shop_garage.audio_manager = audio_manager` before calling `buy_next_demo_upgrade()`, and `shop_garage.gd` MUST print `[WALKTHROUGH] SHOP_BUY` when `buy_next_demo_upgrade()` succeeds; "
+                        "(2) In `core_gameplay.gd`, `start_level()` MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0` and print `[WALKTHROUGH] LEVEL=<n>`, and `demo_tick(dt)` MUST be 100% `dt`-driven (`demo_timer += dt; if demo_timer >= 0.85: ...`) — NEVER block `demo_tick` on real-time Tweens/Timers — requiring ~8-12 moves (printing `[WALKTHROUGH] DEMO_MOVE` each move) to emit `level_completed`; "
+                        "(3) In `main.gd`, run `if current_screen == \"GAMEPLAY\": core_gameplay.demo_tick(delta * bot_speed)` unconditionally in `_process(delta)` (NOT inside an `elif`!), trigger the simulated `LOSE` retry ONLY during Level 3 (never on Level 1!), and while `current_screen == \"WIN\"` advance `overlay_timer += delta * bot_speed` to auto-start Level 2 at >=4.0s!"
                     )
                     for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/shop_garage.gd"):
                         if f not in broken_files:
@@ -657,8 +657,8 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "and offline JSON save_game()/load_game() at `user://save_v5.json`), and `scripts/core_gameplay.gd` "
                 "(extends Node2D or Node3D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
                 "`var game_state: Node = null`, `signal level_completed(score: int, coins: int)`, "
-                "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `level_finished = false`, `is_active = true`, clear/rebuild the board for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(delta: float) -> void` "
-                "that actively picks a valid piece & grid cell every ~0.85s, places the polyomino on the 8x8 board, clears full rows/cols, "
+                "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0`, clear/rebuild the board for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(dt: float) -> void` "
+                "that is 100% `dt`-driven (`demo_timer += dt; if demo_timer >= 0.85: demo_timer = 0.0; ...` — NEVER block `demo_tick` on real-time `Tween`s or `SceneTreeTimer`s so 25x fast-smoke never stalls!), actively picks a valid piece & grid cell every ~0.85s, places the polyomino on the 8x8 board, clears full rows/cols, "
                 "spawns `CPUParticles2D` bursts + self-freeing floating score popup, plays `place`/`clear` SFX via `audio_manager`, "
                 "calls `queue_redraw()`, prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` "
                 "when `score >= target_score`! Build ALL child nodes programmatically in `_ready()`, NEVER `@onready $Child`!)."
@@ -727,7 +727,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "`show_rewarded_ad(on_reward: Callable)` and `show_interstitial()`, and create `scripts/main.gd` "
                 "that instantiates and `add_child()`s `game_state`, `level_manager`, `audio_manager`, `ad_manager`, "
                 "`core_gameplay` (setting `core_gameplay.game_state = game_state`, `core_gameplay.audio_manager = audio_manager`, "
-                "and connecting `core_gameplay.level_completed`), AND a `CanvasLayer` `ui_layer` holding ALL Control screens "
+                "and connecting `core_gameplay.level_completed`), AND a `CanvasLayer` `ui_layer` holding ALL Control screens (CRITICAL: MUST also wire `shop_garage.game_state = game_state` and `shop_garage.audio_manager = audio_manager` right after instantiating `shop_garage` so `buy_next_demo_upgrade()` works and prints `[WALKTHROUGH] SHOP_BUY`!) "
                 "(`splash_screen`, `home_screen`, `shop_garage`, `level_select_screen`, `win_overlay`, `lose_overlay`) each with "
                 "explicit `size = Vector2(1280, 720)` and rich dark-neon `StyleBoxFlat` cards (ZERO blank panels!). "
                 "STRICT SCREEN & STATE ISOLATION (ZERO POPUP LEAKS, ZERO RUNAWAY COINS): "
@@ -747,7 +747,7 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "5-14s Home Menu (`SCREEN=HOME`, live Coins/Level HUD, PLAY/SHOP/LEVELS buttons + click SFX) -> "
                 "14-32s Shop (`SCREEN=SHOP`, call `shop_garage.buy_next_demo_upgrade()` ONCE at 19s to unlock+equip Cyber Magenta & ONCE at 25s for an upgrade, updating the live preview & Coin HUD) -> "
                 "32-42s Level Select (`SCREEN=LEVEL_SELECT`, 10-level glowing grid, click Level 1) -> "
-                "42-246s Active Live Gameplay (`SCREEN=GAMEPLAY`): call `core_gameplay.demo_tick(delta * bot_speed)` ONLY while `current_screen == \"GAMEPLAY\"`. "
+                "42-246s Active Live Gameplay (`SCREEN=GAMEPLAY`): `show_screen(\"GAMEPLAY\")` MUST set `core_gameplay.visible = true` and `core_gameplay.set_process(true)`. Run `if current_screen == \"GAMEPLAY\": core_gameplay.demo_tick(delta * bot_speed)` as an UNCONDITIONAL `if` block in `_process(delta)` (NEVER inside an `elif` that stops firing after retry!), and trigger the brief simulated `LOSE` -> retry ONLY ONCE during Level 3 (NEVER immediately on Level 1!). "
                 "CRITICAL AUTO-ADVANCE FROM WIN/LOSE (NEVER FREEZE ON LEVEL COMPLETE!): Maintain `var overlay_timer: float = 0.0` in `_process(delta)`: whenever `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed`, and when `overlay_timer >= 4.0`, AUTOMATICALLY hide `win_overlay`, increment `game_state.current_level += 1`, call `core_gameplay.start_level(game_state.current_level, level_manager.get_level(game_state.current_level))`, and call `show_screen(\"GAMEPLAY\")`! Likewise for `LOSE` (retry after 3.5s). NEVER loop back to Level 1 after Level 5! Progress sequentially through ALL distinct levels 1 -> 2 -> 3 (one brief GAME OVER / RETRY -> beat Level 3) -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 across the 246s walkthrough! Make `win_overlay` dynamically display the cleared level's unique `zone_name`, animated 3-star rating, score, max combo, coins earned, and `NEXT: LEVEL N+1` banner so every victory screen feels distinct and rewarding!"
             ),
         },
