@@ -64,29 +64,35 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
     ),
     "godot4_2d_puzzle_grid": (
         "Build a FULL-FEATURED, AAA-POLISH 1280x720 2D Neon Block Surge puzzle (NEVER teleporting blocks or static center-screen VFX!): "
-        "In `func _draw()`, paint a layered `#070B1A` cyberpunk backdrop with animated perspective grid lines (`Rect2(0,0,1280,720)`), "
-        "a crisp centered 8x8 neon board (`board_origin = Vector2(340, 112)`, `cell_size = 58`, `464x464` with multi-layer neon glow border "
-        "tinted to the active level's theme color), every empty cell (`#121A36` with inner recess), and every filled cell as a rich beveled "
-        "neon gem-tile (outer bloom + rounded fill + bright specular top-left bevel + dark bottom-right shadow), PLUS a styled right-side "
-        "Piece Tray (`x = 850..1230`) drawing 3 distinct polyomino shapes, PLUS a left-side Surge Fever & Combo panel (`x = 40..290`), "
-        "PLUS a live top HUD (`Level`, `Score / Target`, live `game_state.coins`, `Pause/Restart`) synced directly to `game_state.coins`! "
+        "In `func _draw()`, paint a DISTINCT PER-LEVEL animated cyberpunk backdrop (`Rect2(0,0,1280,720)`) tinted to the active level's "
+        "`theme_hex` from `data/levels.json` with drifting neon starfield particles, animated perspective grid lines, and a pulsing radial "
+        "aura around the centered 8x8 neon board (`board_origin = Vector2(340, 112)`, `cell_size = 58`, `464x464` with multi-layer neon glow border). "
+        "Draw every empty cell (`#121A36` with inner recess), every filled cell as a rich beveled neon gem-tile colored by `game_state.equipped_item` "
+        "(applied uniformly to BOTH placed board blocks AND right-side tray pieces!), PLUS starting Level 2+ draw special **Locked Ice Obstacle Cells** "
+        "(crystalline cyan shield unlocked when adjacent/cleared) and **2x Multiplier Bonus Cells** (glowing gold star tile doubling clear score)! "
+        "Include a styled right-side Piece Tray (`x = 850..1230`) drawing 3 distinct polyomino shapes, a left-side Surge Fever & Power-Up panel "
+        "(`x = 40..290`) with an animated Surge meter AND an active **`SURGE NOVA` (Row Blast)** power-up button that blasts a full row when charged, "
+        "and a live top HUD (`Level + Zone Name`, `Score / Target`, live `game_state.coins`, `Pause/Restart`) synced directly to `game_state.coins`! "
         "ANIMATED DRAG-AND-DROP + GHOST PREVIEW: Support real mouse/touch drag-and-drop AND make `demo_tick(delta)` smoothly glide the "
         "selected polyomino from its tray slot to the exact target `(row, col)` cell over 0.45s (ease-out) while drawing a translucent glowing "
-        "ghost preview snapped to the target grid cells, picking varied strategic cells across ALL rows/cols that complete lines! "
-        "LOCALIZED VFX: Spawn `CPUParticles2D` bursts and self-freeing floating `+150 CLEAR!` labels (`queue_free()` after 0.7s) at the EXACT "
-        "world coordinates of the placed block or cleared row/column (NEVER at screen center!). "
-        "STRICT ACTIVE GUARD: Only run gameplay/demo_tick when `is_active == true` and `not level_finished`; emit `level_completed` ONCE per level!"
+        "ghost preview snapped to the target grid cells, triggering `SURGE NOVA` when charged! "
+        "DRAMATIC LOCALIZED VFX: On line clear or `SURGE NOVA`, draw an expanding neon shockwave ring, apply damped screen shake (`shake_intensity`), "
+        "spawn vibrant multi-color `CPUParticles2D` bursts and self-freeing floating `+150 CLEAR!` / `2x BONUS!` labels (`queue_free()` after 0.7s) "
+        "at the EXACT world coordinates of the placed block or cleared row/column (NEVER screen center!). "
+        "STRICT ACTIVE & SAFETY GUARD: Only run gameplay/demo_tick when `is_active == true` and `not level_finished`; guard all indices and "
+        "`is_instance_valid(...)` checks so runtime script errors stay 0; emit `level_completed` ONCE per level!"
     ),
     "godot4_audio_bus_sfx": (
         "Load imported `.wav` files with `load(\"res://assets/audio/sfx/...\")` (NEVER pass raw `res://` to "
         "`AudioStreamWAV.load_from_file()`!). Use `AudioStreamPlayer` on `bus = \"Master\"` (NEVER `AudioServer.add_bus()`). "
-        "In `_ready()`, synthesize a WARM, SMOOTH, PLEASANT 8-second ambient synthwave chord progression (soft sine + gentle "
-        "triangle pad chords at low-mid frequencies 130-392Hz with smooth ADSR fade envelopes on every note and seamless loop crossfade — "
-        "NEVER harsh square waves, high-pitched buzzers, or clipping!), SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` "
-        "AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0` (gentle ambient background), and call `.play()`. "
-        "Create a 6-player SFX pool at `volume_db = -3.0` playing crisp distinct sounds (`sfx_ui_click`, `sfx_coin`, "
-        "`sfx_block_place`, `sfx_line_clear`, `sfx_combo_surge`, `sfx_win_fanfare`, `sfx_lose_buzz`, `sfx_nitro_boost`) ONLY on real "
-        "button clicks, single shop purchases, block placements, line clears, and level wins (NEVER spammed every frame!)."
+        "In `_ready()`, synthesize a RICH, MODERN, MULTI-LAYERED 8-second ambient synthwave BGM: warm detuned sine+triangle pad chords "
+        "(`Cmaj7 -> Am7 -> Fmaj7 -> G6` at 130-392Hz) + soft pulsing sub-bass (`65-110Hz`) + gentle shimmering arpeggio motif (`261-523Hz`) "
+        "with smooth ADSR envelopes and seamless loop crossfade (NEVER harsh square waves, retro bleeps, or clipping!), SET BOTH "
+        "`bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0`, and call `.play()`. "
+        "Create an 8-player SFX pool at `volume_db = -3.0` with `play_sfx(name: String, pitch_scale: float = 1.0)` playing modern harmonic "
+        "musical sounds (warm percussive thud for `place`, shimmering major-triad chord chime for `clear`, pitch-rising harmonic swell for `combo` "
+        "using `pitch_scale = 1.0 + min(combo, 6) * 0.08`, crisp metallic chime for `coin`, celebratory arpeggio fanfare for `win`, soft descending "
+        "synth for `lose`, dramatic bass sweep for `boost`/power-up) ONLY on real discrete events (NEVER spammed every frame!)."
     ),
     "godot4_offline_save_json": (
         "Persist coins, unlocked items, upgrade levels, and high scores in `user://save_v5.json` "
@@ -666,13 +672,13 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 f"Implement Milestone 4 for '{title}': Create `scripts/audio_manager.gd` (extends Node) that loads "
                 "imported WAV files from `res://assets/audio/sfx/` using `load(\"res://assets/audio/sfx/...\")` "
                 "(NEVER `AudioStreamWAV.load_from_file(\"res://...\")`!) on default `\"Master\"` bus (NEVER call "
-                "`AudioServer.add_bus()`). In `_ready()`, synthesize a WARM, SMOOTH, PLEASANT 8-second ambient synthwave "
-                "chord pad (soft pure sine + gentle octave harmonic chords `Cmaj7 -> Am7 -> Fmaj7 -> G6` at 130.8-392.0 Hz "
-                "with smooth 0.08s attack/release envelopes per chord and seamless loop crossfade — NEVER harsh buzzers, "
-                "square waves, or clipping!), SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` AND "
-                "`bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0`, and start `.play()` immediately! "
-                "Create a 6-channel `AudioStreamPlayer` SFX pool at `volume_db = -3.0` exposing `play_sfx(name: String)` "
-                "mapped to `click`, `coin`, `place`, `clear`, `combo`, `win`, `lose`, `boost`, `collision`!"
+                "`AudioServer.add_bus()`). In `_ready()`, synthesize a RICH, MODERN, MULTI-LAYERED 8-second ambient synthwave "
+                "BGM (warm detuned sine+triangle pad chords `Cmaj7 -> Am7 -> Fmaj7 -> G6` + soft pulsing sub-bass 65-110Hz + "
+                "gentle shimmering arpeggio motif 261-523Hz with smooth 0.08s ADSR envelopes and seamless loop crossfade — "
+                "NEVER harsh retro bleeps, square waves, or clipping!), SET BOTH `bgm_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD` "
+                "AND `bgm_stream.loop_end = sample_count`, set BGM `volume_db = -18.0`, and start `.play()` immediately! "
+                "Create an 8-channel `AudioStreamPlayer` SFX pool at `volume_db = -3.0` exposing `play_sfx(name: String, pitch_scale: float = 1.0)` "
+                "with modern musical harmonic tones (NOT retro bleeps) mapped to `click`, `coin`, `place`, `clear`, `combo`, `win`, `lose`, `boost`, `collision`!"
             ),
         },
         {
@@ -690,8 +696,9 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                 "STRICT SCREEN & STATE ISOLATION (ZERO POPUP LEAKS, ZERO RUNAWAY COINS): "
                 "- `core_gameplay` MUST start hidden & paused (`visible = false`, `set_process(false)`). NEVER run `demo_tick()` or "
                 "process `level_completed` unless `current_screen == \"GAMEPLAY\"`! "
+                "- `show_screen(name: String)` MUST guard `if current_screen == name: return` so screen transitions and `[WALKTHROUGH] SCREEN=...` logs NEVER double-fire! "
                 "- `_on_level_completed(score, coins)` MUST guard `if current_screen != \"GAMEPLAY\": return` so WIN overlay NEVER "
-                "flashes over Splash, Home, Shop, or Level Select! "
+                "flashes over Splash, Home, Shop, or Level Select! Guard all node/tween accesses with `is_instance_valid(...)` so runtime script errors stay strictly 0! "
                 "- Use ONE-SHOT boolean flags (`did_home`, `did_shop`, `did_buy_1`, `did_buy_2`, `did_level_select`, `did_start_l1`, "
                 "`did_demo_lose`) so EVERY walkthrough transition and EVERY `buy_next_demo_upgrade()` fires EXACTLY ONCE (never every frame!). "
                 "- Animate Splash progress bar smoothly from 0% to 100% over 0-5s (NEVER stuck at 75%!). "
@@ -940,11 +947,11 @@ def repair_from_qa_defects(
         f"{json.dumps(defects, ensure_ascii=False)}\n\n"
         f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{context_text}\n\n"
         "Upgrade the Godot 4.8 scripts to permanently fix EVERY defect:\n"
-        "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`.\n"
-        "2. ANIMATED DRAG-AND-DROP + LOCALIZED VFX: In `core_gameplay.gd`, animate pieces gliding smoothly (0.45s ease-out) from the right tray onto varied strategic 8x8 cells with a translucent ghost preview silhouette, spawn `CPUParticles2D` bursts and floating `+150` popups at the EXACT placed/cleared tile coordinates (NEVER screen center!), and read/display `game_state.coins` directly in the HUD!\n"
+        "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`, guard `show_screen(name)` with `if current_screen == name: return`, and guard all array indices & node/tween refs with `is_instance_valid(...)` so `SCRIPT ERROR = 0` for the entire 246s run.\n"
+        "2. RICH PER-LEVEL VISUAL VARIETY + MECHANICS + JUICY VFX: In `core_gameplay.gd`, render a distinct per-level animated neon backdrop (drifting starfield + perspective grid tinted to each level's `theme_hex`), add Locked Ice Obstacle cells & 2x Multiplier Bonus cells from Level 2+, add an active `SURGE NOVA` row-blast power-up button (used in gameplay & demo_tick when charged), apply `game_state.equipped_item` colors uniformly to BOTH board & tray blocks, animate pieces gliding smoothly (0.45s ease-out) with a translucent ghost preview, and trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150` popups at exact tile coordinates!\n"
         "3. GENRE-MATCHED SHOP + LIVE PREVIEW + REALISTIC COINS: Populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, genre-matched items (no racing words in puzzle!), exact `game_state.coins` sync (ZERO runaway auto-increment!), and one-shot `buy_next_demo_upgrade()`.\n"
         "4. ZERO POPUP LEAKS + FULL LEVEL 1->6 & RETRY PROGRESSION: Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`, use one-shot booleans for every timed walkthrough step, animate Splash 0%->100%, and advance cleanly Level 1 -> WIN -> Level 2 -> WIN -> Level 3 (with brief Game Over/Retry showcase) -> Level 4 -> Level 5 -> Level 6!\n"
-        "5. WARM PLEASING AUDIO: Smooth sine/triangle synthwave chord pad BGM (`LOOP_FORWARD` + `loop_end`, `-18 dB`, zero harsh buzzer/clipping) + crisp synced SFX (`-3 dB`) ONLY on real discrete events.\n"
+        "5. MODERN LUSH SYNTHWAVE AUDIO: Multi-layered ambient synthwave BGM (warm pad chords + soft sub-bass + gentle arpeggio, `LOOP_FORWARD` + `loop_end`, `-18 dB`, zero harsh buzzer/clipping) + harmonic musical SFX (`-3 dB`, NOT retro bleeps!) with rising combo `pitch_scale` ONLY on real discrete events.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
         "OUTPUT FORMAT (REQUIRED — DO NOT USE JSON):\n"
         "<<<FILE:scripts/core_gameplay.gd>>>\n...\n<<<END_FILE>>>\n"
@@ -963,7 +970,7 @@ def repair_from_qa_defects(
         written.append(rel)
 
     check = tools.run_godot_check(milestone_id="M5_ADMANAGER_WALKTHROUGH")
-    for _ in range(2):
+    for _ in range(3):
         if check["ok"]:
             break
         err_summary = "\n".join(check.get("error_lines") or check.get("log_tail")[-10:])
