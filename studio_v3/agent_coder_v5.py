@@ -321,7 +321,7 @@ class GodotAgentToolsV5:
                         "--path",
                         str(self.project_dir),
                         "--quit-after",
-                        "420",
+                        "480",
                     ],
                     env=smoke_env,
                     capture_output=True,
@@ -526,19 +526,30 @@ class GodotAgentToolsV5:
                 missing_transitions.append("[WALKTHROUGH] LEVEL=2 (WIN modal FROZE instead of advancing to Level 2!)")
             if missing_transitions:
                 script_error_count += 1
-                error_with_loc.append(
-                    "CONTRACT ERROR: M5 fast walkthrough smoke test failed multi-level runtime contract! "
-                    f"Missing/failed markers: {missing_transitions}. "
-                    "FIX ALL 3: "
-                    "(1) `shop_garage.gd` MUST print `[WALKTHROUGH] SHOP_BUY` when `buy_next_demo_upgrade()` succeeds; "
-                    "(2) `core_gameplay.gd` MUST print `[WALKTHROUGH] LEVEL=<n>` in `start_level()`, reset `score = 0` & `level_finished = false`, "
-                    "and require >=8-12 moves (~25s, printing `[WALKTHROUGH] DEMO_MOVE` each move) to reach `target_score` (NEVER 1-block instant win!); "
-                    "(3) `main.gd` MUST run a `win_timer += delta * bot_speed` while `current_screen == \"WIN\"` and after 4.0s automatically hide `win_overlay`, "
-                    "increment `current_level`, call `core_gameplay.start_level(current_level, lvl_data)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!"
-                )
-                for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/shop_garage.gd"):
-                    if f not in broken_files:
-                        broken_files.append(f)
+                if "[WALKTHROUGH] SCREEN=SHOP" in missing_transitions:
+                    error_with_loc.append(
+                        "CONTRACT ERROR: M5 fast walkthrough smoke test (480 frames @ 60 FPS = 8.0s real time) stalled BEFORE t=14s (`[WALKTHROUGH] SCREEN=SHOP` never fired)! "
+                        f"Missing markers: {missing_transitions}. "
+                        "ROOT CAUSE IN `scripts/main.gd`: `bot_timer` did NOT advance at `25x` speed during `SK_WALKTHROUGH_FAST_SMOKE=1` (or `bot_enabled` was false / `_process` returned early)! "
+                        "FIX ONLY `scripts/main.gd`: set `var bot_speed: float = 25.0 if OS.get_environment(\"SK_WALKTHROUGH_FAST_SMOKE\") == \"1\" else 1.0`, "
+                        "ALWAYS run `bot_timer += delta * bot_speed` in `_process(delta)` when `SK_WALKTHROUGH_BOT == \"1\"`, and trigger `HOME` (>=5s) -> `SHOP` (>=14s, calling `buy_next_demo_upgrade()` at 19s & 25s) -> `LEVEL_SELECT` (>=32s) -> `GAMEPLAY` (>=42s, calling `core_gameplay.demo_tick(delta * bot_speed)`) -> `WIN` (auto-advance after 4.0s `overlay_timer += delta * bot_speed` to Level 2)!"
+                    )
+                    if "scripts/main.gd" not in broken_files:
+                        broken_files.append("scripts/main.gd")
+                else:
+                    error_with_loc.append(
+                        "CONTRACT ERROR: M5 fast walkthrough smoke test failed multi-level runtime contract! "
+                        f"Missing/failed markers: {missing_transitions}. "
+                        "FIX ALL 3: "
+                        "(1) `shop_garage.gd` MUST print `[WALKTHROUGH] SHOP_BUY` when `buy_next_demo_upgrade()` succeeds; "
+                        "(2) `core_gameplay.gd` MUST print `[WALKTHROUGH] LEVEL=<n>` in `start_level()`, reset `score = 0` & `level_finished = false`, "
+                        "and require >=8-12 moves (~25s, printing `[WALKTHROUGH] DEMO_MOVE` each move) to reach `target_score` (NEVER 1-block instant win!); "
+                        "(3) `main.gd` MUST run a `win_timer += delta * bot_speed` while `current_screen == \"WIN\"` and after 4.0s automatically hide `win_overlay`, "
+                        "increment `current_level`, call `core_gameplay.start_level(current_level, lvl_data)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!"
+                    )
+                    for f in ("scripts/main.gd", "scripts/core_gameplay.gd", "scripts/shop_garage.gd"):
+                        if f not in broken_files:
+                            broken_files.append(f)
 
         ok = proc_rc == 0 and smoke_rc == 0 and script_error_count == 0
         return {
