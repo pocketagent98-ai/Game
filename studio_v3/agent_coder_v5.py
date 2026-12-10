@@ -62,8 +62,8 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "zero blank/unlabeled panels, and strict single-active-screen isolation."
     ),
     "godot4_3d_lighting_pbr": (
-        "Use `WorldEnvironment` with `Environment` (ACES tonemap, subtle glow), `DirectionalLight3D` "
-        "with soft shadows, `StandardMaterial3D` with `metallic`, `roughness`, `clearcoat_enabled = true`."
+        "Use `WorldEnvironment` with `Environment` (Godot 4 enum: `Environment.TONE_MAPPER_ACES` or `Environment.TONE_MAPPER_FILMIC` — NEVER Godot 3 `TONEMAP_ACES`/`TONEMAP_FILMIC`!, plus subtle `glow_enabled = true`), "
+        "`DirectionalLight3D` with soft shadows, `StandardMaterial3D` with `metallic`, `roughness`, `clearcoat_enabled = true`."
     ),
     "godot4_2d_puzzle_grid": (
         "Build a FULL-FEATURED, AAA-POLISH 1280x720 2D Neon Block Surge puzzle (NEVER teleporting blocks or static center-screen VFX!): "
@@ -132,6 +132,8 @@ def _sanitize_gdscript(content: str) -> str:
                     line = prefix + "#" + line[m.end() :]
         fixed_lines.append(line)
     out = "\n".join(fixed_lines)
+    # Godot 3 -> 4 Environment tonemapper enum auto-guard (prevents Parse Error on TONEMAP_ACES/FILMIC)
+    out = re.sub(r"\bEnvironment\.TONEMAP_(ACES|FILMIC|LINEAR|REINHARDT)\b", r"Environment.TONE_MAPPER_\1", out)
     if content.endswith("\n") or out:
         out = out.rstrip("\n") + "\n"
     return out
@@ -632,10 +634,13 @@ def _select_skill_context(router: StudioRouterV5, milestone_desc: str) -> tuple[
 def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
     is_racing = "racing" in genre.lower() or "drift" in genre.lower()
     core_desc = (
-        "3D Arcade Highway Drift Racing (1280x720 landscape): Camera3D chase cam, WorldEnvironment + DirectionalLight3D, "
-        "scrolling neon highway road with guardrails & speedlines, sculpted multi-part player car (chassis, cabin, "
-        "4 rotating wheels, glowing headlights/taillights), AI traffic vehicles, drift physics, nitro boost flame, "
-        "coin pickups, speed/score/level HUD inside a CanvasLayer, and mobile touch steer/drift/nitro controls."
+        "3D Arcade Highway Drift Racing (full-bleed 1280x720 landscape, >=180 lines of rich GDScript): "
+        "extends Node3D with Camera3D chase cam (`current = true`), WorldEnvironment (ProceduralSkyMaterial cyberpunk night sky + glow) + DirectionalLight3D, "
+        "scrolling neon asphalt highway with lane markings, glowing guardrails, roadside neon pillars & speedlines, "
+        "sculpted multi-part player drift car (sleek chassis BoxMesh, tinted cabin, 4 rotating wheels, glowing cyan headlights & red taillights, nitro exhaust flame), "
+        "colored AI traffic vehicles in 3 lanes, glowing gold coin pickups, smooth drift/lane-change physics, "
+        "and a crisp top HUD (`Level`, `Speed KM/H`, `Score / Target`, `Coins`, `Drift Combo`, `PAUSE`, `RESTART`) plus mobile touch Steer/Drift/Nitro buttons "
+        "mounted directly under a `hud_root: Control` child of `self` (NEVER create a `CanvasLayer` inside `core_gameplay.gd`, and ALWAYS set `hud_root.visible = visible` in `_process()` so HUD hides cleanly when not in GAMEPLAY!)."
         if is_racing
         else "2D Neon Block Surge Puzzle (full-bleed 1280x720 viewport, >=180 lines of rich GDScript — NEVER a blank void "
         "or floating-number clicker!): Implement `func _draw()` painting a full-screen `#0A0D1E` cyberpunk backdrop with "
@@ -656,16 +661,28 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/game_state.gd", "scripts/core_gameplay.gd"],
             "goal": (
                 f"Implement Milestone 1 for '{title}' ({genre}): {core_desc} "
-                "Create `scripts/game_state.gd` (extends Node, storing coins=500, current_level=1, score=0, "
-                "unlocked_items=[\"Neon Cyan\"], equipped_item=\"Neon Cyan\", upgrades={\"score_mult\":1,\"coin_boost\":1,\"surge_charge\":1}, "
-                "and offline JSON save_game()/load_game() at `user://save_v5.json`), and `scripts/core_gameplay.gd` "
-                "(extends Node2D or Node3D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
-                "`var game_state: Node = null`, `signal level_completed(score: int, coins: int)`, "
-                "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0`, clear/rebuild the board for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(dt: float) -> void` "
-                "that is 100% `dt`-driven (`demo_timer += dt; if demo_timer >= 0.85: demo_timer = 0.0; ...` — NEVER block `demo_tick` on real-time `Tween`s or `SceneTreeTimer`s so 25x fast-smoke never stalls!), actively picks a valid piece & grid cell every ~0.85s, places the polyomino on the 8x8 board, clears full rows/cols, "
-                "spawns `CPUParticles2D` bursts + self-freeing floating score popup, plays `place`/`clear` SFX via `audio_manager`, "
-                "calls `queue_redraw()`, prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` "
-                "when `score >= target_score`! Build ALL child nodes programmatically in `_ready()`, NEVER `@onready $Child`!)."
+                + (
+                    "Create `scripts/game_state.gd` (extends Node, storing coins=500, current_level=1, score=0, "
+                    "unlocked_items=[\"Apex GT\"], equipped_item=\"Apex GT\", upgrades={\"turbo\":1,\"handling\":1,\"nitro\":1}, "
+                    "and offline JSON save_game()/load_game() at `user://save_v5.json`), and `scripts/core_gameplay.gd` "
+                    "(extends Node3D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
+                    "`var game_state: Node = null`, `signal level_completed(score: int, coins: int)`, "
+                    "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0`, apply track biome color & reset car/traffic/coins for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(dt: float) -> void` "
+                    "that is 100% `dt`-driven (`demo_timer += dt;` advances road scroll, car lane steering, drift angle, traffic movement, coin pickups every frame, and every `demo_timer >= 0.85` resets `demo_timer = 0.0`, executes a drift/overtake/nitro maneuver awarding drift+distance score, plays `boost`/`coin` SFX via `audio_manager`, "
+                    "prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` "
+                    "when `score >= target_score` in ~10-12 moves! Build ALL 3D meshes, lights, camera, and HUD controls programmatically in `_ready()`, NEVER `@onready $Child` and NEVER `CanvasLayer`!)."
+                    if is_racing
+                    else "Create `scripts/game_state.gd` (extends Node, storing coins=500, current_level=1, score=0, "
+                    "unlocked_items=[\"Neon Cyan\"], equipped_item=\"Neon Cyan\", upgrades={\"score_mult\":1,\"coin_boost\":1,\"surge_charge\":1}, "
+                    "and offline JSON save_game()/load_game() at `user://save_v5.json`), and `scripts/core_gameplay.gd` "
+                    "(extends Node2D or Node3D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
+                    "`var game_state: Node = null`, `signal level_completed(score: int, coins: int)`, "
+                    "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0`, clear/rebuild the board for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(dt: float) -> void` "
+                    "that is 100% `dt`-driven (`demo_timer += dt; if demo_timer >= 0.85: demo_timer = 0.0; ...` — NEVER block `demo_tick` on real-time `Tween`s or `SceneTreeTimer`s so 25x fast-smoke never stalls!), actively picks a valid piece & grid cell every ~0.85s, places the polyomino on the 8x8 board, clears full rows/cols, "
+                    "spawns `CPUParticles2D` bursts + self-freeing floating score popup, plays `place`/`clear` SFX via `audio_manager`, "
+                    "calls `queue_redraw()`, prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` "
+                    "when `score >= target_score`! Build ALL child nodes programmatically in `_ready()`, NEVER `@onready $Child`!)."
+                )
             ),
         },
         {
@@ -674,9 +691,12 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
             "target_files": ["scripts/level_manager.gd", "data/levels.json"],
             "goal": (
                 f"Implement Milestone 2 for '{title}': Create `data/levels.json` with 10 genuinely distinct progressive "
-                "levels (level 1..10, unique neon zone name, distinct vivid `theme_hex` biome color, distinct `board_pattern` key such as "
-                "`open_grid`, `ice_corners`, `gold_cross`, `twin_pillars`, `diamond_frost`, `cyber_fortress`, `laser_lanes`, `vortex_core`, `prism_vault`, `hyper_nexus`, "
-                "`mechanic_label`, target_score 450..2600 so each level takes ~20-26s in walkthrough, difficulty multiplier, coin_reward 120..600) "
+                + (
+                    "highway drift circuits (level 1..10, unique track name like `Neon Strip`, `Cyber Canyon`, `Midnight Harbor`, `Solar Overpass`, `Drift Spire`, `Plasma Tunnel`, `Emerald Expressway`, `Vortex Viaduct`, `Apex Summit`, `Horizon Finale`, distinct vivid `theme_hex` biome color, `traffic_density` 1..5, `curve_intensity` 0.2..1.0, "
+                    if is_racing
+                    else "levels (level 1..10, unique neon zone name, distinct vivid `theme_hex` biome color, distinct `board_pattern` key such as `open_grid`, `ice_corners`, `gold_cross`, `twin_pillars`, `diamond_frost`, `cyber_fortress`, `laser_lanes`, `vortex_core`, `prism_vault`, `hyper_nexus`, "
+                )
+                + "`mechanic_label`, target_score 450..2600 so each level takes ~20-26s in walkthrough, difficulty multiplier, coin_reward 120..600) "
                 "and `scripts/level_manager.gd` to load `res://data/levels.json` safely with built-in 10-level fallback and expose `get_level(idx: int) -> Dictionary` and `get_total_levels() -> int`."
             ),
         },
@@ -993,8 +1013,12 @@ def repair_from_qa_defects(
         f"Current line-numbered scripts (do NOT include line numbers in your output!):\n{context_text}\n\n"
         "ADDITIVE POLISH ONLY — NEVER delete, simplify, or regress existing working screens, levels 1-10, Shop preview, or audio! Upgrade the Godot 4.8 scripts to permanently fix EVERY defect & polish recommendation:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`, guard `show_screen(name)` with `if current_screen == name: return`, and guard all array indices & node/tween refs with `is_instance_valid(...)` so `SCRIPT ERROR = 0` for the entire 246s run.\n"
-        "2. DYNAMIC PARALLAX ATMOSPHERE + PARTICLE TRAILS + DISTINCT 10-LEVEL BOARDS: In `core_gameplay.gd`, update `bg_time += delta` and call `queue_redraw()` every frame to draw a rich 2-layer parallax starfield + 24 drifting glowing neon bokeh orbs + scrolling synthwave perspective grid + beat-pulsing radial aura rings tinted to each level's unique `theme_hex`; pre-seed DISTINCT board layouts across ALL 10 levels (Locked Ice cells, 2x Golden Multiplier cells, obstacle patterns) with a live Zone & Mechanic HUD badge; draw glowing **particle trails** behind pieces as they glide (0.45s ease-out) with a translucent ghost preview; trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150 COMBO!` popups at exact tile coordinates + `SURGE NOVA` laser row-blast!\n"
-        "3. GENRE-MATCHED SHOP (NO STUCK OVERLAY / NO CANVASLAYER) + LIVE PREVIEW + REALISTIC COINS: NEVER create a `CanvasLayer` inside `shop_garage.gd` or `core_gameplay.gd` (a child CanvasLayer ignores parent `.visible = false` and permanently obscures Gameplay!). Set `mouse_filter = Control.MOUSE_FILTER_STOP` on all screen Controls, hide ALL inactive screens in `main.gd`'s `show_screen()`, populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, exact `game_state.coins` sync (ZERO phantom/runaway coins!), and one-shot `buy_next_demo_upgrade()`.\n"
+        + (
+            "2. RICH 3D HIGHWAY VISUALS + SMOOTH DRIFT + DISTINCT 10-TRACK BIOMES: In `core_gameplay.gd`, use `Camera3D` (`current = true`), `WorldEnvironment` with `Environment.TONE_MAPPER_ACES` (NEVER `TONEMAP_ACES`!), vivid biome-tinted sky/roadside neon pillars/guardrails across ALL 10 circuits, sculpted multi-part player car with rotating wheels/headlights/taillights/nitro flame, 3-lane traffic vehicles & spinning gold coins, smooth drift tilt & overtake particles, and crisp `hud_root` (`hud_root.visible = visible` in `_process()`)!\n"
+            if genre == "racing_3d"
+            else "2. DYNAMIC PARALLAX ATMOSPHERE + PARTICLE TRAILS + DISTINCT 10-LEVEL BOARDS: In `core_gameplay.gd`, update `bg_time += delta` and call `queue_redraw()` every frame to draw a rich 2-layer parallax starfield + 24 drifting glowing neon bokeh orbs + scrolling synthwave perspective grid + beat-pulsing radial aura rings tinted to each level's unique `theme_hex`; pre-seed DISTINCT board layouts across ALL 10 levels (Locked Ice cells, 2x Golden Multiplier cells, obstacle patterns) with a live Zone & Mechanic HUD badge; draw glowing **particle trails** behind pieces as they glide (0.45s ease-out) with a translucent ghost preview; trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150 COMBO!` popups at exact tile coordinates + `SURGE NOVA` laser row-blast!\n"
+        )
+        + "3. GENRE-MATCHED SHOP (NO STUCK OVERLAY / NO CANVASLAYER) + LIVE PREVIEW + REALISTIC COINS: NEVER create a `CanvasLayer` inside `shop_garage.gd` or `core_gameplay.gd` (a child CanvasLayer ignores parent `.visible = false` and permanently obscures Gameplay!). Set `mouse_filter = Control.MOUSE_FILTER_STOP` on all screen Controls, hide ALL inactive screens in `main.gd`'s `show_screen()`, populate `shop_garage.gd` with a live `_draw()` animated block/car preview box, exact `game_state.coins` sync (ZERO phantom/runaway coins!), and one-shot `buy_next_demo_upgrade()`.\n"
         "4. ZERO FROZEN WIN MODALS + NON-REPEATING LEVEL 1->10 & RETRY PROGRESSION (NEVER loop back to Level 1 after Level 5; display unique cleared Zone Name, animated stars & stats on `win_overlay`!): Guard `_on_level_completed` with `if current_screen != \"GAMEPLAY\": return`; reset `score = 0` & `level_finished = false` in `start_level()` (NEVER 1-block instant win — require >=10 moves per level!); and in `main.gd` `_process(delta)`, while `current_screen == \"WIN\"`, increment `overlay_timer += delta * bot_speed` and at `>= 4.0` AUTOMATICALLY hide `win_overlay`, advance to `current_level + 1`, call `core_gameplay.start_level(...)`, and call `show_screen(\"GAMEPLAY\")` so it NEVER freezes on LEVEL COMPLETE!\n"
         "5. MODERN LUSH SYNTHWAVE AUDIO: Multi-layered ambient synthwave BGM (warm pad chords + soft sub-bass + gentle arpeggio, `LOOP_FORWARD` + `loop_end`, `-12 dB`, zero harsh buzzer/clipping) + harmonic musical SFX (`-2 dB`, NOT retro bleeps!) with rising combo `pitch_scale` ONLY on real discrete events.\n"
         "6. Keep `SCRIPT ERROR = 0`.\n\n"
