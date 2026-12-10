@@ -265,23 +265,32 @@ class GodotAgentToolsV5:
             ):
                 combined_logs.append(f"[check-only {rel_gd}]\n{out_txt}")
 
-        proc = subprocess.run(
-            [
-                str(self.godot_bin),
-                "--headless",
-                "--audio-driver",
-                "Dummy",
-                "--path",
-                str(self.project_dir),
-                "--quit-after",
-                "30",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        combined_logs.append((proc.stdout or "") + "\n" + (proc.stderr or ""))
+        try:
+            proc = subprocess.run(
+                [
+                    str(self.godot_bin),
+                    "--headless",
+                    "--audio-driver",
+                    "Dummy",
+                    "--path",
+                    str(self.project_dir),
+                    "--quit-after",
+                    "30",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            proc_rc = proc.returncode
+            combined_logs.append((proc.stdout or "") + "\n" + (proc.stderr or ""))
+        except subprocess.TimeoutExpired as exc:
+            proc_rc = 124
+            partial = ((exc.stdout or "") if isinstance(exc.stdout, str) else "") + "\n" + ((exc.stderr or "") if isinstance(exc.stderr, str) else "")
+            combined_logs.append(
+                partial
+                + "\nSCRIPT ERROR: Godot headless boot timed out after 60s (possible infinite `while` loop in `_ready()`/`_process()` — replace unbounded `while` loops with bounded `for` loops!)"
+            )
 
         smoke_rc = 0
         smoke_output = ""
@@ -289,27 +298,35 @@ class GodotAgentToolsV5:
             smoke_env = os.environ.copy()
             smoke_env["SK_WALKTHROUGH_BOT"] = "1"
             smoke_env["SK_WALKTHROUGH_FAST_SMOKE"] = "1"
-            smoke_proc = subprocess.run(
-                [
-                    str(self.godot_bin),
-                    "--headless",
-                    "--audio-driver",
-                    "Dummy",
-                    "--fixed-fps",
-                    "60",
-                    "--path",
-                    str(self.project_dir),
-                    "--quit-after",
-                    "360",
-                ],
-                env=smoke_env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            smoke_rc = smoke_proc.returncode
-            smoke_output = (smoke_proc.stdout or "") + "\n" + (smoke_proc.stderr or "")
+            try:
+                smoke_proc = subprocess.run(
+                    [
+                        str(self.godot_bin),
+                        "--headless",
+                        "--audio-driver",
+                        "Dummy",
+                        "--fixed-fps",
+                        "60",
+                        "--path",
+                        str(self.project_dir),
+                        "--quit-after",
+                        "360",
+                    ],
+                    env=smoke_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                smoke_rc = smoke_proc.returncode
+                smoke_output = (smoke_proc.stdout or "") + "\n" + (smoke_proc.stderr or "")
+            except subprocess.TimeoutExpired as exc:
+                smoke_rc = 124
+                partial_s = ((exc.stdout or "") if isinstance(exc.stdout, str) else "") + "\n" + ((exc.stderr or "") if isinstance(exc.stderr, str) else "")
+                smoke_output = (
+                    partial_s
+                    + "\nSCRIPT ERROR: M5 walkthrough fast-smoke timed out after 60s (infinite `while` loop or heavy per-frame work in `main.gd`/`core_gameplay.gd` `demo_tick()` — ALWAYS bound loops with a max-iteration cap and NEVER loop forever!)"
+                )
             combined_logs.append("[walkthrough-fast-smoke]\n" + smoke_output)
 
         combined = "\n".join(combined_logs)
@@ -492,10 +509,10 @@ class GodotAgentToolsV5:
                     if f not in broken_files:
                         broken_files.append(f)
 
-        ok = proc.returncode == 0 and smoke_rc == 0 and script_error_count == 0
+        ok = proc_rc == 0 and smoke_rc == 0 and script_error_count == 0
         return {
             "ok": ok,
-            "returncode": proc.returncode if proc.returncode != 0 else smoke_rc,
+            "returncode": proc_rc if proc_rc != 0 else smoke_rc,
             "script_error_count": script_error_count,
             "broken_files": sorted(set(broken_files)),
             "error_lines": error_with_loc[:15],
@@ -797,6 +814,7 @@ def build_game_iteratively_v5(
             "- Comments MUST use `#` (NEVER C-style `//`!).\n"
             "- NEVER use `:=` on Variant/untyped expressions (`dict.get(...)`, `game_state.current_level + 1`, `node.prop`) — ALWAYS use explicit types like `var next_lvl: int = int(game_state.current_level) + 1`!\n"
             "- NEVER reference `delta` outside `_process(delta: float)` or `_physics_process(delta: float)` — pass `delta: float` explicitly to helper functions!\n"
+            "- NEVER write unbounded `while` loops (always use bounded `for` loops or an explicit iteration cap like `max_tries = 50`) so Godot never hangs!\n"
             "- NEVER call non-static functions or members on a `class_name` directly (instantiate with `load(\"res://scripts/...\").new()`).\n"
             "- NEVER assign or call undeclared properties/methods on another script — match the exact declarations in existing scripts above.\n"
             "- NEVER call `add_child(tween)` (use `create_tween()`), and ALWAYS `queue_free()` temporary floating labels after 0.7s.\n"
