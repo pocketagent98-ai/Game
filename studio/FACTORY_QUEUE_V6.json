@@ -27,19 +27,20 @@
       "title": "Infra + Cache + Workflows + Router (studio_v6_pipeline.yml, pipeline_entry.sh, router.py)",
       "status": "DONE",
       "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48727336973",
-      "notes": "Verified PASS in Run #1: Godot 4.8.stable + Export Templates cached (1.44 GB), native sculta 0.4.6 built, godot-ai MCP cloned, FFmpeg/PulseAudio/Xvfb ready, Dual-Engine Router PASS (gemini-3.5-flash-lite + gemini-2.5-flash + NIM 30 RPM)."
+      "notes": "Verified PASS in Run #1: Godot 4.8.stable + Export Templates cached (1.44 GB), native sculta 0.4.6 built, godot-ai MCP cloned, FFmpeg/PulseAudio/Xvfb ready, Dual-Engine Router PASS."
     },
     {
       "id": "F6-2",
       "title": "Real Skills (Godot-only, max 3/call) & 7 Specialist Roles (studio/skills_router.py, studio/roles/)",
-      "status": "IN_PROGRESS",
-      "notes": "gamedev-skills/awesome-gamedev-agent-skills (Godot-only filter, Unity/Unreal/Roblox/Web/Ebitengine/C# stripped) + Donchitos/Claude-Code-Game-Studios 7 core roles + Gemini high-limit max-3 skill router."
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48729763087",
+      "notes": "Verified PASS in Run #2: 39 Godot-only skills indexed (15 Godot + 15 disciplines + 9 genres, 0 forbidden leaked), 7 specialist roles + 49 upstream CCGS agents cached, Gemini max-3 skill routing PASS."
     },
     {
       "id": "F6-3",
-      "title": "Stage 1 & Stage 2 (stage1_extractor.py + stage2_assets.py)",
-      "status": "PENDING",
-      "notes": "APK+REA/Replica Cleanroom Blueprint -> HF Save -> rm -rf; real Sculta 4-view PNG self-check + CC0 VLM >=8.5 + 5K-15K poly/512-1K budget + godot_remaining_assets.json -> HF Save -> rm -rf."
+      "title": "Stage 1 & Stage 2 (stage1_extractor.py + stage2_assets.py + hf_vault.py)",
+      "status": "IN_PROGRESS",
+      "notes": "Cleanroom Blueprint -> HF Save -> rm -rf; real Sculta offline hook + 4-view PNG self-check + 5K-15K poly/512-1K budget + godot_remaining_assets.json + procedural SFX/BGM -> HF Save -> rm -rf."
     },
     {
       "id": "F6-4",

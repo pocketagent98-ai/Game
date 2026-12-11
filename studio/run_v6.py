@@ -13,6 +13,8 @@ from typing import Any
 
 from studio.router import StudioRouterV6
 from studio.skills_router import SkillsRouterV6
+from studio.stage1_extractor import run_stage1
+from studio.stage2_assets import run_stage2
 
 logging.basicConfig(
     level=logging.INFO,
@@ -92,6 +94,29 @@ def run_f6_2_verify() -> dict[str, Any]:
     return report
 
 
+def run_f6_3_verify(game_id: str, genre: str) -> dict[str, Any]:
+    """Verify F6-3: Stage 1 Cleanroom Blueprint + Stage 2 Sculta/Budget/4-View/Audio + HF Checkpoints."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=True, use_llm=True)
+    s2 = run_stage2(game_id=game_id, blueprint_path=Path(s1["blueprint_path"]), out_dir=OUT_DIR, upload_hf=True)
+
+    ok = (
+        s1.get("status") == "PASS"
+        and s2.get("status") == "PASS"
+        and s2.get("mobile_budget", {}).get("all_within_budget", False)
+        and s2.get("gpl_binaries_in_output", 1) == 0
+    )
+    report = {
+        "checkpoint": "F6-3",
+        "status": "PASS" if ok else "FAIL",
+        "stage1": s1,
+        "stage2": s2,
+    }
+    (OUT_DIR / "f6_3_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SK Game Studio v6.0 Modular Stage Runner")
     parser.add_argument("--stage", required=True, help="Stage or checkpoint ID to run")
@@ -105,6 +130,24 @@ def main() -> int:
 
     if args.stage == "f6_2_verify":
         rep = run_f6_2_verify()
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "f6_3_verify":
+        rep = run_f6_3_verify(args.game_id, args.genre)
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "stage1":
+        rep = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "stage2":
+        bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
+        if not bp.is_file():
+            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
+            bp = Path(s1["blueprint_path"])
+        rep = run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
+        print(json.dumps(rep, indent=2))
         return 0 if rep["status"] == "PASS" else 1
 
     logger.error("Stage '%s' not yet implemented (complete upcoming F6 checkpoints first).", args.stage)
