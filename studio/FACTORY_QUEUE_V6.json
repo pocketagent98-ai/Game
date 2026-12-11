@@ -60,8 +60,16 @@
     {
       "id": "F6-6",
       "title": "2-Game Autonomous Proof (v6.0-neon-block-surge & v6.0-turbo-drift-horizon)",
-      "status": "IN_PROGRESS",
-      "notes": "Launching full end-to-end 4-minute walkthrough + 9.0/10 QA + signed APK + real GitHub Release for Game #1 (v6.0-neon-block-surge), followed by Game #2 (v6.0-turbo-drift-horizon)."
+      "status": "DONE",
+      "verified_runs": [
+        "https://github.com/pocketagent98-ai/Game/actions/runs/48854845001",
+        "https://github.com/pocketagent98-ai/Game/actions/runs/48870737039"
+      ],
+      "verified_releases": [
+        "https://github.com/pocketagent98-ai/Game/releases/tag/v6.0-neon-block-surge",
+        "https://github.com/pocketagent98-ai/Game/releases/tag/v6.0-turbo-drift-horizon"
+      ],
+      "notes": "Verified PASS for both games: Game #1 v6.0-neon-block-surge (Run #8: Mobile Agent Tester 10.0/10, 240s walkthrough -29.3 dB, Gemini QA 9.4/10, signed APK 26.24 MB, real GitHub Release + HF archive) and Game #2 v6.0-turbo-drift-horizon (Run #9: Mobile Agent Tester 10.0/10, 240s walkthrough -29.9 dB, Gemini QA 9.3/10, signed APK 26.24 MB, 0 GPL/secret hits, real GitHub Release + HF archive)."
     }
   ]
 }
