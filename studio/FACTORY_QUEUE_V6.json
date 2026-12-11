@@ -18,20 +18,22 @@
     {
       "id": "STEP0-CLEANUP",
       "title": "Safe Repo Cleanup (preserve published_games/, GitHub Releases, sync_workflows.yml, and Secrets)",
-      "status": "IN_PROGRESS",
-      "notes": "Clean legacy studio_core/, studio_v3/, blender_scripts/, genre_blueprints/, playtest_bots/, config/, and obsolete v3/v5 workflows."
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48727336973",
+      "notes": "Verified PASS: protected_intact=true, remaining_legacy_dirs=[]. published_games/, GitHub Releases, and sync_workflows.yml preserved."
     },
     {
       "id": "F6-1",
       "title": "Infra + Cache + Workflows + Router (studio_v6_pipeline.yml, pipeline_entry.sh, router.py)",
-      "status": "IN_PROGRESS",
-      "notes": "Cached Godot 4.8 + Export Templates + real wrong-nebula/sculta + dsh + Godot MCP + genny + PulseAudio + FFmpeg + 30 RPM NIM/Gemini Router."
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48727336973",
+      "notes": "Verified PASS in Run #1: Godot 4.8.stable + Export Templates cached (1.44 GB), native sculta 0.4.6 built, godot-ai MCP cloned, FFmpeg/PulseAudio/Xvfb ready, Dual-Engine Router PASS (gemini-3.5-flash-lite + gemini-2.5-flash + NIM 30 RPM)."
     },
     {
       "id": "F6-2",
       "title": "Real Skills (Godot-only, max 3/call) & 7 Specialist Roles (studio/skills_router.py, studio/roles/)",
-      "status": "PENDING",
-      "notes": "gamedev-skills/awesome-gamedev-agent-skills (Godot-only filter) + Donchitos/Claude-Code-Game-Studios 7 core roles."
+      "status": "IN_PROGRESS",
+      "notes": "gamedev-skills/awesome-gamedev-agent-skills (Godot-only filter, Unity/Unreal/Roblox/Web/Ebitengine/C# stripped) + Donchitos/Claude-Code-Game-Studios 7 core roles + Gemini high-limit max-3 skill router."
     },
     {
       "id": "F6-3",

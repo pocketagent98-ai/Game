@@ -1,0 +1,55 @@
+{
+  "version": "6.0.0",
+  "source_inspiration": "Donchitos/Claude-Code-Game-Studios",
+  "roles": {
+    "game_director": {
+      "file": "game_director.md",
+      "title": "Game Director",
+      "upstream_agents": ["creative-director.md", "game-designer.md"],
+      "stages": ["stage1", "stage3", "stage4"],
+      "preferred_skill_tags": ["level-design", "game-feel", "puzzle", "save-systems"]
+    },
+    "gameplay_engineer": {
+      "file": "gameplay_engineer.md",
+      "title": "Gameplay Engineer",
+      "upstream_agents": ["godot-gdscript-specialist.md", "gameplay-programmer.md"],
+      "stages": ["stage3"],
+      "preferred_skill_tags": ["godot-gdscript", "godot-nodes-scenes", "godot-physics", "godot-signals-groups", "input-systems"]
+    },
+    "3d_asset_specialist": {
+      "file": "3d_asset_specialist.md",
+      "title": "3D & Asset Specialist",
+      "upstream_agents": ["art-director.md", "technical-artist.md"],
+      "stages": ["stage2", "stage3"],
+      "preferred_skill_tags": ["godot-3d-essentials", "create-game-assets", "godot-resources", "performance-optimization"]
+    },
+    "godot_polish_vfx_artist": {
+      "file": "godot_polish_vfx_artist.md",
+      "title": "Godot Polish & VFX Artist",
+      "upstream_agents": ["godot-shader-specialist.md"],
+      "stages": ["stage3", "stage4"],
+      "preferred_skill_tags": ["godot-shaders", "godot-animation", "game-feel", "shader-programming", "camera-systems"]
+    },
+    "ui_ux_designer": {
+      "file": "ui_ux_designer.md",
+      "title": "UI/UX Designer",
+      "upstream_agents": ["ux-designer.md", "ui-programmer.md"],
+      "stages": ["stage3", "stage4"],
+      "preferred_skill_tags": ["godot-ui-control", "game-ui-ux", "input-systems"]
+    },
+    "audio_director": {
+      "file": "audio_director.md",
+      "title": "Audio Director",
+      "upstream_agents": ["audio-director.md"],
+      "stages": ["stage2", "stage3", "stage4"],
+      "preferred_skill_tags": ["godot-audio", "audio-design"]
+    },
+    "qa_performance_critic": {
+      "file": "qa_performance_critic.md",
+      "title": "QA & Performance Critic",
+      "upstream_agents": ["performance-analyst.md", "qa-lead.md"],
+      "stages": ["stage3", "stage4", "stage5"],
+      "preferred_skill_tags": ["godot-gdscript-headless-testing", "performance-optimization", "godot-export"]
+    }
+  }
+}

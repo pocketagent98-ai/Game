@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import shutil
 import subprocess
 import sys
@@ -13,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from studio.router import StudioRouterV6
+from studio.skills_router import SkillsRouterV6
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,12 +37,10 @@ def run_f6_1_verify() -> dict[str, Any]:
     """Verify Step 0 Safe Cleanup + F6-1 Infra, Cache, Godot 4.8, Sculta, MCP, Audio & Router."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. Verify Step 0 Safe Repo Cleanup & Protected Assets
     legacy_dirs = ["studio_core", "studio_v3", "blender_scripts", "genre_blueprints", "playtest_bots", "config"]
     remaining_legacy = [d for d in legacy_dirs if (ROOT / d).exists()]
     protected_ok = (ROOT / "published_games").is_dir() and (ROOT / ".github" / "workflows" / "sync_workflows.yml").is_file()
 
-    # 2. Verify Cached Tools
     cache_root = Path.home() / ".cache" / "sk_studio_v6"
     tools_status = {
         "godot": _cmd_version(["godot", "--version"]),
@@ -56,7 +54,6 @@ def run_f6_1_verify() -> dict[str, Any]:
         "export_templates_cached": any((cache_root / "godot" / "templates").glob("*/android_release.apk")),
     }
 
-    # 3. Verify Dual-Engine Router (30 RPM NIM + Gemini Decision Router + Safe JSON Parser)
     router = StudioRouterV6()
     router_report = router.self_test()
 
@@ -85,6 +82,16 @@ def run_f6_1_verify() -> dict[str, Any]:
     return report
 
 
+def run_f6_2_verify() -> dict[str, Any]:
+    """Verify F6-2: Godot-only awesome-gamedev-agent-skills, 7 specialist roles, and max-3 Gemini router."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    skills_router = SkillsRouterV6()
+    report = skills_router.self_test(require_live_llm=True)
+    (OUT_DIR / "f6_2_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SK Game Studio v6.0 Modular Stage Runner")
     parser.add_argument("--stage", required=True, help="Stage or checkpoint ID to run")
@@ -94,6 +101,10 @@ def main() -> int:
 
     if args.stage == "f6_1_verify":
         rep = run_f6_1_verify()
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "f6_2_verify":
+        rep = run_f6_2_verify()
         return 0 if rep["status"] == "PASS" else 1
 
     logger.error("Stage '%s' not yet implemented (complete upcoming F6 checkpoints first).", args.stage)

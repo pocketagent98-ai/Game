@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# SK Game Studio v6.0 — Cached Runner Bootstrap (Xvfb, PulseAudio, Godot 4.8, Sculta, dsh, Godot MCP, genny)
+# SK Game Studio v6.0 — Cached Runner Bootstrap (Xvfb, PulseAudio, Godot 4.8, Sculta, Godot MCP, Godot-only Skills, Specialist Roles)
 set -euo pipefail
 
 CACHE_ROOT="${HOME}/.cache/sk_studio_v6"
-mkdir -p "${CACHE_ROOT}/godot" "${CACHE_ROOT}/sculta" "${CACHE_ROOT}/mcp" "${CACHE_ROOT}/bin"
+mkdir -p "${CACHE_ROOT}/godot" "${CACHE_ROOT}/sculta" "${CACHE_ROOT}/mcp" "${CACHE_ROOT}/bin" "${CACHE_ROOT}/skills" "${CACHE_ROOT}/roles_upstream"
 export PATH="${CACHE_ROOT}/bin:${CACHE_ROOT}/godot:${CACHE_ROOT}/sculta:${HOME}/.cargo/bin:${PATH}"
 
-echo "[v6-entry] 1/5 Ensuring system packages (Xvfb, PulseAudio, FFmpeg, GL libs)..."
+echo "[v6-entry] 1/6 Ensuring system packages (Xvfb, PulseAudio, FFmpeg, GL libs)..."
 if ! command -v xvfb-run >/dev/null 2>&1 || ! command -v pulseaudio >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
   sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true update -qq
   sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y -qq \
@@ -14,10 +14,9 @@ if ! command -v xvfb-run >/dev/null 2>&1 || ! command -v pulseaudio >/dev/null 2
     libxcursor1 libxinerama1 libxrandr2 libxi6 unzip curl jq git >/dev/null
 fi
 
-echo "[v6-entry] 2/5 Ensuring cached Godot 4.8 + Android Export Templates..."
+echo "[v6-entry] 2/6 Ensuring cached Godot 4.8 + Android Export Templates..."
 GODOT_BIN="${CACHE_ROOT}/godot/godot48"
 if [ ! -x "${GODOT_BIN}" ]; then
-  # Resolve 4.8-stable first, fallback to latest 4.8-rc* on godotengine/godot-builds
   GODOT_URL=""
   TPL_URL=""
   for pair in \
@@ -61,7 +60,6 @@ if [ ! -x "${GODOT_BIN}" ]; then
   fi
 fi
 
-# Symlink cached templates into Godot's default Linux data path
 if [ -f "${CACHE_ROOT}/godot/version.txt" ]; then
   VER_DIR="$(cat "${CACHE_ROOT}/godot/version.txt")"
   mkdir -p "${HOME}/.local/share/godot/export_templates"
@@ -69,7 +67,7 @@ if [ -f "${CACHE_ROOT}/godot/version.txt" ]; then
 fi
 ln -sfn "${GODOT_BIN}" "${CACHE_ROOT}/bin/godot"
 
-echo "[v6-entry] 3/5 Ensuring real wrong-nebula/sculta (offline-only /tmp & cache; NEVER in APK)..."
+echo "[v6-entry] 3/6 Ensuring real wrong-nebula/sculta (offline-only /tmp & cache; NEVER in APK)..."
 SCULTA_BIN="${CACHE_ROOT}/sculta/sculta"
 if [ ! -x "${SCULTA_BIN}" ]; then
   if command -v cargo >/dev/null 2>&1; then
@@ -90,7 +88,6 @@ if [ -x "${SCULTA_BIN}" ]; then
   ln -sfn "${SCULTA_BIN}" "${CACHE_ROOT}/bin/sculta"
   echo "[v6-entry] Native Sculta ready: $(ls -lh "${SCULTA_BIN}" | awk '{print $5}')"
 else
-  # Fallback wrapper via official zero-install WASM npm package `sculta-3d`
   cat << 'WASM_EOF' > "${CACHE_ROOT}/bin/sculta"
 #!/usr/bin/env bash
 exec npx -y sculta-3d "$@"
@@ -99,7 +96,7 @@ WASM_EOF
   echo "[v6-entry] Sculta WASM wrapper ready (npx -y sculta-3d)"
 fi
 
-echo "[v6-entry] 4/5 Ensuring Godot MCP (hi-godot/godot-ai + @coding-solo/godot-mcp) & dsh..."
+echo "[v6-entry] 4/6 Ensuring Godot MCP (hi-godot/godot-ai)..."
 if [ ! -d "${CACHE_ROOT}/mcp/godot-ai" ]; then
   git clone --depth 1 https://github.com/hi-godot/godot-ai.git "${CACHE_ROOT}/mcp/godot-ai" || true
 fi
@@ -108,7 +105,40 @@ if command -v npm >/dev/null 2>&1; then
   mkdir -p "${npm_config_cache}"
 fi
 
-echo "[v6-entry] 5/5 Starting PulseAudio null-sink (real audio capture for walkthrough.mp4)..."
+echo "[v6-entry] 5/6 Ensuring Godot-only gamedev-skills & Donchitos/Claude-Code-Game-Studios roles..."
+SKILLS_DIR="${CACHE_ROOT}/skills/awesome-gamedev-agent-skills"
+if [ ! -d "${SKILLS_DIR}/skills/godot" ]; then
+  rm -rf "${SKILLS_DIR}"
+  git clone --depth 1 https://github.com/gamedev-skills/awesome-gamedev-agent-skills.git "${SKILLS_DIR}" || true
+fi
+if [ -d "${SKILLS_DIR}/skills" ]; then
+  # Strict Godot-only filter: strip Unity, Unreal, Roblox, Web, Ebitengine, C#
+  rm -rf \
+    "${SKILLS_DIR}/skills/unity" \
+    "${SKILLS_DIR}/skills/unreal" \
+    "${SKILLS_DIR}/skills/ebitengine" \
+    "${SKILLS_DIR}/skills/other-engines" \
+    "${SKILLS_DIR}/skills/web-engines" \
+    "${SKILLS_DIR}/skills/godot/godot-csharp" \
+    "${SKILLS_DIR}/.git"
+  echo "[v6-entry] Godot-only skills filtered: $(find "${SKILLS_DIR}/skills" -name 'SKILL.md' 2>/dev/null | wc -l) SKILL.md files"
+fi
+
+ROLES_UPSTREAM_DIR="${CACHE_ROOT}/roles_upstream/claude-code-game-studios"
+if [ ! -d "${ROLES_UPSTREAM_DIR}/.claude/agents" ]; then
+  rm -rf "${ROLES_UPSTREAM_DIR}" /tmp/ccgs_src
+  git clone --depth 1 https://github.com/Donchitos/Claude-Code-Game-Studios.git /tmp/ccgs_src || true
+  if [ -d /tmp/ccgs_src/.claude/agents ]; then
+    mkdir -p "${ROLES_UPSTREAM_DIR}/.claude" "${ROLES_UPSTREAM_DIR}/docs/engine-reference"
+    cp -rf /tmp/ccgs_src/.claude/agents "${ROLES_UPSTREAM_DIR}/.claude/"
+    if [ -d /tmp/ccgs_src/docs/engine-reference/godot ]; then
+      cp -rf /tmp/ccgs_src/docs/engine-reference/godot "${ROLES_UPSTREAM_DIR}/docs/engine-reference/"
+    fi
+  fi
+  rm -rf /tmp/ccgs_src
+fi
+
+echo "[v6-entry] 6/6 Starting PulseAudio null-sink (real audio capture for walkthrough.mp4)..."
 pulseaudio --check >/dev/null 2>&1 || pulseaudio --start --exit-idle-time=-1 || true
 pactl list short sinks 2>/dev/null | grep -q "sk_null" || pactl load-module module-null-sink sink_name=sk_null >/dev/null 2>&1 || true
 pactl set-default-sink sk_null >/dev/null 2>&1 || true
