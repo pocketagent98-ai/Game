@@ -46,14 +46,15 @@
     {
       "id": "F6-4",
       "title": "Stage 3 — Godot 4.8 + MCP + dsh + Ultra-Fast Mobile Lock (stage3_godot_dsh.py)",
-      "status": "IN_PROGRESS",
-      "notes": "Xvfb + Godot 4.8 gl_compatibility + MultiMeshInstance3D + Object Pooling + Clearcoat/HDRI + Bilingual EN/HI HUD + dsh self-healing loop + HF checkpoint."
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48793265226",
+      "notes": "Verified PASS in Run #5: Godot 4.8 gl_compatibility Xvfb boot with 0 errors, cold_start_ms=14.0, MultiMesh=48, ObjectPool=24, Clearcoat/HDRI, bilingual EN/HI HUD, 72 files uploaded to HF Vault."
     },
     {
       "id": "F6-5",
       "title": "Stage 4 & Stage 5 — Mobile Agent Testers + 9.0/10 QA + Release (mobile_agent_tester.py, stage4_walkthrough_qa.py, stage5_release.py)",
-      "status": "PENDING",
-      "notes": "16:9/20:9/Tablet + English/Hindi + 60 FPS/APK gate + 4-10 min PulseAudio/FFmpeg walkthrough + strict 9.0/10 judge (max 3 deep polish rounds) + signed APK/AAB + real gh release create."
+      "status": "IN_PROGRESS",
+      "notes": "16:9/20:9/Tablet + English/Hindi + 60 FPS/APK gate + PulseAudio/FFmpeg walkthrough + strict 9.0/10 judge (max 3 deep polish rounds) + signed arm64-v8a APK + real gh release create."
     },
     {
       "id": "F6-6",

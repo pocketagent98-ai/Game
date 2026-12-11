@@ -16,6 +16,8 @@ from studio.skills_router import SkillsRouterV6
 from studio.stage1_extractor import run_stage1
 from studio.stage2_assets import run_stage2
 from studio.stage3_godot_dsh import run_stage3
+from studio.stage4_walkthrough_qa import run_stage4
+from studio.stage5_release import run_stage5
 
 logging.basicConfig(
     level=logging.INFO,
@@ -142,6 +144,103 @@ def run_f6_4_verify(game_id: str, genre: str) -> dict[str, Any]:
     return report
 
 
+def run_f6_5_verify(game_id: str, genre: str) -> dict[str, Any]:
+    """Verify F6-5: Mobile Agent Tester + PulseAudio/FFmpeg Walkthrough + 9.0/10 QA + Signed APK + Security Gate."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=False, use_llm=True)
+    bp = Path(s1["blueprint_path"])
+    s2 = run_stage2(game_id=game_id, blueprint_path=bp, out_dir=OUT_DIR, upload_hf=False)
+    s3 = run_stage3(
+        game_id=game_id,
+        blueprint_path=bp,
+        stage2_dir=OUT_DIR / "stage2" / game_id,
+        out_dir=OUT_DIR,
+        upload_hf=False,
+        run_godot=True,
+    )
+    proj_dir = Path(s3["project_dir"])
+    s4 = run_stage4(
+        game_id=game_id,
+        blueprint_path=bp,
+        proj_dir=proj_dir,
+        out_dir=OUT_DIR,
+        duration_s=20,
+        upload_hf=True,
+        max_polish_rounds=2,
+    )
+    s5 = run_stage5(
+        game_id=game_id,
+        blueprint_path=bp,
+        proj_dir=proj_dir,
+        stage4_dir=OUT_DIR / "stage4" / game_id,
+        out_dir=OUT_DIR,
+        publish_release=False,
+        upload_hf=True,
+    )
+
+    ok = s3.get("status") == "PASS" and s4.get("status") == "PASS" and s5.get("status") == "PASS"
+    report = {
+        "checkpoint": "F6-5",
+        "status": "PASS" if ok else "FAIL",
+        "stage4": s4,
+        "stage5": s5,
+    }
+    (OUT_DIR / "f6_5_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
+def run_all_end_to_end(game_id: str, genre: str) -> dict[str, Any]:
+    """Full autonomous Stage 1 -> 5 production run (4-minute walkthrough + 9.0/10 QA + signed APK + real GitHub Release)."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=True, use_llm=True)
+    bp = Path(s1["blueprint_path"])
+    s2 = run_stage2(game_id=game_id, blueprint_path=bp, out_dir=OUT_DIR, upload_hf=True)
+    s3 = run_stage3(
+        game_id=game_id,
+        blueprint_path=bp,
+        stage2_dir=OUT_DIR / "stage2" / game_id,
+        out_dir=OUT_DIR,
+        upload_hf=True,
+        run_godot=True,
+    )
+    proj_dir = Path(s3["project_dir"])
+    s4 = run_stage4(
+        game_id=game_id,
+        blueprint_path=bp,
+        proj_dir=proj_dir,
+        out_dir=OUT_DIR,
+        duration_s=240,
+        upload_hf=True,
+        max_polish_rounds=3,
+    )
+    s5 = run_stage5(
+        game_id=game_id,
+        blueprint_path=bp,
+        proj_dir=proj_dir,
+        stage4_dir=OUT_DIR / "stage4" / game_id,
+        out_dir=OUT_DIR,
+        publish_release=True,
+        upload_hf=True,
+    )
+
+    ok = all(s.get("status") == "PASS" for s in (s1, s2, s3, s4, s5))
+    report = {
+        "checkpoint": "F6-6",
+        "status": "PASS" if ok else "FAIL",
+        "game_id": game_id,
+        "genre": genre,
+        "stage1": s1,
+        "stage2": s2,
+        "stage3": s3,
+        "stage4": s4,
+        "stage5": s5,
+    }
+    (OUT_DIR / f"end_to_end_{game_id}_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SK Game Studio v6.0 Modular Stage Runner")
     parser.add_argument("--stage", required=True, help="Stage or checkpoint ID to run")
@@ -163,6 +262,14 @@ def main() -> int:
 
     if args.stage == "f6_4_verify":
         rep = run_f6_4_verify(args.game_id, args.genre)
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "f6_5_verify":
+        rep = run_f6_5_verify(args.game_id, args.genre)
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "all_end_to_end":
+        rep = run_all_end_to_end(args.game_id, args.genre)
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "stage1":
@@ -191,7 +298,28 @@ def main() -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["status"] == "PASS" else 1
 
-    logger.error("Stage '%s' not yet implemented (complete upcoming F6 checkpoints first).", args.stage)
+    if args.stage == "stage4":
+        bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
+        proj_dir = OUT_DIR / "stage3" / args.game_id / "godot_project"
+        if not bp.is_file() or not proj_dir.is_dir():
+            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=False, use_llm=True)
+            bp = Path(s1["blueprint_path"])
+            run_stage2(args.game_id, bp, OUT_DIR, upload_hf=False)
+            s3 = run_stage3(args.game_id, bp, OUT_DIR / "stage2" / args.game_id, OUT_DIR, upload_hf=False, run_godot=True)
+            proj_dir = Path(s3["project_dir"])
+        rep = run_stage4(args.game_id, bp, proj_dir, OUT_DIR, duration_s=240, upload_hf=True)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "stage5":
+        bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
+        proj_dir = OUT_DIR / "stage3" / args.game_id / "godot_project"
+        s4_dir = OUT_DIR / "stage4" / args.game_id
+        rep = run_stage5(args.game_id, bp, proj_dir, s4_dir, OUT_DIR, publish_release=True, upload_hf=True)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["status"] == "PASS" else 1
+
+    logger.error("Unknown stage '%s'", args.stage)
     return 1
 
 
