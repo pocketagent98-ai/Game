@@ -1,0 +1,61 @@
+{
+  "studio_version": "6.0.0",
+  "repository": "pocketagent98-ai/Game",
+  "branch": "main",
+  "hf_vault": "Kumarverma11/apex-drift-studio-vault",
+  "mobile_performance_lock": {
+    "renderer": "gl_compatibility",
+    "target_fps": 60,
+    "cold_start_max_s": 3.0,
+    "max_draw_calls": 100,
+    "apk_max_mb_2d": 35,
+    "apk_max_mb_3d": 65,
+    "hero_triangles_range": [5000, 15000],
+    "texture_size_px_range": [512, 1024],
+    "qa_target_score": 9.0
+  },
+  "tasks": [
+    {
+      "id": "STEP0-CLEANUP",
+      "title": "Safe Repo Cleanup (preserve published_games/, GitHub Releases, sync_workflows.yml, and Secrets)",
+      "status": "IN_PROGRESS",
+      "notes": "Clean legacy studio_core/, studio_v3/, blender_scripts/, genre_blueprints/, playtest_bots/, config/, and obsolete v3/v5 workflows."
+    },
+    {
+      "id": "F6-1",
+      "title": "Infra + Cache + Workflows + Router (studio_v6_pipeline.yml, pipeline_entry.sh, router.py)",
+      "status": "IN_PROGRESS",
+      "notes": "Cached Godot 4.8 + Export Templates + real wrong-nebula/sculta + dsh + Godot MCP + genny + PulseAudio + FFmpeg + 30 RPM NIM/Gemini Router."
+    },
+    {
+      "id": "F6-2",
+      "title": "Real Skills (Godot-only, max 3/call) & 7 Specialist Roles (studio/skills_router.py, studio/roles/)",
+      "status": "PENDING",
+      "notes": "gamedev-skills/awesome-gamedev-agent-skills (Godot-only filter) + Donchitos/Claude-Code-Game-Studios 7 core roles."
+    },
+    {
+      "id": "F6-3",
+      "title": "Stage 1 & Stage 2 (stage1_extractor.py + stage2_assets.py)",
+      "status": "PENDING",
+      "notes": "APK+REA/Replica Cleanroom Blueprint -> HF Save -> rm -rf; real Sculta 4-view PNG self-check + CC0 VLM >=8.5 + 5K-15K poly/512-1K budget + godot_remaining_assets.json -> HF Save -> rm -rf."
+    },
+    {
+      "id": "F6-4",
+      "title": "Stage 3 — Godot 4.8 + MCP + dsh + Ultra-Fast Mobile Lock (stage3_godot_dsh.py)",
+      "status": "PENDING",
+      "notes": "Xvfb + Godot 4.8 gl_compatibility + Godot MCP + dsh self-healing loop + MultiMeshInstance3D + Object Pooling + Clearcoat/HDRI/maneki-vfx."
+    },
+    {
+      "id": "F6-5",
+      "title": "Stage 4 & Stage 5 — Mobile Agent Testers + 9.0/10 QA + Release (mobile_agent_tester.py, stage4_walkthrough_qa.py, stage5_release.py)",
+      "status": "PENDING",
+      "notes": "16:9/20:9/Tablet + English/Hindi + 60 FPS/APK gate + 4-10 min PulseAudio/FFmpeg walkthrough + strict 9.0/10 judge (max 3 deep polish rounds) + signed APK/AAB + real gh release create."
+    },
+    {
+      "id": "F6-6",
+      "title": "2-Game Autonomous Proof (v6.0-neon-block-surge & v6.0-turbo-drift-horizon)",
+      "status": "PENDING",
+      "notes": "Zero-hardcoding end-to-end validation across 2D/2.5D Puzzle and 3D Racing with 60 FPS mobile-optimized APKs, walkthrough videos, and real GitHub Releases."
+    }
+  ]
+}

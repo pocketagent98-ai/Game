@@ -1,0 +1,104 @@
+"""SK Game Studio v6.0 — Modular Stage Runner (`studio/run_v6.py`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from studio.router import StudioRouterV6
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("studio.run_v6")
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = ROOT / "v6_outputs"
+
+
+def _cmd_version(cmd: list[str]) -> str:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip().splitlines()
+        return out[0][:120] if out else f"rc={proc.returncode}"
+    except Exception as exc:
+        return f"error: {exc}"
+
+
+def run_f6_1_verify() -> dict[str, Any]:
+    """Verify Step 0 Safe Cleanup + F6-1 Infra, Cache, Godot 4.8, Sculta, MCP, Audio & Router."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Verify Step 0 Safe Repo Cleanup & Protected Assets
+    legacy_dirs = ["studio_core", "studio_v3", "blender_scripts", "genre_blueprints", "playtest_bots", "config"]
+    remaining_legacy = [d for d in legacy_dirs if (ROOT / d).exists()]
+    protected_ok = (ROOT / "published_games").is_dir() and (ROOT / ".github" / "workflows" / "sync_workflows.yml").is_file()
+
+    # 2. Verify Cached Tools
+    cache_root = Path.home() / ".cache" / "sk_studio_v6"
+    tools_status = {
+        "godot": _cmd_version(["godot", "--version"]),
+        "sculta_present": shutil.which("sculta") is not None,
+        "sculta_help": _cmd_version(["sculta", "--help"]),
+        "ffmpeg": _cmd_version(["ffmpeg", "-version"]),
+        "pulseaudio": _cmd_version(["pulseaudio", "--version"]),
+        "xvfb": shutil.which("xvfb-run") is not None,
+        "node": _cmd_version(["node", "--version"]),
+        "godot_ai_mcp_cloned": (cache_root / "mcp" / "godot-ai").is_dir(),
+        "export_templates_cached": any((cache_root / "godot" / "templates").glob("*/android_release.apk")),
+    }
+
+    # 3. Verify Dual-Engine Router (30 RPM NIM + Gemini Decision Router + Safe JSON Parser)
+    router = StudioRouterV6()
+    router_report = router.self_test()
+
+    ok = (
+        protected_ok
+        and len(remaining_legacy) == 0
+        and "4.8" in tools_status["godot"]
+        and tools_status["sculta_present"]
+        and tools_status["xvfb"]
+        and tools_status["export_templates_cached"]
+        and router_report.get("ok", False)
+    )
+
+    report = {
+        "checkpoint": "F6-1",
+        "status": "PASS" if ok else "FAIL",
+        "step0_cleanup": {
+            "protected_intact": protected_ok,
+            "remaining_legacy_dirs": remaining_legacy,
+        },
+        "tools": tools_status,
+        "router": router_report,
+    }
+    (OUT_DIR / "f6_1_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="SK Game Studio v6.0 Modular Stage Runner")
+    parser.add_argument("--stage", required=True, help="Stage or checkpoint ID to run")
+    parser.add_argument("--game-id", default="v6.0-neon-block-surge", help="Target game ID")
+    parser.add_argument("--genre", default="puzzle_2d_3d", help="Target game genre")
+    args = parser.parse_args()
+
+    if args.stage == "f6_1_verify":
+        rep = run_f6_1_verify()
+        return 0 if rep["status"] == "PASS" else 1
+
+    logger.error("Stage '%s' not yet implemented (complete upcoming F6 checkpoints first).", args.stage)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

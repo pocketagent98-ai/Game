@@ -1,0 +1,142 @@
+name: SK Game Studio v6.0 Factory Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Factory checkpoint or pipeline stage to execute"
+        required: true
+        default: "f6_1_verify"
+        type: choice
+        options:
+          - f6_1_verify
+          - f6_2_verify
+          - f6_3_verify
+          - f6_4_verify
+          - f6_5_verify
+          - stage1
+          - stage2
+          - stage3
+          - stage4
+          - stage5
+          - all_end_to_end
+      game_id:
+        description: "Target Game ID (e.g., v6.0-neon-block-surge or v6.0-turbo-drift-horizon)"
+        required: false
+        default: "v6.0-neon-block-surge"
+        type: string
+      genre:
+        description: "Target Genre (puzzle_2d_3d or racing_3d)"
+        required: false
+        default: "puzzle_2d_3d"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  studio-v6-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout pocketagent98-ai/Game
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.STUDIO_PAT || secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Step 0 Safe Repo Cleanup (Preserve published_games/, Releases & sync_workflows.yml)
+        if: inputs.stage == 'f6_1_verify'
+        env:
+          GH_TOKEN: ${{ secrets.STUDIO_PAT }}
+        run: |
+          set -euo pipefail
+          # Verify protected assets exist BEFORE any cleanup
+          test -d published_games
+          test -f .github/workflows/sync_workflows.yml
+
+          LEGACY_PATHS=(
+            studio_core
+            studio_v3
+            blender_scripts
+            genre_blueprints
+            playtest_bots
+            config
+            workflows_templates/studio_v3_stages.yml
+            .github/workflows/studio_factory.yml
+            .github/workflows/smoke_test_env.yml
+            .github/workflows/studio_v3_stages.yml
+          )
+          REMOVED=0
+          for p in "${LEGACY_PATHS[@]}"; do
+            if [ -e "$p" ]; then
+              git rm -rf --ignore-unmatch "$p"
+              REMOVED=1
+            fi
+          done
+
+          # Re-verify protected assets are 100% untouched
+          test -d published_games
+          test -f .github/workflows/sync_workflows.yml
+
+          if [ "$REMOVED" -eq 1 ]; then
+            git config user.name "SK Studio v6 Bot"
+            git config user.email "studio-v6@pocketagent98.local"
+            git commit -m "chore(v6-step0): safe repo cleanup — remove legacy v3/v5 folders while preserving published_games/ and sync_workflows.yml"
+            git push origin HEAD:main
+            echo "[Step 0] Safe cleanup committed and pushed to main."
+          else
+            echo "[Step 0] Repo already clean — nothing to remove."
+          fi
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Setup Node.js 20 (for Sculta WASM / Godot MCP / dsh)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 17 (Android APK/AAB Signing)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Cache SK Studio v6 Tooling (Godot 4.8 + Templates + Sculta + MCP)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sk_studio_v6
+          key: sk-studio-v6-tools-${{ runner.os }}-v1
+
+      - name: Install Python Dependencies
+        run: |
+          python3 -m pip install --upgrade pip -q
+          if [ -f requirements.txt ]; then pip install -r requirements.txt -q; fi
+
+      - name: Run Studio v6 Stage
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          STUDIO_PAT: ${{ secrets.STUDIO_PAT }}
+          GITHUB_TOKEN: ${{ secrets.STUDIO_PAT || secrets.GITHUB_TOKEN }}
+          SKETCHFAB_API_TOKEN: ${{ secrets.SKETCHFAB_API_TOKEN }}
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          chmod +x studio/pipeline_entry.sh
+          ./studio/pipeline_entry.sh python3 -m studio.run_v6 \
+            --stage "${{ inputs.stage }}" \
+            --game-id "${{ inputs.game_id }}" \
+            --genre "${{ inputs.genre }}"
+
+      - name: Upload v6 Stage Outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v6-${{ inputs.stage }}-outputs
+          path: v6_outputs/
+          if-no-files-found: ignore
