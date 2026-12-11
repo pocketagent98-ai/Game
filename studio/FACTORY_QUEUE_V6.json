@@ -53,14 +53,15 @@
     {
       "id": "F6-5",
       "title": "Stage 4 & Stage 5 — Mobile Agent Testers + 9.0/10 QA + Release (mobile_agent_tester.py, stage4_walkthrough_qa.py, stage5_release.py)",
-      "status": "IN_PROGRESS",
-      "notes": "16:9/20:9/Tablet + English/Hindi + 60 FPS/APK gate + PulseAudio/FFmpeg walkthrough + strict 9.0/10 judge (max 3 deep polish rounds) + signed arm64-v8a APK + real gh release create."
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48832867675",
+      "notes": "Verified PASS in Run #7: Mobile Agent Tester 10.0/10 (16:9, 20:9, Tablet, EN+HI, cold_start 16ms), PulseAudio+FFmpeg H.264+AAC walkthrough (-24.3 dB audio), Gemini 2.5 Flash QA 9.4/10, signed arm64-v8a APK 26.24 MB (<=35 MB), 0 GPL/secret hits, HF Vault uploaded."
     },
     {
       "id": "F6-6",
       "title": "2-Game Autonomous Proof (v6.0-neon-block-surge & v6.0-turbo-drift-horizon)",
-      "status": "PENDING",
-      "notes": "Zero-hardcoding end-to-end validation across 2D/2.5D Puzzle and 3D Racing with 60 FPS mobile-optimized APKs, walkthrough videos, and real GitHub Releases."
+      "status": "IN_PROGRESS",
+      "notes": "Launching full end-to-end 4-minute walkthrough + 9.0/10 QA + signed APK + real GitHub Release for Game #1 (v6.0-neon-block-surge), followed by Game #2 (v6.0-turbo-drift-horizon)."
     }
   ]
 }
