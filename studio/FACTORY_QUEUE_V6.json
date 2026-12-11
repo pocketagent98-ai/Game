@@ -39,14 +39,15 @@
     {
       "id": "F6-3",
       "title": "Stage 1 & Stage 2 (stage1_extractor.py + stage2_assets.py + hf_vault.py)",
-      "status": "IN_PROGRESS",
-      "notes": "Cleanroom Blueprint -> HF Save -> rm -rf; real Sculta offline hook + 4-view PNG self-check + 5K-15K poly/512-1K budget + godot_remaining_assets.json + procedural SFX/BGM -> HF Save -> rm -rf."
+      "status": "DONE",
+      "verified_run": "https://github.com/pocketagent98-ai/Game/actions/runs/48766865939",
+      "notes": "Verified PASS in Run #4: Stage 1 blueprint (6.3 KB) & Stage 2 (18 files: 4 GLBs within poly budget, 512x512 4-view PNGs, 6 WAV SFX + OGG BGM, 0 GPL binaries) uploaded to HF Vault."
     },
     {
       "id": "F6-4",
       "title": "Stage 3 — Godot 4.8 + MCP + dsh + Ultra-Fast Mobile Lock (stage3_godot_dsh.py)",
-      "status": "PENDING",
-      "notes": "Xvfb + Godot 4.8 gl_compatibility + Godot MCP + dsh self-healing loop + MultiMeshInstance3D + Object Pooling + Clearcoat/HDRI/maneki-vfx."
+      "status": "IN_PROGRESS",
+      "notes": "Xvfb + Godot 4.8 gl_compatibility + MultiMeshInstance3D + Object Pooling + Clearcoat/HDRI + Bilingual EN/HI HUD + dsh self-healing loop + HF checkpoint."
     },
     {
       "id": "F6-5",

@@ -15,6 +15,7 @@ from studio.router import StudioRouterV6
 from studio.skills_router import SkillsRouterV6
 from studio.stage1_extractor import run_stage1
 from studio.stage2_assets import run_stage2
+from studio.stage3_godot_dsh import run_stage3
 
 logging.basicConfig(
     level=logging.INFO,
@@ -117,6 +118,30 @@ def run_f6_3_verify(game_id: str, genre: str) -> dict[str, Any]:
     return report
 
 
+def run_f6_4_verify(game_id: str, genre: str) -> dict[str, Any]:
+    """Verify F6-4: Stage 1 + Stage 2 + Stage 3 Godot 4.8 gl_compatibility Xvfb boot + dsh self-healing."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=False, use_llm=True)
+    s2 = run_stage2(game_id=game_id, blueprint_path=Path(s1["blueprint_path"]), out_dir=OUT_DIR, upload_hf=False)
+    s3 = run_stage3(
+        game_id=game_id,
+        blueprint_path=Path(s1["blueprint_path"]),
+        stage2_dir=OUT_DIR / "stage2" / game_id,
+        out_dir=OUT_DIR,
+        upload_hf=True,
+        run_godot=True,
+    )
+
+    report = {
+        "checkpoint": "F6-4",
+        "status": "PASS" if s3.get("status") == "PASS" else "FAIL",
+        "stage3": s3,
+    }
+    (OUT_DIR / "f6_4_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SK Game Studio v6.0 Modular Stage Runner")
     parser.add_argument("--stage", required=True, help="Stage or checkpoint ID to run")
@@ -136,6 +161,10 @@ def main() -> int:
         rep = run_f6_3_verify(args.game_id, args.genre)
         return 0 if rep["status"] == "PASS" else 1
 
+    if args.stage == "f6_4_verify":
+        rep = run_f6_4_verify(args.game_id, args.genre)
+        return 0 if rep["status"] == "PASS" else 1
+
     if args.stage == "stage1":
         rep = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
         print(json.dumps(rep, indent=2))
@@ -147,6 +176,18 @@ def main() -> int:
             s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
             bp = Path(s1["blueprint_path"])
         rep = run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["status"] == "PASS" else 1
+
+    if args.stage == "stage3":
+        bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
+        s2_dir = OUT_DIR / "stage2" / args.game_id
+        if not bp.is_file():
+            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
+            bp = Path(s1["blueprint_path"])
+        if not s2_dir.is_dir():
+            run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
+        rep = run_stage3(args.game_id, bp, s2_dir, OUT_DIR, upload_hf=True, run_godot=True)
         print(json.dumps(rep, indent=2))
         return 0 if rep["status"] == "PASS" else 1
 
