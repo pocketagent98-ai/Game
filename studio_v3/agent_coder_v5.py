@@ -66,11 +66,12 @@ GODOT_SKILLS_CATALOG: dict[str, str] = {
         "`DirectionalLight3D` with crisp lighting, `StandardMaterial3D` with `albedo_texture` (procedural `ImageTexture`), `metallic`, `roughness`, `emission_enabled`."
     ),
     "godot4_3d_arcade_racing": (
-        "Build a FULL-FEATURED, AAA-POLISH 1280x720 3D Arcade Drift Racing game (NEVER an empty black void with untextured placeholder boxes!): "
-        "(1) RICH CYBERPUNK ENVIRONMENT (ZERO BLACK VOID): Create `WorldEnvironment` with vivid `ProceduralSkyMaterial` tinted to each level's `theme_hex` (deep indigo zenith -> vibrant magenta/orange/cyan horizon glow), a giant glowing retro synthwave Sun disc + distant cyberpunk city skyline silhouettes on both sides, a `StandardMaterial3D` procedural asphalt `ImageTexture` road (dark charcoal asphalt grain + dashed white lane lines + red/white rumble-strip curbs + metallic guardrails + biome-varied roadside structures like neon arches, palm/cyber trees, or bridge trusses — NEVER identical plain boxes!). "
-        "(2) SCULPTED MULTI-PART VEHICLES (NEVER PLAIN BOXES): Build the player drift car from >=10 sculpted 3D parts (lower aerodynamic body, sloped cabin/windshield, rear spoiler wing, front splitter, 4 rotating wheel cylinders with glowing rims, twin glowing headlights, brake/taillight bar, dual nitro exhaust cones that flare during boost) colored by `game_state.equipped_item`! Build AI traffic cars as multi-part vehicles (chassis + cabin + wheels + taillights, NEVER plain cubes/triangles!). "
-        "(3) REAL DRIFT PHYSICS & CAMERA BANKING: Implement visible drift yaw (`rotation.y` up to +/-0.32 rad), chassis body roll (`rotation.z`), dynamic chase `Camera3D` lateral follow + banking + FOV surge (`72° -> 86°` on Nitro), glowing neon drift tire trails/sparks, live `Speed (140-310 KM/H)` + `DRIFT xN` multiplier + `NITRO` bar, and sinusoidal highway banking/sway. "
-        "(4) PACING & HUD: Tune `target_score` so each level lasts ~18-22s (~12-16 `DEMO_MOVE` drift/overtake events) so Levels 1..10 fill the full 4-minute walkthrough cleanly without repeating Level 10! Mount HUD directly under `hud_root: Control` child of `self` (NEVER a `CanvasLayer`!) and set `hud_root.visible = visible` every frame in `_process()`."
+        "Build a BREATHTAKING, AAA-POLISH 1280x720 2.5D OutRun / Horizon Chase Turbo Perspective Drift Racer (`extends Node2D` using `func _draw()` + `queue_redraw()` every frame + `CPUParticles2D` — NEVER untextured 3D BoxMesh cubes over a black void!): "
+        "(1) LUSH SYNTHWAVE SKY & PARALLAX HORIZON (`y = 0..275`): Paint a vivid multi-band biome-tinted sunset gradient sky (from `data/levels.json` `theme_hex`), twinkling stars, a giant glowing horizontal-sliced Retro Synthwave Sun at the horizon, layered jagged neon mountain silhouettes, and a glowing cyberpunk city skyline with lit windows that parallax-scroll smoothly as the road curves! "
+        "(2) TRUE CURVING 2.5D PERSPECTIVE HIGHWAY (`y = 275..720`, 55 horizontal perspective road strips): Draw alternating dark/charcoal asphalt perspective trapezoids (`draw_polygon`) with sinusoidal REAL ROAD CURVES (`road_curve` bending left & right!), alternating red/white or neon rumble-strip curbs, glowing perspective dashed lane lines, roadside neon speed-arches / cyberpunk palms / streetlamps scaling smoothly from horizon to foreground, and speedlines along viewport edges during Nitro! "
+        "(3) SCULPTED SHADED SPORTS CAR (`draw_polygon` >=12 layered polygons — NEVER a plain red rectangle!): Draw a sleek rear-3/4 arcade drift supercar colored by `game_state.equipped_item` with wide sculpted fenders, metallic roof highlight, tinted rear windshield, aerodynamic rear wing spoiler, dark rear diffuser, twin glowing red LED taillights, wide angled tires, glowing cyan/orange drift skidmarks curving behind the rear wheels, dynamic body tilt & drift yaw (`drift_angle`), and roaring animated twin nitro exhaust flames + `CPUParticles2D` tire-smoke/sparks! "
+        "(4) PERSPECTIVE TRAFFIC, COINS & REAL DRIFT MECHANICS: Spawn sculpted multi-polygon AI traffic cars (chassis + windshield + roof + glowing taillights) and spinning gold coins that scale smoothly from the horizon down the curving 3-lane highway; steer/drift around traffic (NEVER phase through obstacles!), trigger Nitro boost (`speed` surges `180 -> 310 KM/H` with camera FOV/zoom punch & screen shake), spawn self-freeing floating `+250 DRIFT x3!` labels, and tune `target_score` so each level takes ~18-22s (~12-15 `DEMO_MOVE` events). "
+        "(5) CLEAN NON-OVERLAPPING HUD: Top bar with `Level N — Circuit Name` (left), `Score / Target` (center), `Coins` (right, well left of `PAUSE`/`RESTART` buttons so ZERO text overlap!), bottom-left digital `KM/H` + `NITRO` bar, bottom-right `DRIFT xN` badge. Mount HUD directly under `self` (NEVER a `CanvasLayer`!)."
     ),
     "godot4_2d_puzzle_grid": (
         "Build a FULL-FEATURED, AAA-POLISH 1280x720 2D Neon Block Surge puzzle (NEVER teleporting blocks or static center-screen VFX!): "
@@ -425,6 +426,23 @@ class GodotAgentToolsV5:
                 )
                 if "scripts/core_gameplay.gd" not in broken_files:
                     broken_files.append("scripts/core_gameplay.gd")
+            if is_racing and cg_src:
+                missing_rc = []
+                if "func _draw" not in cg_src:
+                    missing_rc.append("func _draw() 2.5D OutRun perspective road renderer")
+                if "draw_polygon(" not in cg_src:
+                    missing_rc.append("draw_polygon() curving road strips & sculpted car")
+                if "queue_redraw()" not in cg_src:
+                    missing_rc.append("queue_redraw()")
+                if "level_completed" not in cg_src:
+                    missing_rc.append("level_completed signal emit")
+                if missing_rc:
+                    script_error_count += 1
+                    error_with_loc.append(
+                        f"CONTRACT ERROR: scripts/core_gameplay.gd missing real 2.5D OutRun drift racing rendering elements: {missing_rc}. Extend Node2D and render a full 1280x720 synthwave sky + skyline + curving perspective asphalt road + sculpted multi-polygon sports car + traffic via `_draw()` and `draw_polygon()`!"
+                    )
+                    if "scripts/core_gameplay.gd" not in broken_files:
+                        broken_files.append("scripts/core_gameplay.gd")
             if not is_racing and cg_src:
                 missing_cg = []
                 if "func _draw" not in cg_src:
@@ -641,13 +659,11 @@ def _select_skill_context(router: StudioRouterV5, milestone_desc: str) -> tuple[
 def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
     is_racing = "racing" in genre.lower() or "drift" in genre.lower()
     core_desc = (
-        "3D Arcade Highway Drift Racing (full-bleed 1280x720 landscape, >=180 lines of rich GDScript): "
-        "extends Node3D with Camera3D chase cam (`current = true`), WorldEnvironment (ProceduralSkyMaterial cyberpunk night sky + glow) + DirectionalLight3D, "
-        "scrolling neon asphalt highway with lane markings, glowing guardrails, roadside neon pillars & speedlines, "
-        "sculpted multi-part player drift car (sleek chassis BoxMesh, tinted cabin, 4 rotating wheels, glowing cyan headlights & red taillights, nitro exhaust flame), "
-        "colored AI traffic vehicles in 3 lanes, glowing gold coin pickups, smooth drift/lane-change physics, "
-        "and a crisp top HUD (`Level`, `Speed KM/H`, `Score / Target`, `Coins`, `Drift Combo`, `PAUSE`, `RESTART`) plus mobile touch Steer/Drift/Nitro buttons "
-        "mounted directly under a `hud_root: Control` child of `self` (NEVER create a `CanvasLayer` inside `core_gameplay.gd`, and ALWAYS set `hud_root.visible = visible` in `_process()` so HUD hides cleanly when not in GAMEPLAY!)."
+        "2.5D OutRun / Horizon Chase Arcade Drift Racing (full-bleed 1280x720 landscape, extends Node2D, >=220 lines of rich GDScript — NEVER untextured 3D BoxMesh cubes over a black void!): "
+        "In `func _draw()` (calling `queue_redraw()` every frame), paint: (1) vivid biome-tinted synthwave sunset sky gradient (`theme_hex`), stars, giant sliced glowing Sun, parallax mountains & cyberpunk city skyline; "
+        "(2) 55-strip curving 2.5D perspective asphalt highway (`draw_polygon`) with sinusoidal road curves, red/white rumble-strip curbs, glowing lane dashes, and perspective-scaled roadside neon arches/trees; "
+        "(3) a sculpted multi-polygon rear-3/4 player drift sports car (fenders, roof, tinted windshield, rear wing, LED taillights, angled wheels, drift skidmarks, nitro exhaust flames, `CPUParticles2D` tire smoke) with real drift tilt/yaw; "
+        "(4) perspective-scaled multi-polygon AI traffic cars & spinning gold coins (dodge traffic, never phase through!); and (5) clean non-overlapping HUD (`Level + Circuit`, `Score/Target`, `KM/H`, `Nitro`, `Coins`, `PAUSE`, `RESTART`) mounted directly under `self` (NEVER `CanvasLayer`!)."
         if is_racing
         else "2D Neon Block Surge Puzzle (full-bleed 1280x720 viewport, >=180 lines of rich GDScript — NEVER a blank void "
         "or floating-number clicker!): Implement `func _draw()` painting a full-screen `#0A0D1E` cyberpunk backdrop with "
@@ -672,12 +688,12 @@ def _milestone_specs(title: str, genre: str) -> list[dict[str, Any]]:
                     "Create `scripts/game_state.gd` (extends Node, storing coins=500, current_level=1, score=0, "
                     "unlocked_items=[\"Apex GT\"], equipped_item=\"Apex GT\", upgrades={\"turbo\":1,\"handling\":1,\"nitro\":1}, "
                     "and offline JSON save_game()/load_game() at `user://save_v5.json`), and `scripts/core_gameplay.gd` "
-                    "(extends Node3D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
+                    "(extends Node2D MUST explicitly declare `var current_level: int = 1`, `var audio_manager: Node = null`, "
                     "`var game_state: Node = null`, `signal level_completed(score: int, coins: int)`, "
-                    "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0`, apply track biome color & reset car/traffic/coins for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(dt: float) -> void` "
-                    "that is 100% `dt`-driven (`demo_timer += dt;` advances road scroll, car lane steering, drift angle, traffic movement, coin pickups every frame, and every `demo_timer >= 0.85` resets `demo_timer = 0.0`, executes a drift/overtake/nitro maneuver awarding drift+distance score, plays `boost`/`coin` SFX via `audio_manager`, "
-                    "prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` "
-                    "when `score >= target_score` in ~10-12 moves! Build ALL 3D meshes, lights, camera, and HUD controls programmatically in `_ready()`, NEVER `@onready $Child` and NEVER `CanvasLayer`!)."
+                    "`func start_level(lvl_idx: int, lvl_data: Dictionary = {}) -> void` (which MUST reset `score = 0`, `moves = 0`, `level_finished = false`, `is_active = true`, `is_animating = false`, `demo_timer = 0.0`, apply track biome `theme_hex` & curve intensity & reset car/traffic/coins for `lvl_idx`, and `print(\"[WALKTHROUGH] LEVEL=\" + str(current_level))`), and `func demo_tick(dt: float) -> void` "
+                    "that is 100% `dt`-driven (`demo_timer += dt;` advances road scroll, sinusoidal road curve, car lane steering, visible drift yaw/tilt, traffic dodging, coin pickups, nitro flames & `queue_redraw()` every frame, and every `demo_timer >= 0.85` resets `demo_timer = 0.0`, executes a drift/overtake/nitro maneuver awarding drift+distance score, plays `boost`/`coin` SFX via `audio_manager`, "
+                    "prints `print(\"[WALKTHROUGH] DEMO_MOVE score=\" + str(score))`, and emits `level_completed` ONCE "
+                    "when `score >= target_score` in ~12-15 moves! Render the full 2.5D OutRun perspective world in `func _draw()` using `draw_polygon()`/`draw_rect()`, build ALL HUD controls programmatically in `_ready()`, NEVER `@onready $Child` and NEVER `CanvasLayer`!)."
                     if is_racing
                     else "Create `scripts/game_state.gd` (extends Node, storing coins=500, current_level=1, score=0, "
                     "unlocked_items=[\"Neon Cyan\"], equipped_item=\"Neon Cyan\", upgrades={\"score_mult\":1,\"coin_boost\":1,\"surge_charge\":1}, "
@@ -1023,7 +1039,7 @@ def repair_from_qa_defects(
         "ADDITIVE POLISH ONLY — NEVER delete, simplify, or regress existing working screens, levels 1-10, Shop preview, or audio! Upgrade the Godot 4.8 scripts to permanently fix EVERY defect & polish recommendation:\n"
         "1. ZERO RUNTIME ERRORS: NEVER use `@onready var x = $Child` or `get_node(...)` — create all child nodes programmatically in `_ready()`, guard `show_screen(name)` with `if current_screen == name: return`, and guard all array indices & node/tween refs with `is_instance_valid(...)` so `SCRIPT ERROR = 0` for the entire 246s run.\n"
         + (
-            "2. RICH 3D HIGHWAY VISUALS + SMOOTH DRIFT + DISTINCT 10-TRACK BIOMES: In `core_gameplay.gd`, use `Camera3D` (`current = true`), `WorldEnvironment` with `Environment.TONE_MAPPER_ACES` (NEVER `TONEMAP_ACES`!), vivid biome-tinted sky/roadside neon pillars/guardrails across ALL 10 circuits, sculpted multi-part player car with rotating wheels/headlights/taillights/nitro flame, 3-lane traffic vehicles & spinning gold coins, smooth drift tilt & overtake particles, and crisp `hud_root` (`hud_root.visible = visible` in `_process()`)!\n"
+            "2. AAA 2.5D OUTRUN PERSPECTIVE HIGHWAY + SCULPTED DRIFT CAR + DISTINCT 10-TRACK BIOMES: In `core_gameplay.gd` (`extends Node2D`), render a full 1280x720 synthwave sunset sky + sliced Sun + parallax cyberpunk skyline + 55-strip curving 2.5D perspective asphalt road (`draw_polygon`) with rumble strips & neon arches across ALL 10 circuits, a sculpted >=12-polygon rear-3/4 sports car with drift yaw/tire smoke/skidmarks/nitro flames (NEVER a red box!), perspective-scaled traffic cars & spinning coins, non-overlapping HUD, and advance `current_level` strictly by +1 (NEVER +2!) with a full styled `win_overlay`!\n"
             if genre == "racing_3d"
             else "2. DYNAMIC PARALLAX ATMOSPHERE + PARTICLE TRAILS + DISTINCT 10-LEVEL BOARDS: In `core_gameplay.gd`, update `bg_time += delta` and call `queue_redraw()` every frame to draw a rich 2-layer parallax starfield + 24 drifting glowing neon bokeh orbs + scrolling synthwave perspective grid + beat-pulsing radial aura rings tinted to each level's unique `theme_hex`; pre-seed DISTINCT board layouts across ALL 10 levels (Locked Ice cells, 2x Golden Multiplier cells, obstacle patterns) with a live Zone & Mechanic HUD badge; draw glowing **particle trails** behind pieces as they glide (0.45s ease-out) with a translucent ghost preview; trigger expanding shockwave rings + damped screen shake + vibrant multi-color `CPUParticles2D` bursts + self-freeing `+150 COMBO!` popups at exact tile coordinates + `SURGE NOVA` laser row-blast!\n"
         )
