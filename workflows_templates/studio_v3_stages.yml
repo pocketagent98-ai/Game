@@ -17,7 +17,7 @@ jobs:
           token: ${{ secrets.STUDIO_PAT }}
           fetch-depth: 0
 
-      - name: Upgrade sync_workflows.yml, install studio_v6_pipeline.yml & Run Step 0 Safe Cleanup
+      - name: Install studio_v6_pipeline.yml & Run Step 0 Safe Cleanup (Zero Touch on sync_workflows.yml)
         env:
           GH_TOKEN: ${{ secrets.STUDIO_PAT }}
         run: |
@@ -27,44 +27,10 @@ jobs:
           test -f .github/workflows/sync_workflows.yml
           test -f workflows_templates/studio_v6_pipeline.yml
 
-          # 1. Install studio_v6_pipeline.yml into .github/workflows/
+          # 1. Install studio_v6_pipeline.yml from disk template (no secret expansion)
           cp -f workflows_templates/studio_v6_pipeline.yml .github/workflows/studio_v6_pipeline.yml
 
-          # 2. Upgrade sync_workflows.yml so ALL workflows_templates/*.yml sync cleanly
-          cat << 'SYNC_EOF' > .github/workflows/sync_workflows.yml
-          name: Sync Workflow Templates
-
-          on:
-            push:
-              branches: [main]
-              paths:
-                - "workflows_templates/*.yml"
-            workflow_dispatch:
-
-          jobs:
-            sync:
-              runs-on: ubuntu-latest
-              steps:
-                - name: Checkout with STUDIO_PAT
-                  uses: actions/checkout@v4
-                  with:
-                    token: ${{ secrets.STUDIO_PAT }}
-                - name: Sync all workflows_templates/*.yml to .github/workflows
-                  run: |
-                    mkdir -p .github/workflows
-                    cp -f workflows_templates/*.yml .github/workflows/
-                    git config user.name "SK Studio Bot"
-                    git config user.email "actions@github.com"
-                    if [ -n "$(git status --porcelain .github/workflows/)" ]; then
-                      git add .github/workflows/
-                      git commit -m "chore(ci): auto-sync workflows_templates/*.yml to .github/workflows"
-                      git push
-                    else
-                      echo "Workflows already in sync."
-                    fi
-          SYNC_EOF
-
-          # 3. Step 0 Safe Repo Cleanup (never touch published_games/ or sync_workflows.yml)
+          # 2. Step 0 Safe Repo Cleanup (NEVER touch published_games/ or .github/workflows/sync_workflows.yml)
           git rm -rf --ignore-unmatch \
             studio_core \
             studio_v3 \
@@ -82,13 +48,13 @@ jobs:
           test -f .github/workflows/sync_workflows.yml
           test -f .github/workflows/studio_v6_pipeline.yml
 
-          git add .github/workflows/sync_workflows.yml .github/workflows/studio_v6_pipeline.yml
+          git add .github/workflows/studio_v6_pipeline.yml
           git config user.name "SK Studio v6 Bot"
           git config user.email "studio-v6@pocketagent98.local"
-          git commit -m "chore(v6-step0): install studio_v6_pipeline.yml, upgrade sync_workflows.yml, and clean legacy v3/v5 folders"
+          git commit -m "chore(v6-step0): install studio_v6_pipeline.yml and clean legacy v3/v5 folders (published_games & sync_workflows preserved)"
           git push origin HEAD:main
 
-          # 4. Trigger F6-1 verification on the newly installed studio_v6_pipeline.yml
+          # 3. Trigger F6-1 verification on the newly installed studio_v6_pipeline.yml
           sleep 5
           gh workflow run studio_v6_pipeline.yml --ref main -f stage=f6_1_verify -f game_id=v6.0-neon-block-surge -f genre=puzzle_2d_3d
           echo "[v6-bootstrap] Step 0 complete & F6-1 workflow dispatched!"
