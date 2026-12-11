@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -34,6 +33,14 @@ TEST_PROFILES = [
     {"name": "phone_20_9_hi", "width": 1440, "height": 648, "locale": "hi", "device": "Phone 20:9"},
     {"name": "tablet_4_3_en", "width": 1024, "height": 768, "locale": "en", "device": "Tablet 4:3"},
 ]
+
+
+def _to_text(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace")
+    return str(val)
 
 
 def _extract_telemetry(log_text: str) -> dict[str, Any]:
@@ -60,7 +67,8 @@ def _extract_errors(log_text: str) -> list[str]:
 def _run_profile_xvfb(
     proj_dir: Path,
     profile: dict[str, Any],
-    timeout_s: int = 45,
+    timeout_s: int = 60,
+    quit_after_frames: int = 90,
 ) -> dict[str, Any]:
     godot_bin = shutil.which("godot")
     xvfb_bin = shutil.which("xvfb-run")
@@ -104,6 +112,8 @@ def _run_profile_xvfb(
         str(proj_dir),
         "--resolution",
         f"{w}x{h}",
+        "--quit-after",
+        str(quit_after_frames),
     ]
     try:
         proc = subprocess.run(
@@ -114,9 +124,9 @@ def _run_profile_xvfb(
             env=env,
             check=False,
         )
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        combined = _to_text(proc.stdout) + "\n" + _to_text(proc.stderr)
     except subprocess.TimeoutExpired as exc:
-        combined = (exc.stdout or "") + "\n" + (exc.stderr or "")
+        combined = _to_text(exc.stdout) + "\n" + _to_text(exc.stderr)
         combined += f"\nTIMEOUT after {timeout_s}s"
 
     errors = _extract_errors(combined)
