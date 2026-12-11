@@ -103,12 +103,22 @@ def _normalize_blueprint(raw: dict[str, Any], game_id: str, genre: str, ref_metr
                 {"id": "board_frame_corner", "type": "3d_glb", "source": "sculta", "max_triangles": 900, "desc": "Sleek sci-fi puzzle board corner bumper"},
             ]
 
-    audio = raw.get("audio_manifest")
-    if not isinstance(audio, dict):
-        audio = {
-            "bgm": {"id": "bgm_main", "format": "ogg", "bpm": 124 if is_3d else 112, "mood": "energetic_arcade"},
-            "sfx": ["ui_click", "action_hit", "combo_up", "boost_whoosh", "fail_impact", "victory_chime"],
-        }
+    raw_audio = raw.get("audio_manifest")
+    default_bgm = {"id": "bgm_main", "format": "ogg", "bpm": 124 if is_3d else 112, "mood": "energetic_arcade"}
+    default_sfx = ["ui_click", "action_hit", "combo_up", "boost_whoosh", "fail_impact", "victory_chime"]
+    if isinstance(raw_audio, dict):
+        bgm_val = raw_audio.get("bgm")
+        if isinstance(bgm_val, list) and bgm_val:
+            bgm_val = bgm_val[0]
+        if isinstance(bgm_val, dict):
+            bgm_norm = {**default_bgm, **bgm_val}
+        else:
+            bgm_norm = dict(default_bgm)
+        sfx_val = raw_audio.get("sfx")
+        sfx_norm = sfx_val if isinstance(sfx_val, list) and sfx_val else list(default_sfx)
+        audio = {"bgm": bgm_norm, "sfx": sfx_norm}
+    else:
+        audio = {"bgm": default_bgm, "sfx": default_sfx}
 
     loc = raw.get("localization")
     if not isinstance(loc, dict) or "en" not in loc or "hi" not in loc:

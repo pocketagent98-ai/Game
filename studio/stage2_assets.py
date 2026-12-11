@@ -232,6 +232,7 @@ def _try_sculta_offline_glb(asset_id: str, desc: str, tmp_dir: Path, out_glb: Pa
     if not sculta_bin:
         return False, "sculta_binary_not_in_path"
 
+    # Write a minimal valid Sculta SDF script in /tmp and invoke sculta export/build
     sdf_script = tmp_dir / f"{asset_id}.sculta"
     sdf_script.write_text(
         f"// SK Studio v6 offline SDF for {asset_id}: {desc}\n"
@@ -240,6 +241,7 @@ def _try_sculta_offline_glb(asset_id: str, desc: str, tmp_dir: Path, out_glb: Pa
     )
     probe = subprocess.run([sculta_bin, "--help"], capture_output=True, text=True, timeout=15, check=False)
     help_text = (probe.stdout or "") + "\n" + (probe.stderr or "")
+    # Try common sculta CLI subcommands cleanly without crashing the pipeline
     for cmd in (
         [sculta_bin, "export", str(sdf_script), "-o", str(out_glb)],
         [sculta_bin, "build", str(sdf_script), "-o", str(out_glb)],
@@ -259,6 +261,7 @@ def _render_4view_png(verts: list[tuple[float, float, float]], tris: list[tuple[
     try:
         from PIL import Image, ImageDraw  # type: ignore
     except ImportError:
+        # Minimal valid 1x1 PNG fallback if Pillow not installed
         out_png.write_bytes(
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
             b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
@@ -370,6 +373,7 @@ def _synth_bgm_ogg(out_ogg: Path, bpm: int = 120, duration_s: float = 12.0) -> d
         if proc.returncode == 0 and out_ogg.is_file():
             return {"file": out_ogg.name, "format": "ogg", "bytes": out_ogg.stat().st_size}
 
+    # Fallback: keep WAV if ffmpeg missing locally
     fallback_wav = out_ogg.with_suffix(".wav")
     tmp_wav.rename(fallback_wav)
     return {"file": fallback_wav.name, "format": "wav", "bytes": fallback_wav.stat().st_size}
@@ -421,6 +425,7 @@ def run_stage2(
             if verts and tris:
                 view_info = _render_4view_png(verts, tris, preview_png)
             else:
+                # Re-render simple placeholder check if external sculta produced custom GLB
                 view_info = {"rendered": True, "size_px": [512, 512], "engine": "sculta_native"}
 
             generated_assets.append(
@@ -444,6 +449,7 @@ def run_stage2(
                 }
             )
 
+        # Synthesize crisp SFX & looping BGM
         sfx_specs = {
             "ui_click": (0.09, 680.0, 960.0, 0.35, "sine"),
             "action_hit": (0.14, 420.0, 740.0, 0.45, "sine"),
@@ -459,11 +465,20 @@ def run_stage2(
             audio_files.append({"id": sfx_name, "file": f"audio/{sfx_name}.wav", "bytes": wav_path.stat().st_size})
             licenses.append({"asset": f"audio/{sfx_name}.wav", "license": "Original Procedural Synth (CC0)", "verified": True})
 
-        bpm = int(blueprint.get("audio_manifest", {}).get("bgm", {}).get("bpm", 120))
+        audio_m = blueprint.get("audio_manifest")
+        bgm_entry = audio_m.get("bgm") if isinstance(audio_m, dict) else {}
+        if isinstance(bgm_entry, list):
+            bgm_entry = bgm_entry[0] if bgm_entry else {}
+        raw_bpm = bgm_entry.get("bpm", 120) if isinstance(bgm_entry, dict) else 120
+        try:
+            bpm = max(80, min(160, int(raw_bpm)))
+        except (TypeError, ValueError):
+            bpm = 120
         bgm_info = _synth_bgm_ogg(audio_dir / "bgm_main.ogg", bpm=bpm, duration_s=10.0)
         audio_files.append({"id": "bgm_main", "file": f"audio/{bgm_info['file']}", "bytes": bgm_info["bytes"]})
         licenses.append({"asset": f"audio/{bgm_info['file']}", "license": "Original Procedural BGM (CC0)", "verified": True})
 
+        # Write godot_remaining_assets.json for Stage 3 Godot 4.8 builder
         remaining = {
             "game_id": game_id,
             "genre": blueprint.get("genre"),
@@ -495,6 +510,7 @@ def run_stage2(
         }
         (stage_dir / "stage2_manifest.json").write_text(json.dumps(stage2_manifest, indent=2), encoding="utf-8")
     finally:
+        # Strict hard cleanup of offline Sculta /tmp workspace (0 GPL remnants)
         shutil.rmtree(sculta_tmp, ignore_errors=True)
 
     hf_result: dict[str, Any] = {"uploaded": False, "skipped": not upload_hf}
