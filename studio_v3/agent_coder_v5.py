@@ -142,6 +142,19 @@ def _sanitize_gdscript(content: str) -> str:
     out = "\n".join(fixed_lines)
     # Godot 3 -> 4 Environment tonemapper enum auto-guard (prevents Parse Error on TONEMAP_ACES/FILMIC)
     out = re.sub(r"\bEnvironment\.TONEMAP_(ACES|FILMIC|LINEAR|REINHARDT)\b", r"Environment.TONE_MAPPER_\1", out)
+    # Undefined custom InputMap action auto-guard (project.godot only defines built-in ui_* actions)
+    for _bad, _good in (
+        ("move_left", "ui_left"), ("steer_left", "ui_left"), ("left", "ui_left"),
+        ("move_right", "ui_right"), ("steer_right", "ui_right"), ("right", "ui_right"),
+        ("move_up", "ui_up"), ("accelerate", "ui_up"),
+        ("move_down", "ui_down"), ("brake", "ui_down"),
+        ("nitro", "ui_accept"), ("boost", "ui_accept"), ("drift", "ui_accept"),
+    ):
+        out = re.sub(
+            rf'(Input\.is_action_(?:pressed|just_pressed|just_released)\s*\(\s*["\']){_bad}(["\']\s*\))',
+            rf"\1{_good}\2",
+            out,
+        )
     if content.endswith("\n") or out:
         out = out.rstrip("\n") + "\n"
     return out
@@ -406,7 +419,8 @@ class GodotAgentToolsV5:
         # Anti-Stuck-Overlay Contract: NEVER allow child CanvasLayer inside sub-screens (ignores parent .visible = false in Godot 4!)
         for sub_screen in ("scripts/shop_garage.gd", "scripts/core_gameplay.gd"):
             sub_src = self.read_file(sub_screen, max_chars=24000)
-            if sub_src and "CanvasLayer" in sub_src:
+            sub_code_only = "\n".join(ln.split("#", 1)[0] for ln in sub_src.splitlines()) if sub_src else ""
+            if sub_code_only and re.search(r"\bCanvasLayer\b", sub_code_only):
                 script_error_count += 1
                 error_with_loc.append(
                     f"CONTRACT ERROR: {sub_screen} references/creates a `CanvasLayer`, which IGNORES parent `.visible = false` in Godot 4 and stays permanently stuck obscuring other screens! Remove `CanvasLayer` from {sub_screen} and attach all UI Controls directly to `self` (only `scripts/main.gd` owns the single `ui_layer: CanvasLayer`)."
@@ -901,7 +915,8 @@ def build_game_iteratively_v5(
             f"Key existing scripts (for exact API consistency): {json.dumps(existing_snippets)[:12000]}\n\n"
             f"Required target files to write/update: {json.dumps(spec['target_files'])}\n"
             "STRICT GODOT 4.8 RULES:\n"
-            "- Viewport is FULL-BLEED 1280x720 (`aspect=\"expand\"`). Place ALL Control UI inside a `CanvasLayer` with explicit `size = Vector2(1280, 720)`.\n"
+            "- Viewport is FULL-BLEED 1280x720 (`aspect=\"expand\"`). ONLY `scripts/main.gd` creates a `CanvasLayer` (`ui_layer`); sub-screens (`shop_garage.gd`, `core_gameplay.gd`) attach UI Controls directly to `self` with `size = Vector2(1280, 720)` — NEVER instantiate `CanvasLayer` in sub-screens!\n"
+            "- For keyboard input, use ONLY built-in Godot actions (`ui_left`, `ui_right`, `ui_up`, `ui_down`, `ui_accept`) or `Input.is_key_pressed(KEY_...)` — NEVER undefined custom InputMap actions like `move_left`/`move_right`/`nitro`!\n"
             "- Every script MUST compile cleanly in Godot 4.8 headless (`SCRIPT ERROR = 0`).\n"
             "- PURE-CODE SCRIPTS HAVE NO .tscn CHILD NODES: NEVER use `@onready var x = $Child` or `get_node(...)`! Create all child nodes programmatically via `.new()` + `add_child()` inside `_ready()`.\n"
             "- Comments MUST use `#` (NEVER C-style `//`!).\n"
