@@ -423,8 +423,39 @@ def _fetch_public_gameplay_fallback(work_dir: Path) -> Tuple[Optional[Path], Dic
     raise RuntimeError("Could not locate or download any valid 5-10 min Race Master 3D gameplay video.")
 
 
+def _prepare_gemini_fast_mp4(mp4_path: Path) -> Path:
+    """Remux/transcode MP4 to clean 360p@2fps H.264 + AAC +faststart (100% full duration & audio) so Gemini Files API activates in seconds."""
+    out_mp4 = mp4_path.parent / "gemini_upload_ready.mp4"
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(mp4_path),
+            "-vf", "scale=-2:360,fps=2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "64k", "-ac", "1",
+            "-movflags", "+faststart",
+            str(out_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    rc = proc.returncode
+    if rc == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 100_000:
+        print(
+            f"[PartA-Gemini] Prepared clean faststart MP4: {out_mp4.stat().st_size / (1024*1024):.2f} MB "
+            f"(from {mp4_path.stat().st_size / (1024*1024):.1f} MB)",
+            flush=True,
+        )
+        return out_mp4
+    print(f"[PartA-Gemini] Faststart transcode skipped (rc={rc}), uploading original MP4.", flush=True)
+    return mp4_path
+
+
 def _upload_video_to_gemini_files_api(mp4_path: Path, api_key: str) -> Tuple[str, str]:
     """Upload full MP4 via Gemini Files API resumable upload and wait until ACTIVE."""
+    mp4_path = _prepare_gemini_fast_mp4(mp4_path)
     file_size = mp4_path.stat().st_size
     init_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}"
     headers = {
@@ -470,16 +501,20 @@ def _upload_video_to_gemini_files_api(mp4_path: Path, api_key: str) -> Tuple[str
 
     # Poll until state == ACTIVE
     status_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={api_key}"
-    for _ in range(60):
+    last_state = "UNKNOWN"
+    for idx in range(90):
         st = requests.get(status_url, timeout=30).json()
         state = str(st.get("state") or "")
+        last_state = state or str(st)[:120]
         if state == "ACTIVE":
-            print(f"[PartA-Gemini] Uploaded video is ACTIVE: {file_name}", flush=True)
+            print(f"[PartA-Gemini] Uploaded video is ACTIVE ({(idx + 1) * 4}s): {file_name}", flush=True)
             return file_name, file_uri
         if state == "FAILED":
             raise RuntimeError(f"Gemini Files API processing FAILED for {file_name}: {st}")
+        if idx % 5 == 0:
+            print(f"[PartA-Gemini] Waiting for ACTIVE ({idx * 4}s): state={last_state}", flush=True)
         time.sleep(4)
-    raise RuntimeError(f"Timed out waiting for Gemini Files API video {file_name} to become ACTIVE")
+    raise RuntimeError(f"Timed out waiting for Gemini Files API video {file_name} to become ACTIVE (last_state={last_state})")
 
 
 def _analyze_video_native_gemini(mp4_path: Optional[Path], youtube_url: Optional[str] = None) -> Dict[str, Any]:
