@@ -1,27 +1,34 @@
-"""Stage 2 Biomes, Garage Showroom, Sculta Customization Parts & Track Props.
+"""Stage 2 Biomes, High-Detail Parts/Spoilers/Boosters, Track Props, 7 Roadside Env Props & 4 Pickups.
 
 1. 6 Racing Biomes + 1 Garage Showroom PBR textures (512-1024px) + HDRI skies from Poly Haven CC0.
-2. Real wrong-nebula/sculta (cloned strictly to /tmp, then rm -rf — 0% GPL in output):
-   - 6 Sport Wheel/Rim .glb (<= 200 KB each)
-   - 4 Rear Spoiler / Nitro Booster .glb (<= 200 KB each)
-   - 7 Track & Garage Props (true 30-degree angled jump ramp, chevron boost pad,
-     finish/checkpoint gate arch, side barrier, traffic cone, spinning hazard, garage turntable)
-3. track_biomes_1000.json (1,000+ procedural level seeds for Stage 3 Godot Path3D)
-4. graphics_presets.json (Smooth, Balanced, Ultra, Extreme — 60 FPS mobile targets)
+2. High-Detail Sculta / Three.js GLB Exporter (cloned strictly to /tmp, then rm -rf — 0% GPL in output):
+   - ZERO grey Sculta wheels (6 real Alloy Wheels now come from Sketchfab via stage2_wheels_rig.py!)
+   - 4 High-Detail Spoilers (`models/parts/`, 350-1,500 tris):
+     spoiler_lv1_lip.glb, spoiler_lv2_sport_wing.glb, spoiler_lv3_carbon_gt.glb, spoiler_lv4_active_hyper_wing.glb
+   - 3 High-Detail Boosters (`models/parts/`, 350-1,500 tris):
+     booster_twin_chrome.glb, booster_titanium_turbo.glb, booster_plasma_overdrive.glb
+   - 7 Core Track & Garage Props (`models/props/`):
+     prop_track_barrier.glb (high-detail Concrete+Neon Jersey Barrier 350-1,200 tris),
+     prop_jump_ramp.glb (true 30-degree angled wedge), prop_boost_pad.glb, prop_finish_arch.glb,
+     prop_obstacle_cone.glb, prop_obstacle_spinner.glb, garage_turntable.glb
+   - 7 Roadside Env Props (`models/props/env/`, <= 250 KB, <= 2,000 tris):
+     prop_neon_tunnel.glb, prop_palm_tree.glb, prop_pine_tree.glb, prop_canyon_rock.glb,
+     prop_shipping_crate.glb, prop_streetlamp.glb, prop_led_billboard.glb
+   - 4 3D Pickups (`models/pickups/`, <= 200 KB, <= 2,000 tris):
+     pickup_coin.glb, pickup_nitro.glb, pickup_shield.glb, prop_turbo_chest.glb
+3. track_biomes_1000.json + graphics_presets.json
 """
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import math
-import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 import requests
 from PIL import Image, ImageDraw
@@ -102,7 +109,6 @@ def _fetch_polyhaven_pack(spec: Dict[str, Any], out_root: Path) -> Dict[str, Any
         "files": [],
     }
 
-    # Fetch PBR road/floor texture (Diffuse + Normal + Roughness)
     tex_slug_used = None
     for slug in spec["texture_candidates"]:
         try:
@@ -122,7 +128,6 @@ def _fetch_polyhaven_pack(spec: Dict[str, Any], out_root: Path) -> Dict[str, Any
         if result["files"]:
             break
 
-    # Fetch 1K HDRI Sky
     hdri_slug_used = None
     for slug in spec["hdri_candidates"]:
         try:
@@ -197,103 +202,225 @@ async function saveGLB(scene, relPath) {
   console.log(`[Sculta-GLB] Saved ${relPath} (${kb} KB)`);
 }
 
-function buildWheel(spokeCount, rimColor, caliperColor, deepDish = false, bladeTilt = 0.0) {
+function airfoilExtrude(width, chord, thickness, bevel = 0.014) {
+  const s = new THREE.Shape();
+  s.moveTo(-chord / 2, 0);
+  s.quadraticCurveTo(-chord * 0.15, thickness, chord / 2, thickness * 0.12);
+  s.lineTo(chord / 2, -thickness * 0.12);
+  s.quadraticCurveTo(-chord * 0.1, -thickness * 0.25, -chord / 2, 0);
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth: width,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  g.translate(0, 0, -width / 2);
+  g.rotateY(Math.PI / 2);
+  return g;
+}
+
+// --- 4 High-Detail Spoilers (350-1,500 tris each) ---
+function buildSpoilerLv1Lip() {
   const g = new THREE.Group();
-  // Rubber Tire
-  const tire = new THREE.Mesh(
-    new THREE.TorusGeometry(0.32, 0.11, 14, 28),
-    mat(0x14161a, 0.05, 0.85)
-  );
-  g.add(tire);
-  // Outer Rim Barrel
-  const barrel = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.24, deepDish ? 0.28 : 0.22, 24, 1, true),
-    mat(rimColor, 0.88, 0.22)
-  );
-  barrel.rotation.x = Math.PI / 2;
-  g.add(barrel);
-  // Inner Hub
-  const hub = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.07, 0.07, 0.16, 16),
-    mat(0x22262e, 0.9, 0.25)
-  );
-  hub.rotation.x = Math.PI / 2;
-  g.add(hub);
-  // Brake Disc & Caliper
-  const disc = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.18, 0.18, 0.025, 20),
-    mat(0x88929b, 0.95, 0.3)
-  );
-  disc.rotation.x = Math.PI / 2;
-  disc.position.z = -0.04;
-  g.add(disc);
-  const caliper = new THREE.Mesh(
-    new THREE.BoxGeometry(0.07, 0.12, 0.055),
-    mat(caliperColor, 0.65, 0.3)
-  );
-  caliper.position.set(0.14, 0.04, -0.03);
-  g.add(caliper);
-  // Spokes
-  const spokeMat = mat(rimColor, 0.9, 0.18);
-  for (let i = 0; i < spokeCount; i++) {
-    const a = (i / spokeCount) * Math.PI * 2;
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.21, 0.028), spokeMat);
-    spoke.position.set(Math.cos(a) * 0.125, Math.sin(a) * 0.125, deepDish ? -0.03 : 0.03);
-    spoke.rotation.z = a - Math.PI / 2 + bladeTilt;
-    g.add(spoke);
+  const carbon = mat(0x1c2028, 0.55, 0.30);
+  const trim = mat(0xd5dce6, 0.85, 0.22);
+  const lip = new THREE.Mesh(airfoilExtrude(1.58, 0.26, 0.11, 0.014), carbon);
+  lip.position.set(0, 0.08, 0);
+  lip.rotation.x = -0.28;
+  g.add(lip);
+  const gurney = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.032, 0.035), trim);
+  gurney.position.set(0, 0.145, 0.11);
+  g.add(gurney);
+  for (const bx of [-0.55, 0, 0.55]) {
+    const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.04, 10), trim);
+    bolt.position.set(bx, 0.03, -0.04);
+    g.add(bolt);
   }
   return g;
 }
 
-function buildSpoiler(type) {
+function buildSpoilerLv2SportWing() {
   const g = new THREE.Group();
-  const carbon = mat(0x1b1e24, 0.55, 0.32);
-  const accent = mat(type === 'plasma' ? 0x00e5ff : 0xff3b2f, 0.75, 0.22, type === 'plasma' ? 0x00b8d4 : 0x000000, type === 'plasma' ? 1.4 : 0.0);
-  if (type === 'gt_wing') {
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.06, 0.34), carbon);
-    blade.position.set(0, 0.38, 0);
-    blade.rotation.x = 0.14;
-    g.add(blade);
-    for (const sx of [-0.52, 0.52]) {
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.38, 0.20), carbon);
-      strut.position.set(sx, 0.19, 0.03);
-      g.add(strut);
-    }
-    for (const ex of [-0.88, 0.88]) {
-      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.26, 0.42), accent);
-      plate.position.set(ex, 0.38, 0);
-      g.add(plate);
-    }
-  } else if (type === 'ducktail') {
-    const lip = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.16, 0.26), carbon);
-    lip.position.set(0, 0.09, 0);
-    lip.rotation.x = -0.35;
-    g.add(lip);
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.035, 0.05), accent);
-    strip.position.set(0, 0.17, -0.09);
-    g.add(strip);
-  } else {
-    // Twin Nitro or Plasma Jet Booster
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 0.42), carbon);
-    body.position.set(0, 0.12, 0);
-    g.add(body);
-    const offsets = type === 'plasma' ? [-0.30, 0, 0.30] : [-0.26, 0.26];
-    for (const nx of offsets) {
-      const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.36, 18), mat(0x555d68, 0.92, 0.22));
-      nozzle.rotation.x = Math.PI / 2;
-      nozzle.position.set(nx, 0.12, -0.22);
-      g.add(nozzle);
-      const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.06, 16), accent);
-      glow.rotation.x = Math.PI / 2;
-      glow.position.set(nx, 0.12, -0.38);
-      g.add(glow);
-    }
+  const body = mat(0x20252f, 0.65, 0.28);
+  const red = mat(0xe53935, 0.75, 0.24);
+  const wing = new THREE.Mesh(airfoilExtrude(1.68, 0.30, 0.08, 0.012), body);
+  wing.position.set(0, 0.26, 0);
+  wing.rotation.x = 0.12;
+  g.add(wing);
+  for (const sx of [-0.46, 0.46]) {
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.26, 10), body);
+    strut.position.set(sx, 0.13, 0.02);
+    strut.scale.set(0.65, 1, 2.2);
+    g.add(strut);
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.03, 12), red);
+    foot.position.set(sx, 0.015, 0.02);
+    g.add(foot);
+  }
+  for (const ex of [-0.86, 0.86]) {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.22, 0.38), red);
+    plate.position.set(ex, 0.26, 0.01);
+    g.add(plate);
+  }
+  return g;
+}
+
+function buildSpoilerLv3CarbonGT() {
+  const g = new THREE.Group();
+  const carbon = mat(0x16191f, 0.60, 0.25);
+  const gold = mat(0xffb300, 0.88, 0.22);
+  const mainBlade = new THREE.Mesh(airfoilExtrude(1.82, 0.36, 0.085, 0.012), carbon);
+  mainBlade.position.set(0, 0.42, 0);
+  mainBlade.rotation.x = 0.16;
+  g.add(mainBlade);
+  const upperFlap = new THREE.Mesh(airfoilExtrude(1.78, 0.16, 0.045, 0.008), carbon);
+  upperFlap.position.set(0, 0.50, 0.14);
+  upperFlap.rotation.x = 0.28;
+  g.add(upperFlap);
+  for (const sx of [-0.52, 0.52]) {
+    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.042, 0.44, 10), carbon);
+    pylon.position.set(sx, 0.22, -0.02);
+    pylon.scale.set(0.6, 1, 2.6);
+    g.add(pylon);
+    const swan = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.022, 8, 12, Math.PI), gold);
+    swan.position.set(sx, 0.43, -0.04);
+    swan.rotation.y = Math.PI / 2;
+    g.add(swan);
+  }
+  for (const ex of [-0.93, 0.93]) {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.32, 0.48), carbon);
+    plate.position.set(ex, 0.44, 0.03);
+    g.add(plate);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.04, 0.46), gold);
+    trim.position.set(ex, 0.58, 0.03);
+    g.add(trim);
+  }
+  return g;
+}
+
+function buildSpoilerLv4ActiveHyper() {
+  const g = new THREE.Group();
+  const carbon = mat(0x12151c, 0.65, 0.22);
+  const cyan = mat(0x00e5ff, 0.3, 0.15, 0x00e5ff, 1.8);
+  const ti = mat(0x8899aa, 0.92, 0.20);
+  const main = new THREE.Mesh(airfoilExtrude(1.90, 0.38, 0.09, 0.012), carbon);
+  main.position.set(0, 0.46, 0);
+  main.rotation.x = 0.14;
+  g.add(main);
+  const drsFlap = new THREE.Mesh(airfoilExtrude(1.84, 0.18, 0.045, 0.008), carbon);
+  drsFlap.position.set(0, 0.57, 0.16);
+  drsFlap.rotation.x = 0.32;
+  g.add(drsFlap);
+  const ledBar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.82, 10), cyan);
+  ledBar.rotation.z = Math.PI / 2;
+  ledBar.position.set(0, 0.46, 0.19);
+  g.add(ledBar);
+  for (const sx of [-0.42, 0.42]) {
+    const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.46, 12), ti);
+    piston.position.set(sx, 0.23, 0.02);
+    g.add(piston);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.08, 12), cyan);
+    collar.position.set(sx, 0.28, 0.02);
+    g.add(collar);
+  }
+  for (const ex of [-0.96, 0.96]) {
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.36, 0.54), carbon);
+    fin.position.set(ex, 0.48, 0.05);
+    g.add(fin);
+    const glow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.28, 0.04), cyan);
+    glow.position.set(ex, 0.48, 0.30);
+    g.add(glow);
+  }
+  return g;
+}
+
+// --- 3 High-Detail Boosters (350-1,500 tris each) ---
+function buildBooster(kind) {
+  const g = new THREE.Group();
+  const housingMat = mat(0x1b1f27, 0.65, 0.30);
+  const metalMat = kind === 'chrome'
+    ? mat(0xdce4ee, 0.96, 0.14)
+    : (kind === 'titanium' ? mat(0x7c8fa6, 0.92, 0.20) : mat(0x222836, 0.85, 0.22));
+  const glowColor = kind === 'chrome' ? 0xff6d00 : (kind === 'titanium' ? 0x2979ff : 0x00e5ff);
+  const glowMat = mat(glowColor, 0.2, 0.15, glowColor, 1.9);
+
+  const manifold = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.22, 0.36), housingMat);
+  manifold.position.set(0, 0.12, 0.06);
+  g.add(manifold);
+
+  const offsets = kind === 'plasma' ? [-0.32, 0.0, 0.32] : [-0.25, 0.25];
+  for (const nx of offsets) {
+    const outer = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.135, 0.38, 18), metalMat);
+    outer.rotation.x = Math.PI / 2;
+    outer.position.set(nx, 0.12, -0.18);
+    g.add(outer);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.018, 8, 18), glowMat);
+    ring.position.set(nx, 0.12, -0.36);
+    g.add(ring);
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.06, 0.12, 14), glowMat);
+    core.rotation.x = Math.PI / 2;
+    core.position.set(nx, 0.12, -0.32);
+    g.add(core);
+    const clamp = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.015, 6, 16), housingMat);
+    clamp.position.set(nx, 0.12, -0.10);
+    g.add(clamp);
+  }
+  return g;
+}
+
+// --- High-Detail Concrete + Neon Road Barrier (400-1,200 tris) ---
+function buildHighDetailTrackBarrier() {
+  const g = new THREE.Group();
+  const concrete = mat(0x78808a, 0.15, 0.82);
+  const darkSteel = mat(0x22262e, 0.85, 0.35);
+  const neonRed = mat(0xff1744, 0.2, 0.15, 0xff1744, 1.8);
+  const neonWhite = mat(0xf0f4f8, 0.2, 0.2, 0xffffff, 0.7);
+
+  // Chamfered Jersey Barrier cross-section extruded along X (length 4.0m)
+  const s = new THREE.Shape();
+  s.moveTo(-0.38, 0);
+  s.lineTo(0.38, 0);
+  s.lineTo(0.36, 0.20);
+  s.lineTo(0.22, 0.42);
+  s.lineTo(0.16, 0.96);
+  s.lineTo(-0.16, 0.96);
+  s.lineTo(-0.22, 0.42);
+  s.lineTo(-0.36, 0.20);
+  s.closePath();
+  const extrude = new THREE.ExtrudeGeometry(s, {
+    depth: 3.92,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.03,
+    bevelSegments: 2,
+  });
+  extrude.translate(0, 0, -1.96);
+  extrude.rotateY(Math.PI / 2);
+  g.add(new THREE.Mesh(extrude, concrete));
+
+  // Dual steel anchor feet & top neon LED rail + reflector chevrons
+  for (const fx of [-1.45, 0.0, 1.45]) {
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.10, 0.92), darkSteel);
+    foot.position.set(fx, 0.05, 0);
+    g.add(foot);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.26, 10), darkSteel);
+    post.position.set(fx, 1.09, 0);
+    g.add(post);
+  }
+  const neonRail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.85, 10), neonRed);
+  neonRail.rotation.z = Math.PI / 2;
+  neonRail.position.set(0, 1.18, 0);
+  g.add(neonRail);
+  for (let i = 0; i < 6; i++) {
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.16, 0.40), i % 2 === 0 ? neonRed : neonWhite);
+    stripe.position.set(-1.5 + i * 0.6, 0.68, 0);
+    g.add(stripe);
   }
   return g;
 }
 
 function buildTrue30DegRamp() {
-  // True 30-degree angled triangular prism ramp: length = 8.0m, height = 8 * tan(30 deg) = 4.6188m, width = 5.4m
   const g = new THREE.Group();
   const L = 8.0, H = 8.0 * Math.tan(Math.PI / 6), W = 5.4;
   const shape = new THREE.Shape();
@@ -303,21 +430,17 @@ function buildTrue30DegRamp() {
   shape.closePath();
   const extrude = new THREE.ExtrudeGeometry(shape, { depth: W, bevelEnabled: false });
   extrude.translate(-L / 2, 0, -W / 2);
-  // Rotate so ramp rises along -Z (driving direction)
   extrude.rotateY(Math.PI / 2);
-  const rampMesh = new THREE.Mesh(extrude, mat(0x2b303a, 0.4, 0.65));
-  g.add(rampMesh);
+  g.add(new THREE.Mesh(extrude, mat(0x2b303a, 0.4, 0.65)));
 
-  // Side safety curbs along the 30-degree slope
   const slopeLen = Math.hypot(L, H);
   const curbMat = mat(0xffaa00, 0.3, 0.45, 0xff6600, 0.4);
   for (const sx of [-W / 2 + 0.14, W / 2 - 0.14]) {
     const curb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, slopeLen), curbMat);
     curb.position.set(sx, H / 2 + 0.10, 0);
-    curb.rotation.x = Math.PI / 6; // 30 deg slope
+    curb.rotation.x = Math.PI / 6;
     g.add(curb);
   }
-  // 3 Glowing launch chevron strips on ramp deck
   const glowMat = mat(0x00f0ff, 0.2, 0.2, 0x00e5ff, 1.5);
   for (let i = 0; i < 3; i++) {
     const t = 0.25 + i * 0.25;
@@ -363,7 +486,6 @@ function buildFinishArch() {
   const beam = new THREE.Mesh(new THREE.BoxGeometry(14.2, 1.4, 1.25), steel);
   beam.position.set(0, 6.5, 0);
   g.add(beam);
-  // Checkered finish tiles on front/back
   for (let i = 0; i < 12; i++) {
     const tile = new THREE.Mesh(
       new THREE.BoxGeometry(1.05, 0.55, 1.32),
@@ -372,17 +494,6 @@ function buildFinishArch() {
     tile.position.set(-5.775 + i * 1.05, 6.5, 0);
     g.add(tile);
   }
-  return g;
-}
-
-function buildTrackBarrier() {
-  const g = new THREE.Group();
-  const base = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.45, 0.72), mat(0xd32f2f, 0.2, 0.6));
-  base.position.y = 0.225;
-  g.add(base);
-  const top = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.55, 0.42), mat(0xf5f5f5, 0.2, 0.5));
-  top.position.y = 0.725;
-  g.add(top);
   return g;
 }
 
@@ -431,29 +542,280 @@ function buildGarageTurntable() {
   return g;
 }
 
+// --- 7 Roadside Environment Props (models/props/env/, <= 250 KB, <= 2,000 tris) ---
+function buildNeonTunnel() {
+  const g = new THREE.Group();
+  const frame = mat(0x1c212b, 0.8, 0.35);
+  const neon = mat(0x00e5ff, 0.2, 0.15, 0x00e5ff, 2.0);
+  const mag = mat(0xff00aa, 0.2, 0.15, 0xff00aa, 1.8);
+  for (const rz of [-4.0, 0.0, 4.0]) {
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(7.2, 0.38, 10, 24, Math.PI), frame);
+    arch.position.set(0, 0, rz);
+    g.add(arch);
+    const tube = new THREE.Mesh(new THREE.TorusGeometry(6.75, 0.12, 8, 24, Math.PI), rz === 0 ? mag : neon);
+    tube.position.set(0, 0, rz);
+    g.add(tube);
+  }
+  for (const ang of [0.35, 1.0, Math.PI / 2, Math.PI - 1.0, Math.PI - 0.35]) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 8.6), frame);
+    beam.position.set(Math.cos(ang) * 7.2, Math.sin(ang) * 7.2, 0);
+    g.add(beam);
+  }
+  return g;
+}
+
+function buildPalmTree() {
+  const g = new THREE.Group();
+  const trunkMat = mat(0x6d4c3d, 0.05, 0.88);
+  const leafMat = mat(0x2e7d32, 0.08, 0.65);
+  for (let i = 0; i < 6; i++) {
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.24 - i * 0.022, 0.28 - i * 0.022, 1.05, 10), trunkMat);
+    seg.position.set(i * 0.14, 0.5 + i * 0.98, 0);
+    seg.rotation.z = -0.07 * i;
+    g.add(seg);
+  }
+  const topX = 0.78, topY = 6.0;
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2;
+    const frond = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.8, 5), leafMat);
+    frond.scale.set(1.0, 1.0, 0.22);
+    frond.position.set(topX + Math.cos(a) * 1.15, topY - 0.25, Math.sin(a) * 1.15);
+    frond.rotation.y = -a;
+    frond.rotation.z = -1.15;
+    g.add(frond);
+  }
+  return g;
+}
+
+function buildPineTree() {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.32, 1.6, 10), mat(0x4e342e, 0.05, 0.9));
+  trunk.position.y = 0.8;
+  g.add(trunk);
+  const pineMat = mat(0x1b5e20, 0.05, 0.75);
+  const snowMat = mat(0xeef5fc, 0.1, 0.6);
+  for (let i = 0; i < 4; i++) {
+    const r = 1.85 - i * 0.36;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(r, 1.9, 10), pineMat);
+    cone.position.y = 1.9 + i * 1.15;
+    g.add(cone);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.62, 0.65, 10), snowMat);
+    cap.position.y = 2.55 + i * 1.15;
+    g.add(cap);
+  }
+  return g;
+}
+
+function buildCanyonRock() {
+  const g = new THREE.Group();
+  const redRock = mat(0xb85232, 0.08, 0.90);
+  const darkRock = mat(0x8e3b24, 0.08, 0.92);
+  const main = new THREE.Mesh(new THREE.DodecahedronGeometry(2.4, 1), redRock);
+  main.scale.set(1.25, 1.65, 1.05);
+  main.position.set(0, 2.2, 0);
+  g.add(main);
+  const side = new THREE.Mesh(new THREE.DodecahedronGeometry(1.4, 1), darkRock);
+  side.scale.set(1.3, 0.95, 1.2);
+  side.position.set(2.0, 1.0, 0.6);
+  g.add(side);
+  const spire = new THREE.Mesh(new THREE.ConeGeometry(1.3, 3.2, 7), redRock);
+  spire.position.set(-1.3, 1.6, -0.7);
+  g.add(spire);
+  return g;
+}
+
+function buildShippingCrate() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.5, 6.0), mat(0x1565c0, 0.45, 0.55));
+  body.position.y = 1.25;
+  g.add(body);
+  const ribMat = mat(0x0d47a1, 0.55, 0.50);
+  for (let z = -2.6; z <= 2.6; z += 0.52) {
+    const ribL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.25, 0.16), ribMat);
+    ribL.position.set(-1.22, 1.25, z);
+    g.add(ribL);
+    const ribR = ribL.clone();
+    ribR.position.x = 1.22;
+    g.add(ribR);
+  }
+  const frameMat = mat(0x263238, 0.8, 0.35);
+  for (const sy of [0.1, 2.45]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(2.48, 0.14, 6.08), frameMat);
+    bar.position.y = sy;
+    g.add(bar);
+  }
+  return g;
+}
+
+function buildStreetlamp() {
+  const g = new THREE.Group();
+  const poleMat = mat(0x2a303b, 0.85, 0.3);
+  const ledMat = mat(0xfff3c4, 0.1, 0.1, 0xffe082, 2.2);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.6, 12), poleMat);
+  base.position.y = 0.3;
+  g.add(base);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 6.8, 12), poleMat);
+  pole.position.y = 3.7;
+  g.add(pole);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.16), poleMat);
+  arm.position.set(1.0, 7.0, 0);
+  arm.rotation.z = 0.08;
+  g.add(arm);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.34), poleMat);
+  head.position.set(2.05, 7.06, 0);
+  g.add(head);
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.05, 0.24), ledMat);
+  lamp.position.set(2.05, 6.97, 0);
+  g.add(lamp);
+  return g;
+}
+
+function buildLedBillboard() {
+  const g = new THREE.Group();
+  const steel = mat(0x222730, 0.85, 0.32);
+  const screen = mat(0x0d1b2a, 0.2, 0.18, 0x00b0ff, 1.1);
+  const border = mat(0xff1744, 0.3, 0.2, 0xff1744, 1.8);
+  for (const px of [-2.4, 2.4]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 4.2, 10), steel);
+    leg.position.set(px, 2.1, 0);
+    g.add(leg);
+  }
+  const board = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.2, 0.32), steel);
+  board.position.set(0, 5.2, 0);
+  g.add(board);
+  const face = new THREE.Mesh(new THREE.BoxGeometry(6.7, 2.7, 0.08), screen);
+  face.position.set(0, 5.2, 0.18);
+  g.add(face);
+  const topTrim = new THREE.Mesh(new THREE.BoxGeometry(7.25, 0.14, 0.38), border);
+  topTrim.position.set(0, 6.82, 0);
+  g.add(topTrim);
+  const botTrim = topTrim.clone();
+  botTrim.position.y = 3.58;
+  g.add(botTrim);
+  return g;
+}
+
+// --- 4 3D Pickups (models/pickups/, <= 200 KB, <= 2,000 tris) ---
+function buildPickupCoin() {
+  const g = new THREE.Group();
+  const gold = mat(0xffca28, 0.92, 0.18, 0xffa000, 0.35);
+  const rim = mat(0xffe082, 0.96, 0.14, 0xffd54f, 0.45);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.12, 24), gold);
+  disc.rotation.x = Math.PI / 2;
+  disc.position.y = 0.7;
+  g.add(disc);
+  const outer = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.065, 10, 24), rim);
+  outer.position.y = 0.7;
+  g.add(outer);
+  const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), rim);
+  emblem.scale.set(0.8, 1.2, 0.45);
+  emblem.position.y = 0.7;
+  g.add(emblem);
+  return g;
+}
+
+function buildPickupNitro() {
+  const g = new THREE.Group();
+  const tankMat = mat(0x00b0ff, 0.82, 0.20, 0x0091ea, 0.45);
+  const capMat = mat(0xdce4ee, 0.92, 0.18);
+  const glow = mat(0x00e5ff, 0.2, 0.1, 0x00e5ff, 2.0);
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.95, 20), tankMat);
+  cyl.position.y = 0.75;
+  g.add(cyl);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 10), tankMat);
+  dome.position.y = 1.22;
+  g.add(dome);
+  const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.10, 0.22, 12), capMat);
+  valve.position.y = 1.48;
+  g.add(valve);
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.03, 8, 20), glow);
+  band.rotation.x = Math.PI / 2;
+  band.position.y = 0.82;
+  g.add(band);
+  g.rotation.z = -0.25;
+  return g;
+}
+
+function buildPickupShield() {
+  const g = new THREE.Group();
+  const core = mat(0x00e676, 0.5, 0.2, 0x00e676, 1.3);
+  const rim = mat(0xe0f7fa, 0.9, 0.18, 0x80deea, 0.6);
+  const s = new THREE.Shape();
+  s.moveTo(0, 0.65);
+  s.lineTo(0.52, 0.42);
+  s.lineTo(0.44, -0.18);
+  s.lineTo(0, -0.62);
+  s.lineTo(-0.44, -0.18);
+  s.lineTo(-0.52, 0.42);
+  s.closePath();
+  const ext = new THREE.ExtrudeGeometry(s, { depth: 0.14, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 });
+  ext.translate(0, 0.78, -0.07);
+  g.add(new THREE.Mesh(ext, core));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.035, 8, 24), rim);
+  ring.position.y = 0.78;
+  g.add(ring);
+  return g;
+}
+
+function buildTurboChest() {
+  const g = new THREE.Group();
+  const baseMat = mat(0x1f2633, 0.7, 0.35);
+  const goldMat = mat(0xffc107, 0.92, 0.20, 0xffa000, 0.35);
+  const glow = mat(0x00e5ff, 0.2, 0.15, 0x00e5ff, 1.8);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.56, 0.78), baseMat);
+  body.position.y = 0.28;
+  g.add(body);
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.39, 1.15, 16, 1, false, 0, Math.PI), baseMat);
+  lid.rotation.z = Math.PI / 2;
+  lid.rotation.x = Math.PI / 2;
+  lid.position.y = 0.56;
+  g.add(lid);
+  for (const sx of [-0.46, 0.0, 0.46]) {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.96, 0.84), goldMat);
+    strap.position.set(sx, 0.48, 0);
+    g.add(strap);
+  }
+  const lock = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.26, 0.12), glow);
+  lock.position.set(0, 0.52, 0.41);
+  g.add(lock);
+  return g;
+}
+
 async function main() {
-  // 6 Sport Wheels / Rims
-  await saveGLB(buildWheel(5, 0xd8dee9, 0xff2a2a, false, 0.0), 'models/garage_parts/wheels/wheel_sport_5spoke.glb');
-  await saveGLB(buildWheel(10, 0xffd54f, 0x1565c0, true, 0.0), 'models/garage_parts/wheels/wheel_drift_mesh.glb');
-  await saveGLB(buildWheel(7, 0xb0bec5, 0x00e676, false, 0.42), 'models/garage_parts/wheels/wheel_turbo_blade.glb');
-  await saveGLB(buildWheel(6, 0x263238, 0xff6d00, true, 0.0), 'models/garage_parts/wheels/wheel_deep_dish.glb');
-  await saveGLB(buildWheel(6, 0x00e5ff, 0xd500f9, false, 0.25), 'models/garage_parts/wheels/wheel_cyber_hex.glb');
-  await saveGLB(buildWheel(8, 0xeeeeee, 0xffd600, true, 0.18), 'models/garage_parts/wheels/wheel_hyper_star.glb');
+  // 4 High-Detail Spoilers (models/parts/)
+  await saveGLB(buildSpoilerLv1Lip(), 'models/parts/spoiler_lv1_lip.glb');
+  await saveGLB(buildSpoilerLv2SportWing(), 'models/parts/spoiler_lv2_sport_wing.glb');
+  await saveGLB(buildSpoilerLv3CarbonGT(), 'models/parts/spoiler_lv3_carbon_gt.glb');
+  await saveGLB(buildSpoilerLv4ActiveHyper(), 'models/parts/spoiler_lv4_active_hyper_wing.glb');
 
-  // 4 Spoilers & Nitro Boosters
-  await saveGLB(buildSpoiler('gt_wing'), 'models/garage_parts/boosters/spoiler_gt_wing.glb');
-  await saveGLB(buildSpoiler('ducktail'), 'models/garage_parts/boosters/spoiler_ducktail.glb');
-  await saveGLB(buildSpoiler('nitro'), 'models/garage_parts/boosters/booster_twin_nitro.glb');
-  await saveGLB(buildSpoiler('plasma'), 'models/garage_parts/boosters/booster_plasma_jet.glb');
+  // 3 High-Detail Boosters (models/parts/)
+  await saveGLB(buildBooster('chrome'), 'models/parts/booster_twin_chrome.glb');
+  await saveGLB(buildBooster('titanium'), 'models/parts/booster_titanium_turbo.glb');
+  await saveGLB(buildBooster('plasma'), 'models/parts/booster_plasma_overdrive.glb');
 
-  // 7 Track & Garage Props
+  // 7 Core Track & Garage Props (models/props/)
   await saveGLB(buildTrue30DegRamp(), 'models/props/prop_jump_ramp.glb');
   await saveGLB(buildBoostPad(), 'models/props/prop_boost_pad.glb');
   await saveGLB(buildFinishArch(), 'models/props/prop_finish_arch.glb');
-  await saveGLB(buildTrackBarrier(), 'models/props/prop_track_barrier.glb');
+  await saveGLB(buildHighDetailTrackBarrier(), 'models/props/prop_track_barrier.glb');
   await saveGLB(buildCone(), 'models/props/prop_obstacle_cone.glb');
   await saveGLB(buildSpinnerObstacle(), 'models/props/prop_obstacle_spinner.glb');
   await saveGLB(buildGarageTurntable(), 'models/props/garage_turntable.glb');
+
+  // 7 Roadside Environment Props (models/props/env/)
+  await saveGLB(buildNeonTunnel(), 'models/props/env/prop_neon_tunnel.glb');
+  await saveGLB(buildPalmTree(), 'models/props/env/prop_palm_tree.glb');
+  await saveGLB(buildPineTree(), 'models/props/env/prop_pine_tree.glb');
+  await saveGLB(buildCanyonRock(), 'models/props/env/prop_canyon_rock.glb');
+  await saveGLB(buildShippingCrate(), 'models/props/env/prop_shipping_crate.glb');
+  await saveGLB(buildStreetlamp(), 'models/props/env/prop_streetlamp.glb');
+  await saveGLB(buildLedBillboard(), 'models/props/env/prop_led_billboard.glb');
+
+  // 4 3D Pickups (models/pickups/)
+  await saveGLB(buildPickupCoin(), 'models/pickups/pickup_coin.glb');
+  await saveGLB(buildPickupNitro(), 'models/pickups/pickup_nitro.glb');
+  await saveGLB(buildPickupShield(), 'models/pickups/pickup_shield.glb');
+  await saveGLB(buildTurboChest(), 'models/pickups/prop_turbo_chest.glb');
 }
 
 main().catch((err) => {
@@ -464,11 +826,8 @@ main().catch((err) => {
 
 
 def _verify_ramp_angle_and_vlm(ramp_glb: Path, preview_png: Path) -> Dict[str, Any]:
-    """Verify prop_jump_ramp.glb has real 30-degree wedge geometry (not a flat box)."""
     info = inspect_glb(ramp_glb)
-    # Render clean side + 3/4 silhouette preview from GLB accessors for VLM check
-    gltf, bin_data = parse_glb(ramp_glb)
-    # Compute bounding box from POSITION accessors
+    gltf, _ = parse_glb(ramp_glb)
     min_y, max_y = 1e9, -1e9
     min_z, max_z = 1e9, -1e9
     for acc in gltf.get("accessors", []):
@@ -482,10 +841,8 @@ def _verify_ramp_angle_and_vlm(ramp_glb: Path, preview_png: Path) -> Dict[str, A
     length = max(0.01, max_z - min_z)
     angle_deg = round(math.degrees(math.atan2(height, length)), 1)
 
-    # Draw diagnostic 2-panel side profile & front profile PNG
     img = Image.new("RGB", (640, 320), (18, 22, 30))
     draw = ImageDraw.Draw(img)
-    # Side profile triangle representing actual measured H/L ratio
     scale = 45.0
     x0, y0 = 60, 270
     x1 = int(x0 + min(240, length * scale * 0.6))
@@ -507,7 +864,6 @@ def _verify_ramp_angle_and_vlm(ramp_glb: Path, preview_png: Path) -> Dict[str, A
 def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
     tmp_sculta = Path(tempfile.mkdtemp(prefix="sculta_stage2_"))
     try:
-        # Clone wrong-nebula/sculta strictly in /tmp (0% GPL in repo/output)
         res = subprocess.run(
             ["git", "clone", "--depth", "1", "https://github.com/wrong-nebula/sculta.git", str(tmp_sculta / "sculta")],
             capture_output=True,
@@ -518,7 +874,6 @@ def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
         if res.returncode != 0 or not sculta_dir.exists():
             raise RuntimeError(f"Failed to clone wrong-nebula/sculta: {res.stderr[:200]}")
 
-        # Install three inside /tmp/sculta_stage2_/sculta so GLTFExporter runs natively
         npm_res = subprocess.run(
             ["npm", "install", "--no-audit", "--no-fund", "three"],
             cwd=str(sculta_dir),
@@ -542,27 +897,27 @@ def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
         if run_res.returncode != 0:
             raise RuntimeError(f"Sculta generator failed: {run_res.stderr[:300]}")
     finally:
-        # Strict GPL cleanup: delete /tmp/sculta_stage2_ completely
         shutil.rmtree(tmp_sculta, ignore_errors=True)
 
-    wheels_list, boosters_list, props_list = [], [], []
-    for p in sorted((stage2_dir / "models" / "garage_parts" / "wheels").glob("*.glb")):
-        info = inspect_glb(p)
-        if info["size_kb"] > 195.0:
-            optimize_glb_mobile(p, p, target_max_kb=195.0, max_tris=6000)
+    def _collect(folder: Path, max_kb: float = 245.0, max_tris: int = 2000) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for p in sorted(folder.glob("*.glb")):
             info = inspect_glb(p)
-        wheels_list.append({"name": p.stem, "file": str(p.relative_to(stage2_dir)), "size_kb": info["size_kb"], "tris": info["triangles"]})
+            if info["size_kb"] > max_kb or info["triangles"] > max_tris:
+                optimize_glb_mobile(p, p, target_max_kb=max_kb, max_tris=max_tris, min_tex_px=512)
+                info = inspect_glb(p)
+            out.append({
+                "name": p.stem,
+                "file": str(p.relative_to(stage2_dir)),
+                "size_kb": info["size_kb"],
+                "tris": info["triangles"],
+            })
+        return out
 
-    for p in sorted((stage2_dir / "models" / "garage_parts" / "boosters").glob("*.glb")):
-        info = inspect_glb(p)
-        if info["size_kb"] > 195.0:
-            optimize_glb_mobile(p, p, target_max_kb=195.0, max_tris=6000)
-            info = inspect_glb(p)
-        boosters_list.append({"name": p.stem, "file": str(p.relative_to(stage2_dir)), "size_kb": info["size_kb"], "tris": info["triangles"]})
-
-    for p in sorted((stage2_dir / "models" / "props").glob("*.glb")):
-        info = inspect_glb(p)
-        props_list.append({"name": p.stem, "file": str(p.relative_to(stage2_dir)), "size_kb": info["size_kb"], "tris": info["triangles"]})
+    parts_list = _collect(stage2_dir / "models" / "parts", max_kb=245.0, max_tris=1800)
+    props_list = _collect(stage2_dir / "models" / "props", max_kb=245.0, max_tris=2000)
+    env_props_list = _collect(stage2_dir / "models" / "props" / "env", max_kb=245.0, max_tris=2000)
+    pickups_list = _collect(stage2_dir / "models" / "pickups", max_kb=195.0, max_tris=2000)
 
     ramp_check = _verify_ramp_angle_and_vlm(
         stage2_dir / "models" / "props" / "prop_jump_ramp.glb",
@@ -572,11 +927,12 @@ def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
         raise RuntimeError(f"Jump ramp failed 30-deg angle check: {ramp_check}")
 
     return {
-        "wheels": wheels_list,
-        "boosters": boosters_list,
+        "parts": parts_list,
         "props": props_list,
+        "env_props": env_props_list,
+        "pickups": pickups_list,
         "ramp_check": ramp_check,
-        "sculta_tmp_cleaned": True,
+        "sculta_tmp_cleaned": not tmp_sculta.exists(),
     }
 
 
@@ -586,13 +942,17 @@ def write_track_biomes_1000(stage2_dir: Path) -> Path:
     for lvl in range(1, 1001):
         biome = biome_ids[(lvl - 1) % len(biome_ids)]
         is_boss = (lvl % 10 == 0)
+        is_mini_boss = (lvl % 5 == 0) and not is_boss
         tier = min(4, 1 + (lvl - 1) // 250)
+        rec_pr = int(120 + (lvl - 1) * 3.8 + (45 if is_boss else (20 if is_mini_boss else 0)))
         levels.append({
             "level": lvl,
             "seed": 100000 + lvl * 7919,
             "biome": biome,
             "is_boss_race": is_boss,
+            "is_mini_boss": is_mini_boss,
             "recommended_tier": tier,
+            "recommended_pr": rec_pr,
             "track_length_m": min(2400, 750 + lvl * 2 + (300 if is_boss else 0)),
             "curvature": round(min(0.88, 0.22 + (lvl % 25) * 0.025 + (0.12 if is_boss else 0.0)), 3),
             "ramps": 2 + (lvl % 4),
@@ -602,7 +962,7 @@ def write_track_biomes_1000(stage2_dir: Path) -> Path:
             "reward_coins": 250 + lvl * 15 + (1000 if is_boss else 0),
         })
     payload = {
-        "schema": "sk_track_biomes_1000_v1",
+        "schema": "sk_track_biomes_1000_v2",
         "total_levels": len(levels),
         "biomes": biome_ids,
         "garage_biome": "garage_showroom",
@@ -621,48 +981,24 @@ def write_graphics_presets(stage2_dir: Path) -> Path:
         "default_preset": "Balanced",
         "presets": {
             "Smooth": {
-                "resolution_scale": 0.70,
-                "shadow_atlas_size": 512,
-                "directional_shadow_enabled": False,
-                "clearcoat_enabled": False,
-                "reflection_probes": False,
-                "msaa_3d": 0,
-                "max_particles": 40,
-                "view_distance_m": 160,
-                "target_fps": 60,
+                "resolution_scale": 0.70, "shadow_atlas_size": 512, "directional_shadow_enabled": False,
+                "clearcoat_enabled": False, "reflection_probes": False, "msaa_3d": 0,
+                "max_particles": 40, "view_distance_m": 160, "target_fps": 60,
             },
             "Balanced": {
-                "resolution_scale": 0.85,
-                "shadow_atlas_size": 1024,
-                "directional_shadow_enabled": True,
-                "clearcoat_enabled": True,
-                "reflection_probes": False,
-                "msaa_3d": 2,
-                "max_particles": 90,
-                "view_distance_m": 240,
-                "target_fps": 60,
+                "resolution_scale": 0.85, "shadow_atlas_size": 1024, "directional_shadow_enabled": True,
+                "clearcoat_enabled": True, "reflection_probes": False, "msaa_3d": 2,
+                "max_particles": 90, "view_distance_m": 240, "target_fps": 60,
             },
             "Ultra": {
-                "resolution_scale": 1.00,
-                "shadow_atlas_size": 2048,
-                "directional_shadow_enabled": True,
-                "clearcoat_enabled": True,
-                "reflection_probes": True,
-                "msaa_3d": 4,
-                "max_particles": 160,
-                "view_distance_m": 340,
-                "target_fps": 60,
+                "resolution_scale": 1.00, "shadow_atlas_size": 2048, "directional_shadow_enabled": True,
+                "clearcoat_enabled": True, "reflection_probes": True, "msaa_3d": 4,
+                "max_particles": 160, "view_distance_m": 340, "target_fps": 60,
             },
             "Extreme": {
-                "resolution_scale": 1.15,
-                "shadow_atlas_size": 4096,
-                "directional_shadow_enabled": True,
-                "clearcoat_enabled": True,
-                "reflection_probes": True,
-                "msaa_3d": 4,
-                "max_particles": 260,
-                "view_distance_m": 480,
-                "target_fps": 60,
+                "resolution_scale": 1.15, "shadow_atlas_size": 4096, "directional_shadow_enabled": True,
+                "clearcoat_enabled": True, "reflection_probes": True, "msaa_3d": 4,
+                "max_particles": 260, "view_distance_m": 480, "target_fps": 60,
             },
         },
     }
@@ -679,7 +1015,7 @@ def build_biomes_and_props(stage2_dir: Path) -> Dict[str, Any]:
         biomes_info.append(b)
         print(f"  [Biome OK] {b['id']} -> {len(b['files'])} files", flush=True)
 
-    print("[Sculta] Generating 6 Wheels + 4 Spoilers/Boosters + 7 Track/Garage Props in /tmp...", flush=True)
+    print("[Sculta] Generating 4 Spoilers + 3 Boosters + 7 Track Props + 7 Roadside Env Props + 4 Pickups in /tmp...", flush=True)
     sculta_info = _run_sculta_parts_and_props(stage2_dir)
 
     write_track_biomes_1000(stage2_dir)
@@ -687,10 +1023,12 @@ def build_biomes_and_props(stage2_dir: Path) -> Dict[str, Any]:
 
     return {
         "biomes": biomes_info,
-        "wheels": sculta_info["wheels"],
-        "boosters": sculta_info["boosters"],
+        "parts": sculta_info["parts"],
         "props": sculta_info["props"],
+        "env_props": sculta_info["env_props"],
+        "pickups": sculta_info["pickups"],
         "ramp_check": sculta_info["ramp_check"],
+        "sculta_tmp_cleaned": sculta_info["sculta_tmp_cleaned"],
         "track_biomes_1000": "track_biomes_1000.json",
         "graphics_presets": "graphics_presets.json",
     }

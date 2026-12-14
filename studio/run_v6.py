@@ -14,6 +14,7 @@ from typing import Any
 from studio.router import StudioRouterV6
 from studio.skills_router import SkillsRouterV6
 from studio.stage1_extractor import run_stage1
+from studio.stage1_video_study import run_stage1_video_study
 from studio.stage2_assets import run_stage2
 from studio.stage3_godot_dsh import run_stage3
 from studio.stage4_walkthrough_qa import run_stage4
@@ -289,10 +290,16 @@ def main() -> int:
         print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0 if rep["status"] == "PASS" else 1
 
+    if args.stage == "stage1_video_study":
+        rep_a = run_stage1_video_study(game_id=args.game_id, ref_package=args.ref_package, upload_hf=True)
+        return 0 if rep_a.get("status") == "PASS" else 1
+
     if args.stage == "stage2":
-        rep = run_stage2(args.game_id, None, OUT_DIR, upload_hf=True)
-        print(json.dumps(rep, indent=2, ensure_ascii=False))
-        return 0 if rep["status"] == "PASS" else 1
+        rep_a = run_stage1_video_study(game_id=args.game_id, ref_package=args.ref_package, upload_hf=True)
+        if rep_a.get("status") != "PASS":
+            return 1
+        rep_b = run_stage2(game_id=args.game_id, genre=args.genre)
+        return 0 if rep_b.get("status") == "PASS" else 1
 
     if args.stage == "stage3":
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"

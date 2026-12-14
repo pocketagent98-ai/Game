@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SK Game Studio v6.0 — Cached Runner Bootstrap (Stage 1 & Stage 2 Fast-Paths + Full Godot 4.8/Sculta/MCP Runner)
+# SK Game Studio v6.0 — Cached Runner Bootstrap (Stage 1 Fast-Path + Full Godot 4.8/Sculta/MCP Runner)
 set -euo pipefail
 
 CACHE_ROOT="${HOME}/.cache/sk_studio_v6"
@@ -57,33 +57,42 @@ if [ "${IS_STAGE1_ONLY}" -eq 1 ]; then
   exit $?
 fi
 
-# Fast-path for Stage 2 only (Real CC0 Cars + 1K PBR/HDRI + Real Sculta CLI + VLM Gate + Lyria BGM; no Godot/APK build)
+# Fast-path for Part A (stage1_video_study) + Part B (stage2); no Godot/APK build
 IS_STAGE2_ONLY=0
 for ((i=1; i<=$#; i++)); do
   arg="${!i}"
   if [ "${arg}" = "--stage" ]; then
     next_i=$((i+1))
-    if [ "${next_i}" -le $# ] && [ "${!next_i}" = "stage2" ]; then
+    if [ "${next_i}" -le $# ] && { [ "${!next_i}" = "stage2" ] || [ "${!next_i}" = "stage1_video_study" ]; }; then
       IS_STAGE2_ONLY=1
     fi
-  elif [ "${arg}" = "--stage=stage2" ]; then
+  elif [ "${arg}" = "--stage=stage2" ] || [ "${arg}" = "--stage=stage1_video_study" ]; then
     IS_STAGE2_ONLY=1
   fi
 done
 
 if [ "${IS_STAGE2_ONLY}" -eq 1 ]; then
   cleanup_stage2() {
-    rm -rf /tmp/sk_v6_sculta_* /tmp/sk_stage2_dl_* /tmp/sculta_src
-    if ls -d /tmp/sk_v6_sculta_* /tmp/sk_stage2_dl_* >/dev/null 2>&1; then
-      echo "[Stage2 Cleanup] ERROR: /tmp stage2 temp directories still exist!" >&2
+    rm -rf /tmp/sk_video_ref /tmp/sculta_stage2_* /tmp/sk_v6_sculta_* /tmp/sk_stage2_dl_* /tmp/sculta_src /tmp/sf_raw_cars_* /tmp/sf_wheels_* /tmp/stage2_*
+    if ls -d /tmp/sk_video_ref /tmp/sculta_stage2_* /tmp/sk_v6_sculta_* /tmp/sk_stage2_dl_* >/dev/null 2>&1; then
+      echo "[Stage2 Cleanup] ERROR: /tmp stage2/video temp directories still exist!" >&2
     else
-      echo "[Stage2 Cleanup] VERIFIED: /tmp sculta & download temp folders permanently deleted."
+      echo "[Stage2 Cleanup] VERIFIED: /tmp/sk_video_ref, sculta & stage2 temp folders permanently deleted."
     fi
   }
   trap cleanup_stage2 EXIT
-  if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+  if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true update -qq
-    sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends ffmpeg curl unzip >/dev/null
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends ffmpeg curl unzip jq >/dev/null
+  fi
+  if [ ! -x "${CACHE_ROOT}/bin/apkeep" ] && ! command -v apkeep >/dev/null 2>&1; then
+    APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest"       | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
+    if [ -n "${APKEEP_URL}" ]; then
+      curl -fsSL -L "${APKEEP_URL}" -o /tmp/apkeep_bin && chmod +x /tmp/apkeep_bin && mv /tmp/apkeep_bin "${CACHE_ROOT}/bin/apkeep" || true
+    fi
+  fi
+  if ! command -v yt-dlp >/dev/null 2>&1; then
+    python3 -m pip install -q --upgrade yt-dlp || true
   fi
   SCULTA_BIN="${CACHE_ROOT}/sculta/sculta"
   if [ -x "${SCULTA_BIN}" ]; then
@@ -95,7 +104,7 @@ exec npx -y sculta-3d "$@"
 WASM_EOF
     chmod +x "${CACHE_ROOT}/bin/sculta"
   fi
-  echo "[v6-entry] Stage 2 tools: sculta=$(command -v sculta || echo missing) | ffmpeg=$(command -v ffmpeg || echo missing)"
+  echo "[v6-entry] PartA+Stage2 tools: ffmpeg=$(command -v ffmpeg || echo missing) | yt-dlp=$(command -v yt-dlp || echo missing) | apkeep=$(command -v apkeep || echo missing) | sculta=$(command -v sculta || echo missing)"
   "$@"
   exit $?
 fi
@@ -207,6 +216,7 @@ if [ ! -d "${SKILLS_DIR}/skills/godot" ]; then
   git clone --depth 1 https://github.com/gamedev-skills/awesome-gamedev-agent-skills.git "${SKILLS_DIR}" || true
 fi
 if [ -d "${SKILLS_DIR}/skills" ]; then
+  # Strict Godot-only filter: strip Unity, Unreal, Roblox, Web, Ebitengine, C#
   rm -rf \
     "${SKILLS_DIR}/skills/unity" \
     "${SKILLS_DIR}/skills/unreal" \
