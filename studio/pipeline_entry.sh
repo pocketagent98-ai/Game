@@ -1,10 +1,61 @@
 #!/usr/bin/env bash
-# SK Game Studio v6.0 — Cached Runner Bootstrap (Xvfb, PulseAudio, Godot 4.8, Sculta, Godot MCP, Godot-only Skills, Specialist Roles)
+# SK Game Studio v6.0 — Cached Runner Bootstrap (Stage 1 Fast-Path + Full Godot 4.8/Sculta/MCP Runner)
 set -euo pipefail
 
 CACHE_ROOT="${HOME}/.cache/sk_studio_v6"
 mkdir -p "${CACHE_ROOT}/godot" "${CACHE_ROOT}/sculta" "${CACHE_ROOT}/mcp" "${CACHE_ROOT}/bin" "${CACHE_ROOT}/skills" "${CACHE_ROOT}/roles_upstream"
-export PATH="${CACHE_ROOT}/bin:${CACHE_ROOT}/godot:${CACHE_ROOT}/sculta:${HOME}/.cargo/bin:${PATH}"
+export PATH="${CACHE_ROOT}/bin:${CACHE_ROOT}/godot:${CACHE_ROOT}/sculta:${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+
+ensure_stage1_tools() {
+  echo "[v6-entry] Ensuring Stage 1 real APK inspection tools (apktool + apkeep)..."
+  if ! command -v apktool >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true update -qq
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+      apktool curl jq unzip >/dev/null
+  fi
+  if [ ! -x "${CACHE_ROOT}/bin/apkeep" ] && ! command -v apkeep >/dev/null 2>&1; then
+    APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest" \
+      | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
+    if [ -n "${APKEEP_URL}" ]; then
+      curl -fsSL -L "${APKEEP_URL}" -o /tmp/apkeep_bin
+      chmod +x /tmp/apkeep_bin
+      mv /tmp/apkeep_bin "${CACHE_ROOT}/bin/apkeep"
+      echo "[v6-entry] Installed apkeep -> ${CACHE_ROOT}/bin/apkeep"
+    else
+      echo "[v6-entry] WARNING: Could not resolve apkeep release URL; APKPure direct curl will be used."
+    fi
+  fi
+  echo "[v6-entry] Stage 1 tools: apktool=$(command -v apktool || echo missing) | apkeep=$(command -v apkeep || echo missing)"
+}
+
+# Fast-path for Stage 1 only (Real APK/Replica research & Cleanroom Blueprint; no Godot/APK build)
+IS_STAGE1_ONLY=0
+for ((i=1; i<=$#; i++)); do
+  arg="${!i}"
+  if [ "${arg}" = "--stage" ]; then
+    next_i=$((i+1))
+    if [ "${next_i}" -le $# ] && [ "${!next_i}" = "stage1" ]; then
+      IS_STAGE1_ONLY=1
+    fi
+  elif [ "${arg}" = "--stage=stage1" ]; then
+    IS_STAGE1_ONLY=1
+  fi
+done
+
+if [ "${IS_STAGE1_ONLY}" -eq 1 ]; then
+  cleanup_stage1() {
+    rm -rf /tmp/sk_stage1_ref /tmp/ephemeral_re /tmp/apkeep_bin
+    if [ -e /tmp/sk_stage1_ref ]; then
+      echo "[Stage1 Cleanup] ERROR: /tmp/sk_stage1_ref still exists!" >&2
+    else
+      echo "[Stage1 Cleanup] VERIFIED: /tmp/sk_stage1_ref permanently deleted."
+    fi
+  }
+  trap cleanup_stage1 EXIT
+  ensure_stage1_tools
+  "$@"
+  exit $?
+fi
 
 echo "[v6-entry] 1/6 Ensuring system packages (Xvfb, PulseAudio, FFmpeg, GL libs)..."
 if ! command -v xvfb-run >/dev/null 2>&1 || ! command -v pulseaudio >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
@@ -13,6 +64,7 @@ if ! command -v xvfb-run >/dev/null 2>&1 || ! command -v pulseaudio >/dev/null 2
     xvfb pulseaudio pulseaudio-utils ffmpeg libgl1 libglu1-mesa libfontconfig1 \
     libxcursor1 libxinerama1 libxrandr2 libxi6 unzip curl jq git >/dev/null
 fi
+ensure_stage1_tools
 
 echo "[v6-entry] 2/6 Ensuring cached Godot 4.8 + Android Export Templates..."
 GODOT_BIN="${CACHE_ROOT}/godot/godot48"
