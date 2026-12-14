@@ -69,9 +69,9 @@ def _write_credits_and_licenses(
     lines += [
         "",
         "## 3. Garage Parts & Track Props (Generated via Sculta in /tmp, Output Original GLB — 0% GPL)",
-        f"- 6 Sport Wheels/Rims (`models/garage_parts/wheels/`)",
-        f"- 4 Rear Spoilers & Nitro Boosters (`models/garage_parts/boosters/`)",
-        f"- 7 Track & Garage Props (`models/props/`)",
+        "- 6 Sport Wheels/Rims (`models/garage_parts/wheels/`)",
+        "- 4 Rear Spoilers & Nitro Boosters (`models/garage_parts/boosters/`)",
+        "- 7 Track & Garage Props (`models/props/`)",
         "",
         "## 4. Background Music (3 Distinct CC0-1.0 Tracks)",
     ]
@@ -130,7 +130,14 @@ def _upload_stage2_to_hf(stage2_dir: Path, game_id: str) -> str:
     return f"https://huggingface.co/datasets/{HF_DATASET_REPO}/tree/main/{path_in_repo}"
 
 
-def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", **kwargs: Any) -> Dict[str, Any]:
+def run_stage2(
+    game_id: str = "race_master_original",
+    blueprint: Any = None,
+    out_dir: Any = None,
+    upload_hf: bool = True,
+    genre: str = "racing_3d",
+    **kwargs: Any,
+) -> Dict[str, Any]:
     work_root = Path(tempfile.mkdtemp(prefix=f"stage2_{game_id}_"))
     try:
         print(f"=== STAGE 2 PRODUCTION BUILD START: {game_id} ({genre}) ===", flush=True)
@@ -167,8 +174,17 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
         }
         (work_root / "stage2_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        hf_url = _upload_stage2_to_hf(work_root, game_id)
-        manifest["hf_vault_url"] = hf_url
+        if upload_hf:
+            hf_url = _upload_stage2_to_hf(work_root, game_id)
+            manifest["hf_vault_url"] = hf_url
+            (work_root / "stage2_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        else:
+            hf_url = "(upload_hf=False)"
+
+        if out_dir is not None:
+            dest_manifest_dir = Path(out_dir) / "stage2" / game_id
+            dest_manifest_dir.mkdir(parents=True, exist_ok=True)
+            (dest_manifest_dir / "stage2_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
         # Print structured proof block for GitHub Actions logs
         print("=== STAGE 2 PROOF SUMMARY ===", flush=True)
