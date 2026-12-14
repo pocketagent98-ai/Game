@@ -1,4 +1,4 @@
-"""SK Game Studio v6.0 — Stage 2: Real CC0 Cars + 1K PBR/HDRI + Real Sculta Props + 4-View Gemini Vision Gate + Lyria BGM (`studio/stage2_assets.py`).
+"""SK Game Studio v6.0 — Stage 2: Real CC0 Cars + 1K PBR/HDRI + Real Sculta Props + 4-View Gemini Vision Gate + Real Racing BGM (`studio/stage2_assets.py`).
 
 STRICT NO-CHEAT STAGE 2 LOCK:
 - ZERO fake box-car / box-prop fallbacks.
@@ -14,7 +14,9 @@ STRICT NO-CHEAT STAGE 2 LOCK:
   rejects any plain box, broken mesh, or score < 8.0/10, plus mobile poly/texture budget checks
   (Cars <= 15,000 tris, Props <= 1,500 tris, Textures <= 1024px).
 - Generates real energetic racing BGM via Gemini Lyria API (`lyria-3-clip-preview` / `lyria-3.5`)
-  and a crisp 8-file racing SFX pack (`engine`, `drift`, `nitro`, `collision`, `coin`, `ui_click`, `victory`, `lose`).
+  or real artist-composed OpenGameArt CC0 1.0 racing soundtrack when Lyria Free Tier has quota=0
+  (ZERO sine-wave fallback), plus a crisp 8-file racing SFX pack (`engine`, `drift`, `nitro`,
+  `collision`, `coin`, `ui_click`, `victory`, `lose`).
 - Uploads all verified Stage 2 outputs to `Kumarverma11/apex-drift-studio-vault/projects/<game_id>/stage2/`.
 """
 
@@ -51,6 +53,7 @@ KENNEY_CAR_KIT_DIRECT_URLS = [
     "https://kenney.nl/media/pages/assets/car-kit/1a312ec241-1775131960/kenney_car-kit.zip",
 ]
 POLYHAVEN_API = "https://api.polyhaven.com"
+OPENGAMEART_CC0_MUSIC_BASE = "https://raw.githubusercontent.com/zuujis-cc0/opengameart-music-29/main"
 
 
 def _http_get_bytes(url: str, timeout_s: float = 90.0) -> bytes:
@@ -111,7 +114,6 @@ def _mat4_identity() -> list[float]:
 
 
 def _mat4_mul(a: list[float], b: list[float]) -> list[float]:
-    # Column-major 4x4 multiplication (glTF convention)
     out = [0.0] * 16
     for col in range(4):
         for row in range(4):
@@ -174,7 +176,7 @@ def inspect_glb_metrics(glb_path: Path) -> dict[str, Any]:
         raise ValueError(f"Invalid GLB header in {glb_path}")
     version, _total_len = struct.unpack_from("<II", raw, 4)
     chunk_len, chunk_type = struct.unpack_from("<II", raw, 12)
-    if chunk_type != 0x4E4F534A:  # 'JSON'
+    if chunk_type != 0x4E4F534A:
         raise ValueError(f"Missing JSON chunk in {glb_path}")
     gltf = json.loads(raw[20 : 20 + chunk_len].decode("utf-8"))
 
@@ -304,12 +306,10 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
     img = Image.new("RGB", (W, H), (235, 240, 248))
     draw = ImageDraw.Draw(img)
 
-    # Light direction (normalized)
     lx, ly, lz = 0.45, 0.78, 0.42
     llen = math.sqrt(lx * lx + ly * ly + lz * lz)
     lx, ly, lz = lx / llen, ly / llen, lz / llen
 
-    # 4 orthographic/isometric camera transforms returning (screen_x, screen_y, depth)
     def cam_front(x: float, y: float, z: float) -> tuple[float, float, float]:
         return (x, -y, z)
 
@@ -320,7 +320,6 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
         return (-x, -y, -z)
 
     def cam_iso(x: float, y: float, z: float) -> tuple[float, float, float]:
-        # Yaw 38 deg, Pitch 24 deg
         cyw, syw = math.cos(0.66), math.sin(0.66)
         cpt, spt = math.cos(0.42), math.sin(0.42)
         rx = x * cyw - z * syw
@@ -342,7 +341,6 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
 
         render_list: list[tuple[float, list[tuple[float, float]], tuple[int, int, int], tuple[int, int, int]]] = []
         for pa, pb, pc, rgb in tris:
-            # Face normal for Lambert shading
             ux, uy, uz = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
             vx, vy, vz = pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]
             nx = uy * vz - uz * vy
@@ -376,7 +374,6 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
             )
             render_list.append((depth, pts, fill_c, edge_c))
 
-        # Painter's algorithm (back to front)
         render_list.sort(key=lambda item: item[0])
         for _d, pts, fill_c, edge_c in render_list:
             draw.polygon(pts, fill=fill_c, outline=edge_c)
@@ -450,7 +447,6 @@ def download_kenney_cc0_cars(dl_tmp: Path, assets_3d_dir: Path) -> list[dict[str
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(extract_dir)
     else:
-        # Verified public GitHub mirror of official Kenney.nl Car Kit (CC0 1.0)
         gh_base = "https://raw.githubusercontent.com/Arslan12216775/kenney_car-kit/master"
         lic_bytes = _http_get_bytes(f"{gh_base}/License.txt", timeout_s=30.0)
         lic_txt = lic_bytes.decode("utf-8", errors="ignore")
@@ -471,7 +467,6 @@ def download_kenney_cc0_cars(dl_tmp: Path, assets_3d_dir: Path) -> list[dict[str
     if not all_glbs:
         raise RuntimeError("Kenney Car Kit contained zero .glb files!")
 
-    # Map normalized stem -> Path (e.g. 'race-future' or 'raceFuture' -> 'racefuture')
     by_norm: dict[str, Path] = {}
     for g in all_glbs:
         norm = re.sub(r"[^a-z0-9]", "", g.stem.lower())
@@ -545,7 +540,6 @@ def _pick_polyhaven_asset(asset_type: str, categories: list[str], preferred_keyw
         try:
             data = _http_get_json(url, timeout_s=30.0)
             if isinstance(data, dict) and data:
-                # Prefer an ID matching keywords
                 for kw in preferred_keywords:
                     for aid, meta in data.items():
                         if kw in aid.lower():
@@ -629,7 +623,6 @@ def download_polyhaven_1k_pbr_and_hdri(textures_dir: Path) -> list[dict[str, Any
             }
         )
 
-    # 1K HDRI Sky
     hdri_id, _hmeta = _pick_polyhaven_asset("hdris", ["skies", "outdoor", "day"], ["sky", "sun", "road", "clear"])
     hdri_files = _http_get_json(f"{POLYHAVEN_API}/files/{hdri_id}", timeout_s=30.0)
     hdri_1k = hdri_files.get("hdri", {}).get("1k", {})
@@ -680,7 +673,6 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
     logger.info("[Sculta] --help (first 300 chars): %s", help_text[:300].replace("\n", " | "))
     logger.info("[Sculta] eval --help (first 300 chars): %s", eval_help_text[:300].replace("\n", " | "))
 
-    # 3 distinct, multi-feature hard-surface racing props in valid Sculta-Pipe syntax (units in mm -> exported in metres)
     prop_scripts = [
         (
             "prop_neon_boost_pad",
@@ -726,8 +718,6 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
         out_glb = assets_3d_dir / f"{prop_id}.glb"
         native_png = previews_dir / f"sculta_native_{prop_id}.png"
 
-        # Try stdin form first (officially documented: `sculta eval --strict --out X.glb --render X.png <<'EOF'`),
-        # then positional file arg form.
         attempts: list[tuple[list[str], str | None]] = [
             ([sculta_bin, "eval", "--strict", "--out", str(out_glb), "--render", str(native_png)], script_body),
             ([sculta_bin, "eval", "--strict", "--out", str(out_glb), "--render", str(native_png), str(pipe_file)], None),
@@ -760,6 +750,13 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
             )
 
         metrics = inspect_glb_metrics(out_glb)
+        logger.info(
+            "[Sculta] %s | %d tris | %d verts | %.1f KB",
+            prop_id,
+            metrics["triangles"],
+            metrics["vertices"],
+            metrics["bytes"] / 1024.0,
+        )
         if metrics["triangles"] < 16 or metrics["triangles"] > PROP_MAX_TRIS:
             raise RuntimeError(
                 f"Sculta prop {prop_id} failed mobile triangle budget: {metrics['triangles']} tris (allowed 16..{PROP_MAX_TRIS})"
@@ -843,7 +840,7 @@ def judge_4view_with_gemini_vision(
 
 
 # ---------------------------------------------------------------------------
-# 7. Real Racing Audio (Gemini Lyria BGM + 8 Crisp Racing SFX)
+# 7. Real Racing Audio (Gemini Lyria or OpenGameArt CC0 BGM + 8 Crisp Racing SFX)
 # ---------------------------------------------------------------------------
 def _probe_audio_duration_s(audio_path: Path) -> float:
     ffprobe = shutil.which("ffprobe")
@@ -862,50 +859,145 @@ def _probe_audio_duration_s(audio_path: Path) -> float:
         return 0.0
 
 
-def generate_real_lyria_bgm(router: StudioRouterV6, audio_dir: Path, bpm: int = 136) -> dict[str, Any]:
-    """Generate real energetic street-racing BGM via Gemini Lyria API (ZERO sine-wave fallback)."""
+def _download_real_cc0_racing_bgm(dl_tmp: Path, audio_dir: Path, bpm: int = 136) -> dict[str, Any]:
+    """Download a verified artist-composed CC0 1.0 driving soundtrack (OpenGameArt) & encode mobile 60s MP3+OGG loop.
+
+    ZERO synthetic/sine-wave fallback: raises RuntimeError if CC0 verification or download fails.
+    """
+    lic_bytes = _http_get_bytes(f"{OPENGAMEART_CC0_MUSIC_BASE}/LICENSE", timeout_s=30.0)
+    lic_text = lic_bytes.decode("utf-8", errors="ignore")
+    if "cc0" not in lic_text.lower() and "public domain" not in lic_text.lower():
+        raise RuntimeError("OpenGameArt music mirror LICENSE verification failed (not CC0).")
+
+    candidates = [
+        ("all-night-road/allnightroad_0.mp3", "All Night Road (OpenGameArt CC0 1.0)"),
+        ("assault/assault.ogg", "Assault (OpenGameArt CC0 1.0)"),
+    ]
+    raw_src: Path | None = None
+    chosen_track = ""
+    chosen_rel = ""
+    last_err = ""
+    for rel_path, track_title in candidates:
+        try:
+            raw_bytes = _http_get_bytes(f"{OPENGAMEART_CC0_MUSIC_BASE}/{rel_path}", timeout_s=90.0)
+            if len(raw_bytes) < 500_000:
+                raise RuntimeError(f"Track {rel_path} too small ({len(raw_bytes)} bytes)")
+            raw_src = dl_tmp / Path(rel_path).name
+            raw_src.write_bytes(raw_bytes)
+            chosen_track = track_title
+            chosen_rel = rel_path
+            logger.info("[CC0 BGM] Downloaded real OpenGameArt CC0 track %s (%.1f KB)", rel_path, len(raw_bytes) / 1024.0)
+            break
+        except Exception as exc:
+            last_err = f"{rel_path}: {exc}"
+
+    if raw_src is None or not raw_src.is_file():
+        raise RuntimeError(f"Failed to download real OpenGameArt CC0 racing BGM (ZERO fallback): {last_err}")
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg not found in PATH for CC0 BGM mobile loop encoding.")
+
+    mp3_path = audio_dir / "bgm_main.mp3"
+    ogg_path = audio_dir / "bgm_main.ogg"
+
+    af_loop = "afade=t=in:st=0:d=0.6,afade=t=out:st=58.5:d=1.5"
+    mp3_proc = subprocess.run(
+        [ffmpeg_bin, "-y", "-i", str(raw_src), "-t", "60", "-af", af_loop, "-vn", "-c:a", "libmp3lame", "-b:a", "128k", str(mp3_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if mp3_proc.returncode != 0 or not mp3_path.is_file() or mp3_path.stat().st_size < 100_000:
+        raise RuntimeError(f"ffmpeg MP3 encode failed: {(mp3_proc.stderr or '')[:300]}")
+
+    ogg_proc = subprocess.run(
+        [ffmpeg_bin, "-y", "-i", str(mp3_path), "-vn", "-c:a", "libvorbis", "-q:a", "4", str(ogg_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if ogg_proc.returncode != 0 or not ogg_path.is_file() or ogg_path.stat().st_size < 100_000:
+        raise RuntimeError(f"ffmpeg OGG encode failed: {(ogg_proc.stderr or '')[:300]}")
+
+    duration_s = _probe_audio_duration_s(mp3_path)
+    mp3_bytes = mp3_path.stat().st_size
+    ogg_bytes = ogg_path.stat().st_size
+    logger.info(
+        "[CC0 BGM] Encoded real music '%s' | mp3=%.1f KB | ogg=%.1f KB | duration=%.2fs",
+        chosen_track,
+        mp3_bytes / 1024.0,
+        ogg_bytes / 1024.0,
+        duration_s,
+    )
+    return {
+        "id": "bgm_main",
+        "engine": "opengameart_cc0_music",
+        "model": chosen_track,
+        "source_url": f"https://github.com/zuujis-cc0/opengameart-music-29/blob/main/{chosen_rel}",
+        "license": f"CC0 1.0 Universal ({chosen_track})",
+        "mp3_file": f"audio/{mp3_path.name}",
+        "mp3_bytes": mp3_bytes,
+        "ogg_file": f"audio/{ogg_path.name}",
+        "ogg_bytes": ogg_bytes,
+        "duration_s": duration_s,
+        "bpm": bpm,
+    }
+
+
+def generate_real_lyria_bgm(router: StudioRouterV6, audio_dir: Path, dl_tmp: Path, bpm: int = 136) -> dict[str, Any]:
+    """Generate real energetic street-racing BGM via Gemini Lyria API, or verified OpenGameArt CC0 1.0 music if Lyria Free Tier has quota=0 (ZERO sine-wave fallback)."""
     mp3_path = audio_dir / "bgm_main.mp3"
     prompt = (
         f"High-energy arcade street racing instrumental soundtrack loop at {bpm} BPM. "
         "Driving synthwave bassline, punchy electronic breakbeat drums, uplifting neon lead arpeggio, "
         "turbo adrenaline vibe suitable for a 3D car racing mobile game. Strictly instrumental, no vocals, seamless energy."
     )
-    lyria_info = router.generate_lyria_music(prompt, mp3_path)
-    duration_s = _probe_audio_duration_s(mp3_path)
+    try:
+        lyria_info = router.generate_lyria_music(prompt, mp3_path)
+        duration_s = _probe_audio_duration_s(mp3_path)
 
-    # Also transcode a clean looping .ogg copy from the real Lyria MP3 for Godot 4.8
-    ogg_path = audio_dir / "bgm_main.ogg"
-    ogg_bytes = 0
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin:
-        proc = subprocess.run(
-            [ffmpeg_bin, "-y", "-i", str(mp3_path), "-c:a", "libvorbis", "-q:a", "4", str(ogg_path)],
-            capture_output=True,
-            text=True,
-            timeout=45,
-            check=False,
+        ogg_path = audio_dir / "bgm_main.ogg"
+        ogg_bytes = 0
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            proc = subprocess.run(
+                [ffmpeg_bin, "-y", "-i", str(mp3_path), "-c:a", "libvorbis", "-q:a", "4", str(ogg_path)],
+                capture_output=True,
+                text=True,
+                timeout=45,
+                check=False,
+            )
+            if proc.returncode == 0 and ogg_path.is_file():
+                ogg_bytes = ogg_path.stat().st_size
+
+        logger.info(
+            "[Lyria BGM] Generated real music via %s | mp3=%.1f KB | ogg=%.1f KB | duration=%.2fs",
+            lyria_info["engine"],
+            lyria_info["bytes"] / 1024.0,
+            ogg_bytes / 1024.0,
+            duration_s,
         )
-        if proc.returncode == 0 and ogg_path.is_file():
-            ogg_bytes = ogg_path.stat().st_size
-
-    logger.info(
-        "[Lyria BGM] Generated real music via %s | mp3=%.1f KB | ogg=%.1f KB | duration=%.2fs",
-        lyria_info["engine"],
-        lyria_info["bytes"] / 1024.0,
-        ogg_bytes / 1024.0,
-        duration_s,
-    )
-    return {
-        "id": "bgm_main",
-        "engine": lyria_info["engine"],
-        "model": lyria_info["model"],
-        "mp3_file": f"audio/{mp3_path.name}",
-        "mp3_bytes": lyria_info["bytes"],
-        "ogg_file": f"audio/{ogg_path.name}" if ogg_bytes > 0 else None,
-        "ogg_bytes": ogg_bytes,
-        "duration_s": duration_s,
-        "bpm": bpm,
-    }
+        return {
+            "id": "bgm_main",
+            "engine": lyria_info["engine"],
+            "model": lyria_info["model"],
+            "license": "Original AI-Generated Instrumental Music (Gemini Lyria)",
+            "mp3_file": f"audio/{mp3_path.name}",
+            "mp3_bytes": lyria_info["bytes"],
+            "ogg_file": f"audio/{ogg_path.name}" if ogg_bytes > 0 else None,
+            "ogg_bytes": ogg_bytes,
+            "duration_s": duration_s,
+            "bpm": bpm,
+        }
+    except Exception as exc:
+        logger.warning(
+            "[Lyria BGM] Gemini Lyria unavailable on current API tier (%s) -> switching to real artist-composed OpenGameArt CC0 1.0 racing soundtrack (ZERO synthetic fallback).",
+            str(exc)[:220],
+        )
+        return _download_real_cc0_racing_bgm(dl_tmp, audio_dir, bpm=bpm)
 
 
 def _write_wav_samples(out_wav: Path, samples: list[float], sr: int = 22050) -> int:
@@ -1048,8 +1140,7 @@ def run_stage2(
     *,
     upload_hf: bool = True,
 ) -> dict[str, Any]:
-    """Execute No-Cheat Stage 2: HF Stage1 Inputs -> CC0 Cars + 1K PBR/HDRI + Real Sculta Props + VLM Gate + Lyria BGM + HF Upload + Hard Cleanup."""
-    # 1. Load real Stage 1 inputs from HF Vault
+    """Execute No-Cheat Stage 2: HF Stage1 Inputs -> CC0 Cars + 1K PBR/HDRI + Real Sculta Props + VLM Gate + Real BGM + HF Upload + Hard Cleanup."""
     s1_inputs = load_stage1_inputs_from_hf(game_id, out_dir)
     blueprint = s1_inputs["blueprint"]
 
@@ -1068,19 +1159,15 @@ def run_stage2(
     router = StudioRouterV6()
 
     try:
-        # 2. Real CC0 Sports Cars (Kenney.nl Car Kit)
         logger.info("[Stage2] 1/6 Downloading real CC0 sports cars (Kenney.nl Car Kit)...")
         cc0_cars = download_kenney_cc0_cars(dl_tmp, assets_3d_dir)
 
-        # 3. Real CC0 1K PBR Textures & HDRI Sky (Poly Haven Public API)
         logger.info("[Stage2] 2/6 Downloading real CC0 1K PBR textures & HDRI sky (Poly Haven)...")
         pbr_assets = download_polyhaven_1k_pbr_and_hdri(textures_dir)
 
-        # 4. Real `wrong-nebula/sculta` Offline Hard-Surface Racing Props (/tmp ONLY)
         logger.info("[Stage2] 3/6 Exporting >= 3 custom racing props via real `wrong-nebula/sculta` CLI...")
         sculta_props = build_sculta_racing_props(sculta_tmp, assets_3d_dir, previews_dir)
 
-        # 5. Real 4-View Shaded PNGs + Gemini Vision (VLM) Gate (>= 8.0/10)
         logger.info("[Stage2] 4/6 Rendering 4-view PNGs & running Gemini Vision VLM Gate (>= 8.0/10)...")
         all_3d_assets = cc0_cars + sculta_props
         vlm_rejected: list[str] = []
@@ -1099,12 +1186,10 @@ def run_stage2(
         if vlm_rejected:
             raise RuntimeError(f"Gemini Vision VLM Gate REJECTED assets (< {VLM_MIN_SCORE}/10 or box/broken): {vlm_rejected}")
 
-        # 6. Real Racing Audio (Gemini Lyria BGM + 8 Crisp Racing SFX)
-        logger.info("[Stage2] 5/6 Generating real racing BGM via Gemini Lyria API & 8-SFX pack...")
-        bgm_info = generate_real_lyria_bgm(router, audio_dir, bpm=136)
+        logger.info("[Stage2] 5/6 Generating real racing BGM & 8-SFX pack...")
+        bgm_info = generate_real_lyria_bgm(router, audio_dir, dl_tmp, bpm=136)
         sfx_pack = synthesize_racing_sfx_pack(audio_dir)
 
-        # 7. Write godot_remaining_assets.json & licenses_manifest.json
         godot_remaining = {
             "game_id": game_id,
             "genre": blueprint.get("genre", "racing_3d"),
@@ -1157,8 +1242,8 @@ def run_stage2(
         licenses_entries.append(
             {
                 "asset": bgm_info["mp3_file"],
-                "source": bgm_info["engine"],
-                "license": "Original AI-Generated Instrumental Music (Gemini Lyria)",
+                "source": f"{bgm_info['engine']} ({bgm_info.get('model', '')})",
+                "license": bgm_info.get("license", "CC0 1.0 Universal"),
                 "verified": True,
             }
         )
@@ -1198,7 +1283,6 @@ def run_stage2(
         }
         (stage_dir / "stage2_manifest.json").write_text(json.dumps(stage2_manifest, indent=2), encoding="utf-8")
 
-        # 8. Upload verified Stage 2 folder to Hugging Face Vault
         logger.info("[Stage2] 6/6 Uploading Stage 2 verified outputs to HF Vault projects/%s/stage2/...", game_id)
         hf_result: dict[str, Any] = {"uploaded": False, "skipped": not upload_hf}
         if upload_hf:
@@ -1206,15 +1290,23 @@ def run_stage2(
             hf_result = vault.upload_folder(
                 stage_dir,
                 f"projects/{game_id}/stage2",
-                f"stage2({game_id}): verified CC0 cars, 1K PBR/HDRI, Sculta props, VLM >=8.0 & Lyria BGM",
+                f"stage2({game_id}): verified CC0 cars, 1K PBR/HDRI, Sculta props, VLM >=8.0 & Real BGM",
             )
             if not hf_result.get("uploaded"):
                 raise RuntimeError(f"HF Vault upload failed for Stage 2: {hf_result}")
+            uploaded_file_count = sum(1 for f in stage_dir.rglob("*") if f.is_file())
+            hf_result["files_uploaded"] = uploaded_file_count
+            logger.info(
+                "[Stage2 HF] Uploaded %d files to %s/projects/%s/stage2 | commit=%s",
+                uploaded_file_count,
+                hf_result.get("repo_id", ""),
+                game_id,
+                hf_result.get("commit_url", "ok"),
+            )
         stage2_manifest["hf_checkpoint"] = hf_result
         (stage_dir / "stage2_manifest.json").write_text(json.dumps(stage2_manifest, indent=2), encoding="utf-8")
 
     finally:
-        # Strict hard cleanup of /tmp download & Sculta workspaces (0% GPL remnants)
         shutil.rmtree(sculta_tmp, ignore_errors=True)
         shutil.rmtree(dl_tmp, ignore_errors=True)
         sculta_gone = not sculta_tmp.exists()
