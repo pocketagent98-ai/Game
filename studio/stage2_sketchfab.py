@@ -29,6 +29,7 @@ from studio.stage2_glb_opt import optimize_glb_mobile, write_glb
 
 SKETCHFAB_API = "https://api.sketchfab.com/v3"
 
+# Approved non-duplicate carryover cars (re-downloaded & re-optimized at sharp >=512px)
 APPROVED_CARS = [
     {
         "uid": "3ab977050c334c13b6abb5de078b4957",
@@ -74,6 +75,7 @@ BANNED_KEYWORDS = {
     "helicopter", "train", "tractor", "ambulance", "police", "taxi", "pack", "collection", "set",
 }
 
+# Explicitly banned duplicate / retro-wrong-tier names from Run #20
 BANNED_TITLE_SUBSTRINGS = (
     "tiara gt",
     "coupe '33",
@@ -88,14 +90,23 @@ RETRO_YEAR_RE = re.compile(r"(?:'[3-9]\d\b|\b19[3-9]\d\b|classic|vintage|retro|o
 
 HYPERCAR_QUERIES = [
     "futuristic sports car",
+    "hypercar",
     "hypercar concept",
+    "sci fi car",
     "sci fi supercar",
     "modern supercar",
+    "supercar",
+    "concept car",
+    "cyberpunk car",
     "cyberpunk supercar",
     "aerodynamic concept car",
     "gt prototype race car",
     "electric hypercar",
     "futuristic racing car",
+    "exotic supercar",
+    "racing supercar",
+    "future sports car",
+    "prototype racing car",
 ]
 
 GENERAL_QUERIES = [
@@ -141,7 +152,7 @@ def _is_clean_unbranded_car(item: Dict[str, Any], require_modern: bool = False) 
     if require_modern and _is_retro_or_classic(name, tags):
         return False
     faces = int(item.get("faceCount") or 0)
-    if faces < 1800 or faces > 26000:
+    if faces < 1800 or faces > 125000:
         return False
     return True
 
@@ -174,6 +185,7 @@ def _gemini_vision_car_gate(
     title: str,
     require_modern_hyper: bool = False,
 ) -> Tuple[bool, float, str, bool]:
+    """Returns (passed, score, tier, is_modern_hypercar)."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY missing for Pre-Download Vision Filter")
@@ -344,10 +356,9 @@ def _search_candidates(
             params = {
                 "type": "models",
                 "q": q,
-                "categories": "cars-vehicles",
                 "downloadable": "true",
                 "licenses": lic_slug,
-                "max_face_count": 24000,
+                "max_face_count": 120000,
                 "min_face_count": 1800,
                 "sort_by": "-likeCount",
                 "count": 24,
@@ -391,6 +402,7 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
     selected_hyper: List[Dict[str, Any]] = []
     selected_other: List[Dict[str, Any]] = []
 
+    # Phase 1: Preserve 3 clean approved cars (Tier 1/2/3)
     print("[Sketchfab] Phase 1: Loading 3 approved carryover cars...", flush=True)
     for item in APPROVED_CARS:
         uid = item["uid"]
@@ -414,8 +426,9 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
         seen_uids.add(uid)
         seen_titles.add(_normalize_title_key(name))
 
+    # Phase 2: Strictly fetch 6+ brand-new MODERN aerodynamic Hypercars (VLM >= 8.8/10) for Tier 4
     print("[Sketchfab] Phase 2: Searching modern aerodynamic unbranded Hypercars (VLM >= 8.8/10)...", flush=True)
-    hyper_cands = _search_candidates(HYPERCAR_QUERIES, headers, seen_uids, seen_titles, require_modern=True, cap=65)
+    hyper_cands = _search_candidates(HYPERCAR_QUERIES, headers, seen_uids, seen_titles, require_modern=True, cap=140)
     print(f"[Sketchfab] Modern hypercar candidates: {len(hyper_cands)}", flush=True)
     for cand in hyper_cands:
         if len(selected_hyper) >= 7:
@@ -447,6 +460,7 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
     if len(selected_hyper) < 5:
         raise RuntimeError(f"Only {len(selected_hyper)}/5 modern Tier 4 hypercars passed VLM >= 8.8/10 (ZERO retro fallback).")
 
+    # Phase 3: Fill Tiers 1-3 (15 slots total across street/drift/supercar) with 0 duplicates
     print("[Sketchfab] Phase 3: Searching clean unbranded Street/Drift/Supercar candidates (VLM >= 8.5/10)...", flush=True)
     gen_cands = _search_candidates(GENERAL_QUERIES, headers, seen_uids, seen_titles, require_modern=False, cap=85)
     for cand in gen_cands:
@@ -478,14 +492,17 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
         })
         print(f"  [CAR PASS] {score:.1f}/10 | {meta.get('name')} ({lic_slug}) -> {tier}", flush=True)
 
+    # Phase 4: Download & optimize at sharp >= 512px (0.8-1.5 MB, <= 15,000 tris)
     tier_slots: Dict[str, List[Dict[str, Any]]] = {t: [] for t, _, _ in TIER_ORDER}
     final_cars: List[Dict[str, Any]] = []
     used_uids: set = set()
     tmp_raw_dir = Path(tempfile.mkdtemp(prefix="sf_raw_cars_"))
 
     try:
+        # First fill Tier 4 strictly with modern hypercars
         for car in selected_hyper:
             if len(tier_slots["tier4_hypercar"]) >= 5:
+                # Extra modern hypercars can boost tier3_supercar!
                 if len(tier_slots["tier3_supercar"]) >= 5:
                     break
                 assigned_tier = "tier3_supercar"
@@ -530,6 +547,7 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
                 flush=True,
             )
 
+        # Next fill Tiers 1, 2, 3
         for car in selected_other:
             if len(final_cars) >= target_count:
                 break
@@ -593,5 +611,6 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
             f"tier4_hypercar={len(tier_slots['tier4_hypercar'])}/5 (ZERO FALLBACK)."
         )
 
+    # Sort cleanly by tier & slot id
     final_cars.sort(key=lambda x: (x["tier"], x["id"]))
     return final_cars

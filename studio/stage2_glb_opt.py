@@ -186,12 +186,13 @@ def _reencode_glb_textures(
 def _try_gltf_transform_simplify(in_path: Path, out_path: Path, ratio: float) -> bool:
     if not shutil.which("npx"):
         return False
-    ratio_clamped = max(0.25, min(0.95, ratio))
+    ratio_clamped = max(0.10, min(0.95, ratio))
+    err_tol = "0.02" if ratio_clamped < 0.35 else "0.008"
     cmd = [
         "npx", "-y", "@gltf-transform/cli", "simplify",
         str(in_path), str(out_path),
         "--ratio", f"{ratio_clamped:.3f}",
-        "--error", "0.008",
+        "--error", err_tol,
     ]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=110)
@@ -239,6 +240,7 @@ def optimize_glb_mobile(
                     current = simplified
 
         gltf_json, bin_chunk = parse_glb(current)
+        # Strict sharp-texture ladder: NEVER drops below 512px!
         ladder = [
             (1024, 82),
             (1024, 78),
@@ -280,6 +282,9 @@ def optimize_glb_mobile(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# Lightweight Lambert-shaded 4-view GLB renderer (for Gemini Vision audits)
+# ---------------------------------------------------------------------------
 def _mat4_identity() -> List[float]:
     return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 

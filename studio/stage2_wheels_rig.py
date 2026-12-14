@@ -197,6 +197,7 @@ def _vlm_6_wheels_uniqueness_gate(grid_png: Path) -> Dict[str, Any]:
 
 
 def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Fetch 6 visually distinct real Alloy Wheels from Sketchfab API v3 + 4-view grid VLM audit."""
     token = os.environ.get("SKETCHFAB_API_TOKEN", "").strip()
     if not token:
         raise RuntimeError("SKETCHFAB_API_TOKEN missing for 6 Alloy Wheels")
@@ -253,6 +254,7 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, 
         time.sleep(0.35)
         if not ok:
             continue
+        # Encourage style diversity (max 2 per style_tag in pool)
         if seen_styles.get(style_tag, 0) >= 2 and len(approved_pool) < 8:
             continue
         meta = _sf_get(f"{SKETCHFAB_API}/models/{cand['uid']}", headers)
@@ -278,6 +280,7 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, 
     if len(approved_pool) < 6:
         raise RuntimeError(f"Only {len(approved_pool)}/6 real Sketchfab alloy wheels passed VLM (ZERO Sculta fallback).")
 
+    # Download & optimize all pool items to tmp, pick best 6 distinct
     tmp_dir = Path(tempfile.mkdtemp(prefix="sf_wheels_"))
     wheels_dir = stage2_dir / "models" / "wheels"
     wheels_dir.mkdir(parents=True, exist_ok=True)
@@ -293,8 +296,11 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, 
                 continue
             time.sleep(0.35)
             opt = optimize_glb_mobile(raw_glb, opt_glb, target_max_kb=245.0, max_tris=3500, min_tex_px=512)
-            if opt["opt_kb"] > 250.0 and opt["opt_tris"] > 1800:
-                opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=245.0, max_tris=2400, min_tex_px=512)
+            # Enforce <= 250 KB and <= 3,500 tris mobile wheel budget
+            if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
+                opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=240.0, max_tris=2400, min_tex_px=512)
+            if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
+                opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=235.0, max_tris=1800, min_tex_px=512)
             try:
                 p4 = tmp_dir / f"{item['uid']}_4view.png"
                 render_4view_glb_png(opt_glb, p4, item["name"], size=512)
@@ -312,6 +318,8 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, 
         if len(downloaded_pool) < 6:
             raise RuntimeError(f"Only {len(downloaded_pool)}/6 Sketchfab wheels downloaded & rendered cleanly.")
 
+        # Prioritize wheels strictly meeting <= 250 KB and <= 3500 tris
+        downloaded_pool.sort(key=lambda w: (0 if (w["size_kb"] <= 250.0 and w["tris"] <= 3500) else 1, w["size_kb"]))
         active_6 = downloaded_pool[:6]
         reserve = downloaded_pool[6:]
         grid_png = previews_dir / "wheels_6_uniqueness_grid.png"
@@ -368,6 +376,9 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, 
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# 20-Car Normalization (length ~4.4m, y=0 grounded, -Z forward) & Rig Audit
+# ---------------------------------------------------------------------------
 def _compute_world_bounds_and_nodes(glb_path: Path) -> Dict[str, Any]:
     gltf, bin_data = parse_glb(glb_path)
     nodes = gltf.get("nodes", [])
@@ -400,6 +411,7 @@ def _compute_world_bounds_and_nodes(glb_path: Path) -> Dict[str, Any]:
                 if pos_acc is None or pos_acc >= len(accessors):
                     continue
                 acc = accessors[pos_acc]
+                # Fast exact bounds via accessor min/max corners transformed by world matrix, fallback to vertices
                 if "min" in acc and "max" in acc and len(acc["min"]) == 3 and len(acc["max"]) == 3:
                     mn, mx = acc["min"], acc["max"]
                     corners = [
@@ -445,19 +457,26 @@ def _compute_world_bounds_and_nodes(glb_path: Path) -> Dict[str, Any]:
 
 
 def _normalize_car_glb_in_place(glb_path: Path, target_length_m: float = 4.40) -> Dict[str, Any]:
+    """Wrap scene roots under a normalization node so car is ~4.40m long, grounded y=0, forward -Z."""
     bounds = _compute_world_bounds_and_nodes(glb_path)
     mn, mx = bounds["min"], bounds["max"]
     dx = max(1e-4, mx[0] - mn[0])
+    dy = max(1e-4, mx[1] - mn[1])
     dz = max(1e-4, mx[2] - mn[2])
 
+    # Determine if car is oriented along X instead of Z
     rotate_y_90 = dx > dz * 1.15
     length_raw = dx if rotate_y_90 else dz
+    width_raw = dz if rotate_y_90 else dx
     scale_f = target_length_m / length_raw
 
     cx = (mn[0] + mx[0]) * 0.5
     cz = (mn[2] + mx[2]) * 0.5
     min_y = mn[1]
 
+    # Build wrapper node transform: T_ground * S * R_y * T_center
+    # In glTF TRS, matrix = T * R * S, so we wrap existing scene roots inside an inner centering node
+    # and an outer scale/rotate/ground node for exact numerical precision.
     gltf, bin_data = parse_glb(glb_path)
     scenes = gltf.setdefault("scenes", [{"nodes": []}])
     sidx = int(gltf.get("scene", 0))
@@ -485,12 +504,14 @@ def _normalize_car_glb_in_place(glb_path: Path, target_length_m: float = 4.40) -
     scenes[sidx]["nodes"] = [outer_idx]
     write_glb(glb_path, gltf, bin_data)
 
+    # Re-measure after normalization
     post = _compute_world_bounds_and_nodes(glb_path)
     pmn, pmx = post["min"], post["max"]
     norm_w = round(pmx[0] - pmn[0], 3)
     norm_h = round(pmx[1] - pmn[1], 3)
     norm_l = round(pmx[2] - pmn[2], 3)
 
+    # Compute exact mount points in normalized car local space (y=0 ground, -Z forward, +Z rear)
     wheel_r = round(max(0.28, min(0.42, norm_h * 0.255)), 3)
     track_half_x = round(norm_w * 0.435, 3)
     front_z = round(-norm_l * 0.305, 3)
@@ -528,6 +549,7 @@ def _normalize_car_glb_in_place(glb_path: Path, target_length_m: float = 4.40) -
 
 
 def normalize_and_audit_20_cars(stage2_dir: Path, cars: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Normalize all 20 car GLBs (~4.4m length, y=0 grounded, -Z forward) and write car_rig_audit.json."""
     print("[CarRig] Normalizing & auditing all 20 cars (4.4m, y=0, -Z forward)...", flush=True)
     entries: List[Dict[str, Any]] = []
     separate_wheel_count = 0
