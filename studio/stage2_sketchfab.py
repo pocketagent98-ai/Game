@@ -1,380 +1,444 @@
-"""SK Game Studio v6.0 — Sketchfab Data API v3 Supercar Fetcher & Pre-Download Gemini Vision Filter (`studio/stage2_sketchfab.py`).
+"""Sketchfab Data API v3 Fetcher for 20 Unbranded Racing Cars (4 Tiers x 5 Cars).
 
-ZERO Kenney toy cars, ZERO blocky fallbacks.
-Searches Sketchfab Data API v3 (`categories=cars-vehicles`, `downloadable=true`, `cc0` & `by`, 3,000-25,000 faces),
-filters out trademarked brands & toy/part models, gates thumbnails with Gemini Vision (>= 8.5/10),
-verifies authoritative CC0/CC-BY license via `/v3/models/{uid}`, and downloads/packs >= 3 sleek supercars as `.glb`.
+- Preserves the 3 already-approved cars (Saba V12 '95, Exterminator '00, APX '70)
+- Fetches 17 more distinct unbranded sports/drift/super/hyper cars (CC-BY / CC0)
+- Pre-Download Gemini Vision VLM Gate (>= 8.5/10, zero toy/cartoon/trademark brands)
+- Passes every downloaded car through mobile GLB optimizer (<= 1.2 MB, <= 15k tris)
+- Never prints or logs SKETCHFAB_API_TOKEN or GEMINI_API_KEY
 """
 
 from __future__ import annotations
 
-import logging
+import base64
+import json
 import os
 import re
 import shutil
+import tempfile
+import time
 import zipfile
 from pathlib import Path
-from typing import Any
-from urllib import parse as urlparse
+from typing import Any, Dict, List, Optional, Tuple
 
-from studio.router import StudioRouterV6
+import requests
 
-logger = logging.getLogger("studio.stage2_sketchfab")
+from studio.stage2_glb_opt import optimize_glb_mobile, write_glb
 
-SKETCHFAB_API_BASE = "https://api.sketchfab.com/v3"
-SKETCHFAB_MIN_FACES = 3000
-SKETCHFAB_MAX_FACES = 25000
-HERO_MAX_TRIS = 30000
-MAX_TEXTURE_PX = 1024
-CAR_VLM_MIN_SCORE = 8.5
+SKETCHFAB_API = "https://api.sketchfab.com/v3"
 
-BANNED_TRADEMARK_BRANDS = (
-    "ferrari", "lamborghini", "porsche", "bmw", "audi", "mercedes", "benz",
-    "bugatti", "mclaren", "aston martin", "aston", "koenigsegg", "pagani",
-    "corvette", "chevrolet", "chevy", "ford", "mustang", "camaro", "dodge",
-    "challenger", "charger", "viper", "nissan", "gtr", "gt-r", "skyline",
-    "toyota", "supra", "honda", "nsx", "civic", "subaru", "impreza", "mazda",
-    "rx7", "rx-7", "rx8", "mitsubishi", "lancer", "evo", "volkswagen", "vw",
-    "tesla", "maserati", "alfa romeo", "jaguar", "bentley", "rolls royce",
-    "rolls-royce", "lotus", "lexus", "acura", "cadillac", "jeep", "fiat",
-    "renault", "peugeot", "volvo", "hyundai", "kia", "pontiac", "plymouth",
-    "delorean", "shelby", "hennessey", "rimac", "zenvo", "lykan",
-    "de tomaso", "detomaso", "saleen", "noble", "spyker", "tvr", "gumpert",
-    "pininfarina", "italdesign", "genesis", "infiniti", "suzuki", "datsun",
-    "lancia", "opel", "vauxhall", "saab", "skoda", "chrysler", "buick",
-    "lincoln", "caterham", "polestar", "lucid", "rivian", "fisker", "byd",
-    "formula 1", "f1", "nascar", "indycar", "hot wheels", "hotwheels",
-)
+APPROVED_CARS = [
+    {
+        "uid": "3ab977050c334c13b6abb5de078b4957",
+        "fallback_name": "Saba V12 '95",
+        "tier": "tier3_supercar",
+        "pre_vlm_score": 9.0,
+    },
+    {
+        "uid": "857f048c4bbb40b4be4fb0b765a52116",
+        "fallback_name": "Exterminator '00",
+        "tier": "tier2_drift",
+        "pre_vlm_score": 8.7,
+    },
+    {
+        "uid": "28ef95f2c0ef41a697b90c071fd4b25c",
+        "fallback_name": "APX '70",
+        "tier": "tier1_street",
+        "pre_vlm_score": 9.0,
+    },
+]
 
-BANNED_TOY_OR_PART_TERMS = (
-    "lego", "toy", "cartoon", "minecraft", "voxel", "roblox", "chibi",
-    "blocky", "kenney", "pixel", "rc car", "miniature",
-    "wreck", "rusty", "abandoned", "destroyed", "crashed", "burnt",
-    "wheel only", "rim only", "tire only", "engine block",
-    "chassis only", "steering wheel", "spoiler only",
-    "truck", "bus", "tractor", "tank", "train", "boat", "plane", "helicopter",
-    "bike", "motorcycle", "scooter", "van", "ambulance", "firetruck", "police",
-)
+TIER_ORDER = [
+    ("tier1_street", "car_street", 5),
+    ("tier2_drift", "car_drift", 5),
+    ("tier3_supercar", "car_super", 5),
+    ("tier4_hypercar", "car_hyper", 5),
+]
+
+BANNED_KEYWORDS = {
+    "ferrari", "lamborghini", "porsche", "bmw", "audi", "mercedes", "benz", "bugatti",
+    "mclaren", "aston", "martin", "bentley", "rolls", "royce", "maserati", "pagani",
+    "koenigsegg", "ford", "mustang", "chevrolet", "chevy", "camaro", "corvette", "dodge",
+    "challenger", "charger", "viper", "tesla", "toyota", "supra", "nissan", "gtr", "skyline",
+    "silvia", "honda", "nsx", "civic", "mazda", "rx7", "rx-7", "subaru", "impreza", "mitsubishi",
+    "lancer", "evo", "volkswagen", "vw", "golf", "volvo", "jaguar", "lexus", "lfa", "acura",
+    "infiniti", "hyundai", "kia", "alfa", "romeo", "fiat", "peugeot", "renault", "citroen",
+    "cadillac", "jeep", "hummer", "chrysler", "pontiac", "plymouth", "lotus", "rimac", "hennessey",
+    "shelby", "saleen", "amg", "brabus", "mansory", "f1", "formula 1", "nascar", "hotwheels",
+    "lego", "minecraft", "voxel", "toy", "cartoon", "chibi", "toon", "pixel", "damaged",
+    "wreck", "destroyed", "rust", "rusty", "abandoned", "burnt", "interior", "engine", "wheel",
+    "tire", "rim", "truck", "bus", "van", "tank", "bike", "motorcycle", "boat", "plane",
+    "helicopter", "train", "tractor", "ambulance", "police", "taxi", "pack", "collection", "set",
+}
+
+SEARCH_QUERIES = [
+    "sports car",
+    "supercar",
+    "hypercar",
+    "drift car",
+    "muscle car",
+    "gt car",
+    "race car",
+    "coupe car",
+    "street car",
+    "cyberpunk car",
+    "futuristic car",
+    "concept car",
+    "rally car",
+    "roadster",
+    "low poly car",
+    "racing car",
+]
 
 
-def _match_banned_term(text: str, terms: tuple[str, ...]) -> str | None:
-    low = " " + re.sub(r"[^a-z0-9]+", " ", text.lower()) + " "
-    for term in terms:
-        pat = " " + re.sub(r"[^a-z0-9]+", " ", term.lower()).strip() + " "
-        if pat in low:
-            return term
+def _is_clean_unbranded_car(item: Dict[str, Any]) -> bool:
+    name = (item.get("name") or "").lower()
+    tags = " ".join((t.get("name") or "").lower() for t in item.get("tags", []))
+    desc = (item.get("description") or "")[:300].lower()
+    blob = f"{name} {tags}"
+    for bad in BANNED_KEYWORDS:
+        if re.search(rf"\b{re.escape(bad)}\b", blob):
+            return False
+    if any(w in desc for w in ("ferrari", "lamborghini", "porsche", "bmw", "mercedes", "bugatti")):
+        return False
+    faces = int(item.get("faceCount") or 0)
+    if faces < 1500 or faces > 26000:
+        return False
+    return True
+
+
+def _pick_thumbnail_url(item: Dict[str, Any]) -> Optional[str]:
+    imgs = (item.get("thumbnails") or {}).get("images") or []
+    if not imgs:
+        return None
+    imgs_sorted = sorted(imgs, key=lambda x: abs(int(x.get("width", 0)) - 720))
+    return imgs_sorted[0].get("url")
+
+
+def _sf_get(url: str, headers: Dict[str, str], params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    for attempt in range(4):
+        try:
+            resp = requests.get(url, headers=headers, params=params, timeout=30)
+            if resp.status_code == 429:
+                wait = min(20, 3 * (attempt + 1))
+                time.sleep(wait)
+                continue
+            if resp.status_code == 200:
+                return resp.json()
+            return None
+        except Exception:
+            time.sleep(1.5)
     return None
 
 
-def _pick_best_thumbnail_url(model: dict[str, Any]) -> str:
-    imgs = (model.get("thumbnails") or {}).get("images") or []
-    if not imgs:
-        return ""
-    sorted_imgs = sorted(imgs, key=lambda x: abs(int(x.get("width", 0)) - 900))
-    return str(sorted_imgs[0].get("url", ""))
-
-
-def _judge_sketchfab_thumbnail(
-    router: StudioRouterV6,
-    model_name: str,
-    face_count: int,
-    thumb_path: Path,
-) -> dict[str, Any]:
-    """Pre-download Gemini Vision filter: STRICTLY reject toy/blocky/cartoon/LEGO (<= 3/10), approve only sleek supercars (>= 8.5/10)."""
+def _gemini_vision_car_gate(thumb_url: str, title: str) -> Tuple[bool, float, str]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY missing for Pre-Download Vision Filter")
+    r = requests.get(thumb_url, timeout=25)
+    if r.status_code != 200 or len(r.content) < 1000:
+        return False, 0.0, "thumbnail download failed"
+    b64 = base64.b64encode(r.content).decode("ascii")
+    mime = r.headers.get("Content-Type", "image/jpeg").split(";")[0]
     prompt = (
-        f"You are an Art Director selecting sleek, realistic arcade supercars for a Race Master 3D-style mobile racing game.\n"
-        f"Model title: '{model_name}' (reported faces: {face_count}).\n"
-        "Inspect this Sketchfab 3D preview thumbnail strictly:\n"
-        "- IMMEDIATELY REJECT (score <= 3.0, verdict='REJECT') if it is blocky, toy-like, cartoon, chibi, LEGO, voxel, Minecraft-style, "
-        "crude flat-shaded primitive, damaged/rusty, untextured gray clay, only a single part (wheel/engine/interior), a truck/bus/bike, "
-        "or clearly displays a real-world trademarked car brand logo (Ferrari, Lamborghini, Porsche, BMW, Audi, Mercedes, etc.).\n"
-        "- APPROVE (score >= 8.5, verdict='PASS') ONLY if it is a complete, sleek, aerodynamic, realistic or high-detail arcade sports car / supercar / hypercar "
-        "with proper sporty silhouette, clean tires/rims, painted bodywork, and game-ready visual quality.\n"
-        "Return STRICT JSON ONLY:\n"
-        '{"score": 8.8, "is_toy_or_blocky": false, "is_complete_supercar": true, "has_real_brand_logo": false, "verdict": "PASS", "notes": "1-sentence visual audit"}'
+        f"Evaluate this 3D car model thumbnail (title: '{title}') for a sleek AAA mobile 3D racing game "
+        f"(like Race Master 3D / Asphalt). Return STRICT JSON ONLY:\n"
+        f'{{"pass": true/false, "score": 0.0-10.0, "tier": "tier1_street"|"tier2_drift"|"tier3_supercar"|"tier4_hypercar", "reason": "short"}}\n'
+        f"REJECT (pass=false, score<8.0) if: blocky/voxel/toy/cartoon/chibi, wrecked/rusty, multiple cars in one scene, "
+        f"truck/van/bus/SUV, visible real-world trademarked brand badge (Ferrari/Porsche/BMW/Audi/Lamborghini/etc), "
+        f"or missing wheels/unfinished grey clay mesh.\n"
+        f"APPROVE (pass=true, score>=8.5) ONLY if it is a single sleek, complete, aerodynamic racing/sports/muscle/super/hyper car with proper proportions and clean paint/materials."
     )
-    verdict_json, model_used = router.generate_vision_json(prompt, thumb_path, max_tokens=512)
-    score = float(verdict_json.get("score", 0.0))
-    is_toy = bool(verdict_json.get("is_toy_or_blocky", False))
-    is_complete = bool(verdict_json.get("is_complete_supercar", False))
-    has_brand = bool(verdict_json.get("has_real_brand_logo", False))
-    verdict = str(verdict_json.get("verdict", "REJECT")).upper()
-    passed = (not is_toy) and is_complete and (not has_brand) and score >= CAR_VLM_MIN_SCORE and verdict == "PASS"
-
-    logger.info(
-        "[Sketchfab Pre-VLM] '%s' (%d faces) -> score=%.2f/10 | toy=%s | complete=%s | brand=%s | verdict=%s | %s",
-        model_name[:45],
-        face_count,
-        score,
-        is_toy,
-        is_complete,
-        has_brand,
-        "PASS" if passed else "REJECT",
-        str(verdict_json.get("notes", ""))[:120],
-    )
-    return {
-        "score": round(score, 2),
-        "is_toy_or_blocky": is_toy,
-        "is_complete_supercar": is_complete,
-        "has_real_brand_logo": has_brand,
-        "verdict": "PASS" if passed else "REJECT",
-        "model_used": model_used,
-        "notes": str(verdict_json.get("notes", "")),
-        "passed": passed,
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": mime, "data": b64}},
+                ]
+            }
+        ],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    for attempt in range(4):
+        try:
+            resp = requests.post(url, json=payload, timeout=40)
+            if resp.status_code == 429:
+                time.sleep(3 * (attempt + 1))
+                continue
+            if resp.status_code != 200:
+                time.sleep(1.5)
+                continue
+            data = resp.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(text)
+            score = float(parsed.get("score", 0.0))
+            ok = bool(parsed.get("pass", False)) and score >= 8.5
+            tier = str(parsed.get("tier", "tier2_drift"))
+            if tier not in {"tier1_street", "tier2_drift", "tier3_supercar", "tier4_hypercar"}:
+                tier = "tier2_drift"
+            return ok, score, tier
+        except Exception:
+            time.sleep(1.5)
+    return False, 0.0, "vlm_error"
 
 
-def download_sketchfab_supercars(
-    router: StudioRouterV6,
-    dl_tmp: Path,
-    assets_3d_dir: Path,
-    previews_dir: Path,
-) -> list[dict[str, Any]]:
-    """Search Sketchfab Data API v3 (`categories=cars-vehicles`, `cc0`/`by`, 3k-25k faces), filter with Gemini Vision (>= 8.5/10), download >= 3 supercars as `.glb`.
+def _pack_gltf_dir_to_glb(extract_dir: Path, out_glb: Path) -> bool:
+    glbs = list(extract_dir.rglob("*.glb"))
+    if glbs:
+        shutil.copy2(glbs[0], out_glb)
+        return True
+    gltfs = list(extract_dir.rglob("*.gltf"))
+    if not gltfs:
+        return False
+    gltf_path = gltfs[0]
+    base_dir = gltf_path.parent
+    gltf = json.loads(gltf_path.read_text(encoding="utf-8"))
 
-    ZERO FALLBACK: Never falls back to Kenney toy cars or boxes; raises RuntimeError if < 3 supercars pass.
-    """
-    from studio.stage2_assets import (
-        _http_get_bytes,
-        _http_get_json,
-        inspect_glb_metrics,
-        pack_gltf_dir_to_glb,
-        render_4view_glb_png,
-    )
+    bin_data = bytearray()
+    # Pack buffers
+    buf_offsets: List[int] = []
+    for buf in gltf.get("buffers", []):
+        uri = buf.get("uri", "")
+        if uri.startswith("data:"):
+            raw = base64.b64decode(uri.split(",", 1)[1])
+        else:
+            raw = (base_dir / uri).read_bytes()
+        while len(bin_data) % 4 != 0:
+            bin_data.append(0)
+        buf_offsets.append(len(bin_data))
+        bin_data.extend(raw)
 
+    for bv in gltf.get("bufferViews", []):
+        bidx = int(bv.get("buffer", 0))
+        bv["byteOffset"] = int(bv.get("byteOffset", 0)) + (buf_offsets[bidx] if bidx < len(buf_offsets) else 0)
+        bv["buffer"] = 0
+
+    # Embed external images into bufferViews
+    bvs = gltf.setdefault("bufferViews", [])
+    for img in gltf.get("images", []):
+        uri = img.get("uri")
+        if not uri:
+            continue
+        if uri.startswith("data:"):
+            head, b64s = uri.split(",", 1)
+            raw = base64.b64decode(b64s)
+            mime = head.split(";")[0].replace("data:", "") or "image/png"
+        else:
+            p = base_dir / uri
+            if not p.exists():
+                continue
+            raw = p.read_bytes()
+            ext = p.suffix.lower()
+            mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+        while len(bin_data) % 4 != 0:
+            bin_data.append(0)
+        off = len(bin_data)
+        bin_data.extend(raw)
+        bv_idx = len(bvs)
+        bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        img.pop("uri", None)
+        img["bufferView"] = bv_idx
+        img["mimeType"] = mime
+
+    gltf["buffers"] = [{"byteLength": len(bin_data)}]
+    write_glb(out_glb, gltf, bytes(bin_data))
+    return out_glb.exists() and out_glb.stat().st_size > 2048
+
+
+def _download_sketchfab_model(uid: str, headers: Dict[str, str], out_raw_glb: Path) -> bool:
+    dl_info = _sf_get(f"{SKETCHFAB_API}/models/{uid}/download", headers)
+    if not dl_info:
+        return False
+    dl_url = (dl_info.get("glb") or {}).get("url") or (dl_info.get("gltf") or {}).get("url")
+    is_glb_direct = bool((dl_info.get("glb") or {}).get("url"))
+    if not dl_url:
+        return False
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="sf_dl_"))
+    try:
+        r = requests.get(dl_url, timeout=120, stream=True)
+        if r.status_code != 200:
+            return False
+        if is_glb_direct:
+            out_raw_glb.parent.mkdir(parents=True, exist_ok=True)
+            with out_raw_glb.open("wb") as f:
+                for chunk in r.iter_content(65536):
+                    f.write(chunk)
+            return out_raw_glb.exists() and out_raw_glb.stat().st_size > 2048
+        zpath = tmp_dir / "model.zip"
+        with zpath.open("wb") as f:
+            for chunk in r.iter_content(65536):
+                f.write(chunk)
+        ext_dir = tmp_dir / "extracted"
+        with zipfile.ZipFile(zpath, "r") as zf:
+            zf.extractall(ext_dir)
+        return _pack_gltf_dir_to_glb(ext_dir, out_raw_glb)
+    except Exception:
+        return False
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[Dict[str, Any]]:
     token = os.environ.get("SKETCHFAB_API_TOKEN", "").strip()
     if not token:
-        raise RuntimeError("SKETCHFAB_API_TOKEN missing in environment (ZERO fallback to Kenney allowed).")
+        raise RuntimeError("SKETCHFAB_API_TOKEN missing in environment")
+    headers = {"Authorization": f"Token {token}"}
 
-    auth_headers = {"Authorization": f"Token {token}"}
+    selected: List[Dict[str, Any]] = []
+    seen_uids = set()
 
-    search_queries = [
-        "supercar",
-        "sports car",
-        "hypercar",
-        "concept car",
-        "futuristic car",
-        "race car",
-        "cyberpunk car",
-    ]
+    # Phase 1: Always preserve the 3 user-approved cars first
+    print("[Sketchfab] Fetching 3 already-approved cars...", flush=True)
+    for item in APPROVED_CARS:
+        uid = item["uid"]
+        meta = _sf_get(f"{SKETCHFAB_API}/models/{uid}", headers)
+        time.sleep(0.35)
+        if not meta:
+            continue
+        lic = (meta.get("license") or {}).get("slug", "by")
+        author = (meta.get("user") or {}).get("displayName") or (meta.get("user") or {}).get("username") or "Sketchfab Artist"
+        selected.append({
+            "uid": uid,
+            "name": meta.get("name") or item["fallback_name"],
+            "author": author,
+            "license": f"CC-{lic.upper()}" if lic != "cc0" else "CC0-1.0",
+            "viewer_url": meta.get("viewerUrl") or f"https://sketchfab.com/3d-models/{uid}",
+            "vlm_score": item["pre_vlm_score"],
+            "preferred_tier": item["tier"],
+            "approved_carryover": True,
+        })
+        seen_uids.add(uid)
 
-    candidates_by_uid: dict[str, dict[str, Any]] = {}
-    for q in search_queries:
-        for lic_param in ("cc0", "by"):
-            params = urlparse.urlencode(
-                {
-                    "type": "models",
-                    "q": q,
-                    "categories": "cars-vehicles",
-                    "downloadable": "true",
-                    "licenses": lic_param,
-                    "min_face_count": str(SKETCHFAB_MIN_FACES),
-                    "max_face_count": str(SKETCHFAB_MAX_FACES),
-                    "sort_by": "-likeCount",
-                    "count": "24",
-                }
-            )
-            url = f"{SKETCHFAB_API_BASE}/search?{params}"
-            try:
-                resp = _http_get_json(url, timeout_s=30.0, headers=auth_headers)
-            except Exception as exc:
-                logger.warning("[Sketchfab] Search failed for q='%s' (%s): %s", q, lic_param, str(exc)[:140])
+    # Phase 2: Search Sketchfab v3 across diverse car queries until we have 20 VLM-approved cars
+    candidates: List[Dict[str, Any]] = []
+    for q in SEARCH_QUERIES:
+        if len(candidates) >= 90:
+            break
+        for lic_slug in ("by", "cc0"):
+            params = {
+                "type": "models",
+                "q": q,
+                "categories": "cars-vehicles",
+                "downloadable": "true",
+                "licenses": lic_slug,
+                "max_face_count": 22000,
+                "min_face_count": 1800,
+                "sort_by": "-likeCount",
+                "count": 24,
+            }
+            data = _sf_get(f"{SKETCHFAB_API}/search", headers, params=params)
+            time.sleep(0.45)
+            if not data:
                 continue
-
-            results = resp.get("results") or []
-            kept_this_query = 0
-            for m in results:
-                uid = str(m.get("uid", "")).strip()
-                if not uid or uid in candidates_by_uid:
+            for res in data.get("results", []):
+                uid = res.get("uid")
+                if not uid or uid in seen_uids:
                     continue
-                if m.get("isDownloadable") is False:
+                if not _is_clean_unbranded_car(res):
                     continue
-
-                raw_lic = m.get("license")
-                if isinstance(raw_lic, dict):
-                    lic_slug = str(raw_lic.get("slug") or lic_param).lower()
-                    lic_label = str(raw_lic.get("label") or ("CC0 1.0" if lic_slug == "cc0" else "CC-BY 4.0"))
-                elif isinstance(raw_lic, str) and raw_lic.strip():
-                    lic_slug = raw_lic.strip().lower()
-                    lic_label = "CC0 1.0" if lic_slug == "cc0" else "CC-BY 4.0"
-                else:
-                    lic_slug = lic_param
-                    lic_label = "CC0 1.0" if lic_slug == "cc0" else "CC-BY 4.0"
-                if lic_slug not in ("cc0", "by"):
+                thumb = _pick_thumbnail_url(res)
+                if not thumb:
                     continue
-
-                faces = int(m.get("faceCount") or 0)
-                if faces < SKETCHFAB_MIN_FACES or faces > SKETCHFAB_MAX_FACES:
-                    continue
-
-                name = str(m.get("name", ""))
-                desc = str(m.get("description", ""))
-                tags_str = " ".join(str(t.get("name", "")) for t in (m.get("tags") or []) if isinstance(t, dict))
-                if _match_banned_term(f"{name} {tags_str} {desc[:250]}", BANNED_TRADEMARK_BRANDS):
-                    continue
-                if _match_banned_term(f"{name} {tags_str}", BANNED_TOY_OR_PART_TERMS):
-                    continue
-
-                thumb_url = _pick_best_thumbnail_url(m)
-                if not thumb_url:
-                    continue
-
-                candidates_by_uid[uid] = {
+                seen_uids.add(uid)
+                candidates.append({
                     "uid": uid,
-                    "name": name,
-                    "faces": faces,
-                    "likes": int(m.get("likeCount") or 0),
-                    "license_slug": lic_slug,
-                    "license_label": lic_label,
-                    "viewer_url": str(m.get("viewerUrl") or f"https://sketchfab.com/3d-models/{uid}"),
-                    "creator": str((m.get("user") or {}).get("displayName") or (m.get("user") or {}).get("username") or "Sketchfab Creator"),
-                    "creator_url": str((m.get("user") or {}).get("profileUrl") or ""),
-                    "thumb_url": thumb_url,
-                }
-                kept_this_query += 1
-            logger.info("[Sketchfab] q='%s' lic=%s -> raw=%d, kept=%d (total=%d)", q, lic_param, len(results), kept_this_query, len(candidates_by_uid))
-        if len(candidates_by_uid) >= 24:
+                    "name": res.get("name", "Sports Car"),
+                    "thumb": thumb,
+                    "faces": int(res.get("faceCount") or 0),
+                    "likes": int(res.get("likeCount") or 0),
+                })
+
+    print(f"[Sketchfab] Filtered clean candidates: {len(candidates)}. Running Pre-Download VLM Gate (>=8.5/10)...", flush=True)
+    candidates.sort(key=lambda x: x["likes"], reverse=True)
+
+    # VLM gate & authoritative license verify
+    for cand in candidates:
+        if len(selected) >= target_count + 4:  # small buffer in case a download fails
             break
+        ok, score, tier = _gemini_vision_car_gate(cand["thumb"], cand["name"])
+        time.sleep(0.4)
+        if not ok:
+            continue
+        meta = _sf_get(f"{SKETCHFAB_API}/models/{cand['uid']}", headers)
+        time.sleep(0.35)
+        if not meta or not meta.get("isDownloadable"):
+            continue
+        lic_slug = ((meta.get("license") or {}).get("slug") or "").lower()
+        if lic_slug not in ("by", "cc0"):
+            continue
+        author = (meta.get("user") or {}).get("displayName") or (meta.get("user") or {}).get("username") or "Sketchfab Artist"
+        selected.append({
+            "uid": cand["uid"],
+            "name": meta.get("name") or cand["name"],
+            "author": author,
+            "license": "CC0-1.0" if lic_slug == "cc0" else "CC-BY-4.0",
+            "viewer_url": meta.get("viewerUrl") or f"https://sketchfab.com/3d-models/{cand['uid']}",
+            "vlm_score": score,
+            "preferred_tier": tier,
+            "approved_carryover": False,
+        })
+        print(f"  [VLM PASS] {score:.1f}/10 | {meta.get('name')} ({lic_slug}) -> {tier}", flush=True)
 
-    sorted_cands = sorted(candidates_by_uid.values(), key=lambda c: c["likes"], reverse=True)
-    logger.info("[Sketchfab] Collected %d clean unbranded car candidates (cars-vehicles, 3k-25k faces, CC0/CC-BY).", len(sorted_cands))
-    if len(sorted_cands) < 3:
-        raise RuntimeError(f"Sketchfab search returned only {len(sorted_cands)} clean unbranded car candidates (< 3 required; ZERO fallback).")
+    # Phase 3: Download + Mobile GLB Optimize into 4 Tiers x 5 Cars
+    tier_slots: Dict[str, List[Dict[str, Any]]] = {t: [] for t, _, _ in TIER_ORDER}
+    final_cars: List[Dict[str, Any]] = []
+    tmp_raw_dir = Path(tempfile.mkdtemp(prefix="sf_raw_cars_"))
 
-    slots = ["car_hero_racer", "car_rival_futuristic", "car_rival_sport"]
-    approved_cars: list[dict[str, Any]] = []
-    audited_count = 0
-    max_to_audit = min(15, len(sorted_cands))
+    try:
+        for car in selected:
+            if len(final_cars) >= target_count:
+                break
+            pref_tier = car["preferred_tier"]
+            assigned_tier = pref_tier if len(tier_slots[pref_tier]) < 5 else None
+            if assigned_tier is None:
+                for t_name, _, cap in TIER_ORDER:
+                    if len(tier_slots[t_name]) < cap:
+                        assigned_tier = t_name
+                        break
+            if assigned_tier is None:
+                break
 
-    for cand in sorted_cands[:max_to_audit]:
-        if len(approved_cars) >= 3:
-            break
-        audited_count += 1
-        uid = cand["uid"]
-        thumb_path = dl_tmp / f"sf_thumb_{uid}.jpg"
-        try:
-            thumb_bytes = _http_get_bytes(cand["thumb_url"], timeout_s=30.0)
-            if len(thumb_bytes) < 2000:
+            tier_prefix = dict((t, p) for t, p, _ in TIER_ORDER)[assigned_tier]
+            slot_num = len(tier_slots[assigned_tier]) + 1
+            rel_path = f"models/cars/{assigned_tier}/{tier_prefix}_{slot_num:02d}.glb"
+            raw_glb = tmp_raw_dir / f"{car['uid']}.glb"
+            opt_glb = cars_out_dir.parent.parent / rel_path
+
+            if not _download_sketchfab_model(car["uid"], headers, raw_glb):
+                print(f"  [WARN] Download failed for {car['name']} ({car['uid']}), skipping", flush=True)
                 continue
-            thumb_path.write_bytes(thumb_bytes)
-        except Exception as exc:
-            logger.warning("[Sketchfab] Thumbnail download failed for %s: %s", uid, exc)
-            continue
+            time.sleep(0.5)
 
-        try:
-            vlm = _judge_sketchfab_thumbnail(router, cand["name"], cand["faces"], thumb_path)
-        except Exception as exc:
-            logger.warning("[Sketchfab] Pre-VLM failed for %s: %s", uid, exc)
-            continue
-
-        if not vlm["passed"]:
-            continue
-
-        try:
-            detail = _http_get_json(f"{SKETCHFAB_API_BASE}/models/{uid}", timeout_s=20.0, headers=auth_headers)
-            d_lic = detail.get("license")
-            if isinstance(d_lic, dict) and d_lic.get("slug"):
-                d_slug = str(d_lic["slug"]).lower()
-                if d_slug not in ("cc0", "by"):
-                    logger.warning("[Sketchfab] Rejecting '%s': authoritative license '%s' is not CC0/CC-BY", cand["name"], d_slug)
-                    continue
-                cand["license_slug"] = d_slug
-                cand["license_label"] = str(d_lic.get("label") or ("CC0 1.0" if d_slug == "cc0" else "CC-BY 4.0"))
-        except Exception as exc:
-            logger.warning("[Sketchfab] Model detail lookup warning for %s: %s", uid, str(exc)[:100])
-
-        slot_id = slots[len(approved_cars)]
-        dest_glb = assets_3d_dir / f"{slot_id}.glb"
-        try:
-            dl_meta = _http_get_json(f"{SKETCHFAB_API_BASE}/models/{uid}/download", timeout_s=30.0, headers=auth_headers)
-            glb_node = dl_meta.get("glb")
-            gltf_node = dl_meta.get("gltf")
-
-            if isinstance(glb_node, dict) and glb_node.get("url"):
-                raw_glb = _http_get_bytes(str(glb_node["url"]), timeout_s=120.0)
-                if len(raw_glb) < 20_000 or raw_glb[:4] != b"glTF":
-                    raise RuntimeError(f"Invalid direct GLB download ({len(raw_glb)} bytes)")
-                dest_glb.write_bytes(raw_glb)
-            elif isinstance(gltf_node, dict) and gltf_node.get("url"):
-                zip_bytes = _http_get_bytes(str(gltf_node["url"]), timeout_s=120.0)
-                zpath = dl_tmp / f"sf_{uid}.zip"
-                zpath.write_bytes(zip_bytes)
-                extract_dir = dl_tmp / f"sf_extract_{uid}"
-                extract_dir.mkdir(parents=True, exist_ok=True)
-                with zipfile.ZipFile(zpath, "r") as zf:
-                    zf.extractall(extract_dir)
-                gltf_files = list(extract_dir.rglob("*.gltf"))
-                glb_files = list(extract_dir.rglob("*.glb"))
-                if glb_files:
-                    shutil.copy2(glb_files[0], dest_glb)
-                elif gltf_files:
-                    pack_gltf_dir_to_glb(gltf_files[0], dest_glb, max_tex_px=MAX_TEXTURE_PX)
-                else:
-                    raise RuntimeError("Sketchfab archive had neither .gltf nor .glb")
-            else:
-                raise RuntimeError(f"Sketchfab download API returned no glb/gltf URL (keys={list(dl_meta.keys())})")
-
-            metrics = inspect_glb_metrics(dest_glb)
-            if metrics["triangles"] < SKETCHFAB_MIN_FACES or metrics["triangles"] > HERO_MAX_TRIS:
-                logger.warning(
-                    "[Sketchfab] Rejecting '%s' post-conversion: %d tris outside %d..%d",
-                    cand["name"],
-                    metrics["triangles"],
-                    SKETCHFAB_MIN_FACES,
-                    HERO_MAX_TRIS,
-                )
-                dest_glb.unlink(missing_ok=True)
-                continue
-
-            saved_thumb = previews_dir / f"sketchfab_thumb_{slot_id}.jpg"
-            shutil.copy2(thumb_path, saved_thumb)
-            preview_4view = previews_dir / f"4view_{slot_id}.png"
-            view_info = render_4view_glb_png(dest_glb, preview_4view, title=f"{slot_id} ({cand['name'][:26]})")
-
-            approved_cars.append(
-                {
-                    "id": slot_id,
-                    "category": "hero_vehicle",
-                    "file": f"assets_3d/{slot_id}.glb",
-                    "model_name": cand["name"],
-                    "sketchfab_uid": uid,
-                    "creator": cand["creator"],
-                    "creator_url": cand["creator_url"],
-                    "source_name": f"Sketchfab ({cand['name']} by {cand['creator']})",
-                    "source_url": cand["viewer_url"],
-                    "license": cand["license_label"],
-                    "license_slug": cand["license_slug"],
-                    "triangles": metrics["triangles"],
-                    "vertices": metrics["vertices"],
-                    "sketchfab_reported_faces": cand["faces"],
-                    "poly_limit": HERO_MAX_TRIS,
-                    "poly_budget_pass": metrics["triangles"] <= HERO_MAX_TRIS,
-                    "bytes": metrics["bytes"],
-                    "sketchfab_thumbnail": f"previews_4view/{saved_thumb.name}",
-                    "preview_4view": f"previews_4view/{preview_4view.name}",
-                    "view_check": view_info,
-                    "vlm_audit": vlm,
-                }
+            opt_stats = optimize_glb_mobile(raw_glb, opt_glb, target_max_kb=1180.0, max_tris=15000)
+            record = {
+                "id": f"{tier_prefix}_{slot_num:02d}",
+                "tier": assigned_tier,
+                "file": rel_path,
+                "name": car["name"],
+                "author": car["author"],
+                "license": car["license"],
+                "uid": car["uid"],
+                "viewer_url": car["viewer_url"],
+                "vlm_score": car["vlm_score"],
+                "raw_kb": opt_stats["raw_kb"],
+                "opt_kb": opt_stats["opt_kb"],
+                "raw_tris": opt_stats["raw_tris"],
+                "opt_tris": opt_stats["opt_tris"],
+                "optimization": opt_stats["applied_step"],
+            }
+            tier_slots[assigned_tier].append(record)
+            final_cars.append(record)
+            print(
+                f"  [SAVED {len(final_cars):02d}/{target_count}] {record['id']} | {record['name']} | "
+                f"{record['raw_kb']:.0f}KB -> {record['opt_kb']:.1f}KB | "
+                f"{record['raw_tris']} -> {record['opt_tris']} tris",
+                flush=True,
             )
-            logger.info(
-                "[Sketchfab PASS] %s <- '%s' by %s (%s) | %d tris | %.2f MB | VLM=%.2f/10",
-                slot_id,
-                cand["name"],
-                cand["creator"],
-                cand["license_label"],
-                metrics["triangles"],
-                metrics["bytes"] / (1024.0 * 1024.0),
-                vlm["score"],
-            )
-        except Exception as exc:
-            logger.warning("[Sketchfab] Download/convert failed for '%s' (%s): %s", cand["name"], uid, str(exc)[:220])
-            dest_glb.unlink(missing_ok=True)
-            continue
+    finally:
+        shutil.rmtree(tmp_raw_dir, ignore_errors=True)
 
-    if len(approved_cars) < 3:
-        raise RuntimeError(
-            f"Sketchfab supercar gate FAILED: only {len(approved_cars)}/3 approved supercars (>= {CAR_VLM_MIN_SCORE}/10) "
-            f"after auditing {audited_count} candidates. ZERO fallback to Kenney toy cars allowed."
-        )
-
-    return approved_cars
+    if len(final_cars) < target_count:
+        raise RuntimeError(f"Sketchfab fetched only {len(final_cars)}/{target_count} cars; ZERO FALLBACK policy enforces 20 real cars.")
+    return final_cars
