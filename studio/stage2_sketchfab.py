@@ -1,7 +1,7 @@
 """SK Game Studio v6.0 — Sketchfab Data API v3 Supercar Fetcher & Pre-Download Gemini Vision Filter (`studio/stage2_sketchfab.py`).
 
 ZERO Kenney toy cars, ZERO blocky fallbacks.
-Searches Sketchfab Data API v3 (`downloadable=true`, `cc0` & `by`, 3,000-25,000 faces),
+Searches Sketchfab Data API v3 (`categories=cars-vehicles`, `downloadable=true`, `cc0` & `by`, 3,000-25,000 faces),
 filters out trademarked brands & toy/part models, gates thumbnails with Gemini Vision (>= 8.5/10),
 verifies authoritative CC0/CC-BY license via `/v3/models/{uid}`, and downloads/packs >= 3 sleek supercars as `.glb`.
 """
@@ -39,6 +39,10 @@ BANNED_TRADEMARK_BRANDS = (
     "rolls-royce", "lotus", "lexus", "acura", "cadillac", "jeep", "fiat",
     "renault", "peugeot", "volvo", "hyundai", "kia", "pontiac", "plymouth",
     "delorean", "shelby", "hennessey", "rimac", "zenvo", "lykan",
+    "de tomaso", "detomaso", "saleen", "noble", "spyker", "tvr", "gumpert",
+    "pininfarina", "italdesign", "genesis", "infiniti", "suzuki", "datsun",
+    "lancia", "opel", "vauxhall", "saab", "skoda", "chrysler", "buick",
+    "lincoln", "caterham", "polestar", "lucid", "rivian", "fisker", "byd",
     "formula 1", "f1", "nascar", "indycar", "hot wheels", "hotwheels",
 )
 
@@ -126,7 +130,7 @@ def download_sketchfab_supercars(
     assets_3d_dir: Path,
     previews_dir: Path,
 ) -> list[dict[str, Any]]:
-    """Search Sketchfab Data API v3 (`cc0`, `by`, 3k-25k faces), filter with Gemini Vision (>= 8.5/10), download >= 3 supercars as `.glb`.
+    """Search Sketchfab Data API v3 (`categories=cars-vehicles`, `cc0`/`by`, 3k-25k faces), filter with Gemini Vision (>= 8.5/10), download >= 3 supercars as `.glb`.
 
     ZERO FALLBACK: Never falls back to Kenney toy cars or boxes; raises RuntimeError if < 3 supercars pass.
     """
@@ -161,6 +165,7 @@ def download_sketchfab_supercars(
                 {
                     "type": "models",
                     "q": q,
+                    "categories": "cars-vehicles",
                     "downloadable": "true",
                     "licenses": lic_param,
                     "min_face_count": str(SKETCHFAB_MIN_FACES),
@@ -185,7 +190,6 @@ def download_sketchfab_supercars(
                 if m.get("isDownloadable") is False:
                     continue
 
-                # Sketchfab /v3/search often omits `license` or returns a string/dict; trust queried `lic_param` and verify via /v3/models/{uid} before download
                 raw_lic = m.get("license")
                 if isinstance(raw_lic, dict):
                     lic_slug = str(raw_lic.get("slug") or lic_param).lower()
@@ -229,18 +233,18 @@ def download_sketchfab_supercars(
                 }
                 kept_this_query += 1
             logger.info("[Sketchfab] q='%s' lic=%s -> raw=%d, kept=%d (total=%d)", q, lic_param, len(results), kept_this_query, len(candidates_by_uid))
-        if len(candidates_by_uid) >= 30:
+        if len(candidates_by_uid) >= 24:
             break
 
     sorted_cands = sorted(candidates_by_uid.values(), key=lambda c: c["likes"], reverse=True)
-    logger.info("[Sketchfab] Collected %d clean unbranded candidates (3k-25k faces, CC0/CC-BY).", len(sorted_cands))
+    logger.info("[Sketchfab] Collected %d clean unbranded car candidates (cars-vehicles, 3k-25k faces, CC0/CC-BY).", len(sorted_cands))
     if len(sorted_cands) < 3:
-        raise RuntimeError(f"Sketchfab search returned only {len(sorted_cands)} clean unbranded candidates (< 3 required; ZERO fallback).")
+        raise RuntimeError(f"Sketchfab search returned only {len(sorted_cands)} clean unbranded car candidates (< 3 required; ZERO fallback).")
 
     slots = ["car_hero_racer", "car_rival_futuristic", "car_rival_sport"]
     approved_cars: list[dict[str, Any]] = []
     audited_count = 0
-    max_to_audit = min(18, len(sorted_cands))
+    max_to_audit = min(15, len(sorted_cands))
 
     for cand in sorted_cands[:max_to_audit]:
         if len(approved_cars) >= 3:
@@ -266,7 +270,6 @@ def download_sketchfab_supercars(
         if not vlm["passed"]:
             continue
 
-        # Verify authoritative license via /v3/models/{uid} before downloading
         try:
             detail = _http_get_json(f"{SKETCHFAB_API_BASE}/models/{uid}", timeout_s=20.0, headers=auth_headers)
             d_lic = detail.get("license")
@@ -280,7 +283,6 @@ def download_sketchfab_supercars(
         except Exception as exc:
             logger.warning("[Sketchfab] Model detail lookup warning for %s: %s", uid, str(exc)[:100])
 
-        # Download actual Sketchfab model via /v3/models/{uid}/download
         slot_id = slots[len(approved_cars)]
         dest_glb = assets_3d_dir / f"{slot_id}.glb"
         try:
