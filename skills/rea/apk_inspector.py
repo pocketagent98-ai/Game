@@ -1,11 +1,14 @@
 """Ephemeral Direct-APK Clean-Room Structural Inspector (`skills/rea/apk_inspector.py`).
 
-Downloads a target reference package ONLY into `/tmp/ephemeral_re/` using
-`apkeep` (APKPure source) or an optional `target_apk_url`, performs a
+Downloads a target reference package ONLY into `/tmp/sk_stage1_ref/` (or custom work_dir)
+using `apkeep` (APKPure source) or direct APKPure archive download, performs a
 metadata-only structural inspection (`apktool d --no-src` + manifest/SDK/resource
-counting — never copying code or binary assets), logs transparent verification
-metrics, returns an abstract JSON engineering postmortem, and ALWAYS wipes
-`/tmp/ephemeral_re/` in a `finally:` block.
+counting — 0% code or asset copying), returns an abstract JSON engineering postmortem,
+and guarantees permanent `rm -rf` wipe of the temporary directory.
+
+STRICT NO-CHEAT RULE:
+- When `strict=True` (default for Stage 1), if the real APK/XAPK cannot be downloaded
+  or verified as a valid ZIP archive, raises RuntimeError instead of silently passing.
 """
 
 from __future__ import annotations
@@ -14,7 +17,6 @@ import json
 import logging
 import shutil
 import subprocess
-import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -22,86 +24,164 @@ from typing import Any
 
 logger = logging.getLogger("studio.rea")
 
-EPHEMERAL_DIR = Path("/tmp/ephemeral_re")
+DEFAULT_REF_DIR = Path("/tmp/sk_stage1_ref")
+EPHEMERAL_DIR = DEFAULT_REF_DIR
 
 
-def _wipe_ephemeral() -> None:
-    if EPHEMERAL_DIR.exists():
-        shutil.rmtree(EPHEMERAL_DIR, ignore_errors=True)
-    logger.info("[REA] Ephemeral workspace %s permanently wiped.", EPHEMERAL_DIR)
+def wipe_ref_dir(work_dir: Path = DEFAULT_REF_DIR) -> bool:
+    """Hard-delete temporary reference APK workspace via rm -rf and shutil.rmtree."""
+    for target in {work_dir, Path("/tmp/ephemeral_re")}:
+        if target.exists():
+            subprocess.run(["rm", "-rf", str(target)], check=False)
+            shutil.rmtree(target, ignore_errors=True)
+    deleted = not work_dir.exists()
+    logger.info("[REA] Reference workspace %s permanently wiped (deleted=%s).", work_dir, deleted)
+    return deleted
 
 
-def _fetch_package(package_id: str, target_apk_url: str = "") -> Path | None:
-    EPHEMERAL_DIR.mkdir(parents=True, exist_ok=True)
-    download_dir = EPHEMERAL_DIR / "downloads"
+def _is_valid_apk_archive(path: Path, min_bytes: int = 1024 * 1024) -> bool:
+    """Verify file exists, exceeds min_bytes (default 1 MB), and is a valid ZIP archive."""
+    if not path.is_file():
+        return False
+    if path.stat().st_size < min_bytes:
+        return False
+    return zipfile.is_zipfile(path)
+
+
+def _fetch_package(
+    package_id: str,
+    work_dir: Path = DEFAULT_REF_DIR,
+    target_apk_url: str = "",
+) -> tuple[Path | None, str, list[str]]:
+    """Download real APK/XAPK for package_id into work_dir/downloads.
+
+    Returns (archive_path_or_None, download_method, attempt_errors).
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    download_dir = work_dir / "downloads"
     download_dir.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
 
-    # 1. Try EFForg/apkeep (APKPure source)
+    # 1. Primary: EFForg/apkeep (APKPure source)
     if shutil.which("apkeep"):
-        cmd = [
-            "apkeep",
-            "-a",
-            package_id,
-            "-d",
-            "apk-pure",
-            "-o",
-            "acknowledge_dangers=true",
-            str(download_dir),
-        ]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
-            if proc.returncode == 0:
+        for extra_flags in (["-o", "acknowledge_dangers=true"], []):
+            cmd = ["apkeep", "-a", package_id, "-d", "apk-pure", *extra_flags, str(download_dir)]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
                 found = sorted(
-                    list(download_dir.glob("*.apk")) + list(download_dir.glob("*.xapk"))
+                    list(download_dir.glob("*.apk")) + list(download_dir.glob("*.xapk")),
+                    key=lambda p: p.stat().st_size,
+                    reverse=True,
                 )
-                if found:
-                    size_mb = round(found[0].stat().st_size / (1024 * 1024), 2)
+                valid = [p for p in found if _is_valid_apk_archive(p)]
+                if valid:
+                    size_mb = round(valid[0].stat().st_size / (1024 * 1024), 2)
                     logger.info(
-                        "[REA] VERIFIED APK DOWNLOAD: %s (%.2f MB) via apkeep into ephemeral dir.",
-                        found[0].name,
+                        "[REA] VERIFIED APK DOWNLOAD: %s (%.2f MB) via apkeep into %s",
+                        valid[0].name,
                         size_mb,
+                        download_dir,
                     )
-                    return found[0]
-            else:
-                logger.warning("[REA] apkeep returned %d: %s", proc.returncode, proc.stderr[-250:])
-        except Exception as exc:
-            logger.warning("[REA] apkeep execution failed: %s", exc)
+                    return valid[0], "apkeep:apk-pure", errors
+                err_tail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[-280:]
+                errors.append(f"apkeep({extra_flags}) rc={proc.returncode}: {err_tail}")
+                logger.warning("[REA] apkeep attempt failed (rc=%d): %s", proc.returncode, err_tail)
+            except Exception as exc:
+                errors.append(f"apkeep exception: {exc}")
+                logger.warning("[REA] apkeep execution failed: %s", exc)
+    else:
+        errors.append("apkeep binary not found in PATH")
 
-    # 2. Fallback to optional user-provided target_apk_url
+    # 2. Secondary real APK mirror: APKPure direct download endpoints (XAPK & APK) via curl
+    direct_urls: list[tuple[str, str, str]] = []
     if target_apk_url.strip():
-        out_path = download_dir / "reference.apk"
+        direct_urls.append(("target_apk_url", target_apk_url.strip(), f"{package_id}.apk"))
+    direct_urls.extend(
+        [
+            ("apkpure_direct_xapk", f"https://d.apkpure.com/b/XAPK/{package_id}?version=latest", f"{package_id}.xapk"),
+            ("apkpure_direct_apk", f"https://d.apkpure.com/b/APK/{package_id}?version=latest", f"{package_id}.apk"),
+            ("apkpure_mirror_xapk", f"https://d.apkpure.net/b/XAPK/{package_id}?version=latest", f"{package_id}.xapk"),
+            ("apkpure_mirror_apk", f"https://d.apkpure.net/b/APK/{package_id}?version=latest", f"{package_id}.apk"),
+        ]
+    )
+
+    for method_name, url, filename in direct_urls:
+        out_path = download_dir / filename
+        if out_path.exists():
+            out_path.unlink(missing_ok=True)
         try:
-            req = urllib.request.Request(target_apk_url.strip(), headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                out_path.write_bytes(resp.read())
-            if out_path.is_file() and out_path.stat().st_size > 1024:
+            cmd = [
+                "curl",
+                "-fsSL",
+                "-L",
+                "--max-time",
+                "240",
+                "-A",
+                "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+                "-H",
+                "Accept: */*",
+                "-o",
+                str(out_path),
+                url,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=260, check=False)
+            if proc.returncode == 0 and _is_valid_apk_archive(out_path):
                 size_mb = round(out_path.stat().st_size / (1024 * 1024), 2)
-                logger.info("[REA] VERIFIED FALLBACK APK DOWNLOAD: reference.apk (%.2f MB).", size_mb)
-                return out_path
+                logger.info(
+                    "[REA] VERIFIED APK DOWNLOAD: %s (%.2f MB) via %s into %s",
+                    out_path.name,
+                    size_mb,
+                    method_name,
+                    download_dir,
+                )
+                return out_path, method_name, errors
+            sz = out_path.stat().st_size if out_path.is_file() else 0
+            errors.append(f"{method_name} failed (rc={proc.returncode}, bytes={sz}, err={proc.stderr.strip()[-140:]})")
+            out_path.unlink(missing_ok=True)
         except Exception as exc:
-            logger.warning("[REA] Fallback URL download failed: %s", exc)
+            errors.append(f"{method_name} exception: {exc}")
+            out_path.unlink(missing_ok=True)
 
-    return None
+    return None, "none", errors
 
 
-def _resolve_base_apk(archive_path: Path) -> Path:
-    """If the archive is an .xapk bundle, extract and locate the primary base .apk."""
+def _resolve_base_apk(archive_path: Path, work_dir: Path) -> tuple[Path, list[Path]]:
+    """If archive is an .xapk bundle, extract and locate the base APK plus all split APKs."""
     if archive_path.suffix.lower() != ".xapk":
-        return archive_path
-    unpack_dir = EPHEMERAL_DIR / "xapk_unpacked"
+        return archive_path, [archive_path]
+    unpack_dir = work_dir / "xapk_unpacked"
     unpack_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive_path, "r") as zf:
         zf.extractall(unpack_dir)
     apks = sorted(unpack_dir.rglob("*.apk"), key=lambda p: p.stat().st_size, reverse=True)
-    return apks[0] if apks else archive_path
+    if not apks:
+        return archive_path, [archive_path]
+    base_candidates = [p for p in apks if not p.name.startswith("config.")]
+    base_apk = base_candidates[0] if base_candidates else apks[0]
+    return base_apk, apks
 
 
-def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
-    """Run metadata-only structural scan (counts & SDK categories only; zero asset copying)."""
+def _inspect_manifest_and_counts(
+    archive_path: Path,
+    base_apk: Path,
+    all_apks: list[Path],
+    work_dir: Path,
+) -> dict[str, Any]:
+    """Run metadata-only structural scan (counts & SDK categories only; 0% asset/code copying)."""
+    downloaded_size_mb = round(archive_path.stat().st_size / (1024 * 1024), 2)
+    base_apk_size_mb = round(base_apk.stat().st_size / (1024 * 1024), 2)
+
     summary: dict[str, Any] = {
-        "archive_size_mb": round(apk_path.stat().st_size / (1024 * 1024), 2),
+        "downloaded_archive_name": archive_path.name,
+        "downloaded_archive_size_mb": downloaded_size_mb,
+        "archive_size_mb": downloaded_size_mb,
+        "base_apk_name": base_apk.name,
+        "base_apk_size_mb": base_apk_size_mb,
+        "split_apk_count": len(all_apks),
+        "total_zip_entries": 0,
         "activities_count": 0,
         "services_count": 0,
+        "receivers_count": 0,
         "permissions": [],
         "detected_ad_sdks": [],
         "detected_iap_sdks": [],
@@ -114,48 +194,64 @@ def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
             "ui_layouts": 0,
             "config_json_xml": 0,
             "native_so_libs": 0,
+            "dex_files": 0,
         },
+        "native_abis": [],
         "engine_hint": "unknown",
+        "copied_code_or_assets": 0,
     }
 
-    # Count archive entries by extension category without extracting binary assets
-    with zipfile.ZipFile(apk_path, "r") as zf:
-        names = zf.namelist()
-        for name in names:
-            low = name.lower()
-            if "libunity.so" in low:
-                summary["engine_hint"] = "Unity"
-            elif "libgodot" in low:
-                summary["engine_hint"] = "Godot"
-            elif "libue4" in low or "libunreal" in low:
-                summary["engine_hint"] = "Unreal"
-            elif "libcocos" in low:
-                summary["engine_hint"] = "Cocos2d-x"
+    abis_found: set[str] = set()
+    for apk_file in all_apks:
+        if not zipfile.is_zipfile(apk_file):
+            continue
+        with zipfile.ZipFile(apk_file, "r") as zf:
+            names = zf.namelist()
+            summary["total_zip_entries"] += len(names)
+            for name in names:
+                low = name.lower()
+                if "libunity.so" in low or "libil2cpp.so" in low:
+                    summary["engine_hint"] = "Unity"
+                elif "libgodot" in low:
+                    summary["engine_hint"] = "Godot"
+                elif "libue4" in low or "libunreal" in low:
+                    summary["engine_hint"] = "Unreal"
+                elif "libcocos" in low:
+                    summary["engine_hint"] = "Cocos2d-x"
 
-            if low.endswith(".so"):
-                summary["asset_counts"]["native_so_libs"] += 1
-            elif low.endswith((".glb", ".gltf", ".fbx", ".obj", ".mesh", ".assets", ".bundle", ".ress")):
-                summary["asset_counts"]["3d_models_or_bundles"] += 1
-            elif low.endswith((".png", ".jpg", ".jpeg", ".webp", ".ktx", ".astc")):
-                summary["asset_counts"]["textures_or_images"] += 1
-            elif low.endswith((".ogg", ".wav", ".mp3", ".bank")):
-                summary["asset_counts"]["audio_files"] += 1
-            elif "/layout" in low and low.endswith(".xml"):
-                summary["asset_counts"]["ui_layouts"] += 1
-            elif low.endswith((".json", ".yaml", ".yml")):
-                summary["asset_counts"]["config_json_xml"] += 1
+                if low.startswith("lib/") and low.endswith(".so"):
+                    parts = name.split("/")
+                    if len(parts) >= 2:
+                        abis_found.add(parts[1])
+                    summary["asset_counts"]["native_so_libs"] += 1
+                elif low.endswith(".dex"):
+                    summary["asset_counts"]["dex_files"] += 1
+                elif low.endswith((".glb", ".gltf", ".fbx", ".obj", ".mesh", ".assets", ".bundle", ".ress")):
+                    summary["asset_counts"]["3d_models_or_bundles"] += 1
+                elif low.endswith((".png", ".jpg", ".jpeg", ".webp", ".ktx", ".astc")):
+                    summary["asset_counts"]["textures_or_images"] += 1
+                elif low.endswith((".ogg", ".wav", ".mp3", ".bank", ".fsb")):
+                    summary["asset_counts"]["audio_files"] += 1
+                elif "/layout" in low and low.endswith(".xml"):
+                    summary["asset_counts"]["ui_layouts"] += 1
+                elif low.endswith((".json", ".yaml", ".yml")):
+                    summary["asset_counts"]["config_json_xml"] += 1
 
-    # Decode AndroidManifest.xml only (`apktool d --no-src`) to inspect SDK hooks & permissions
+    summary["native_abis"] = sorted(abis_found)
+
     if shutil.which("apktool"):
-        meta_dir = EPHEMERAL_DIR / "manifest_only"
-        cmd = ["apktool", "d", "--no-src", "-f", "-o", str(meta_dir), str(apk_path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+        meta_dir = work_dir / "manifest_only"
+        cmd = ["apktool", "d", "--no-src", "-f", "-o", str(meta_dir), str(base_apk)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
         manifest_path = meta_dir / "AndroidManifest.xml"
         if proc.returncode == 0 and manifest_path.is_file():
             try:
                 tree = ET.parse(manifest_path)
                 root = tree.getroot()
                 android_ns = "{http://schemas.android.com/apk/res/android}"
+                summary["manifest_package"] = root.attrib.get("package", "")
+                summary["version_name"] = root.attrib.get(f"{android_ns}versionName", "")
+                summary["version_code"] = root.attrib.get(f"{android_ns}versionCode", "")
                 perms = [
                     el.attrib.get(f"{android_ns}name", "")
                     for el in root.findall("uses-permission")
@@ -165,6 +261,7 @@ def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
                 if app is not None:
                     summary["activities_count"] = len(app.findall("activity"))
                     summary["services_count"] = len(app.findall("service"))
+                    summary["receivers_count"] = len(app.findall("receiver"))
                     raw_xml = manifest_path.read_text(encoding="utf-8", errors="ignore").lower()
 
                     ad_markers = {
@@ -174,6 +271,8 @@ def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
                         "IronSource": "ironsource",
                         "Meta Audience Network": "facebook.ads",
                         "Vungle / Liftoff": "vungle",
+                        "Mintegral": "mbridge",
+                        "ByteDance / Pangle": "pangle",
                     }
                     iap_markers = {
                         "Google Play Billing (IAP)": "com.android.vending.billing",
@@ -184,6 +283,7 @@ def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
                         "Adjust Attribution": "adjust",
                         "AppsFlyer": "appsflyer",
                         "Google Play Games Services": "games.v2",
+                        "Facebook SDK": "facebook.sdk",
                     }
 
                     summary["detected_ad_sdks"] = [k for k, v in ad_markers.items() if v in raw_xml]
@@ -196,10 +296,14 @@ def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
                     )
             except Exception as exc:
                 logger.warning("[REA] Manifest XML parse warning: %s", exc)
+        else:
+            logger.warning("[REA] apktool returned %d: %s", proc.returncode, (proc.stderr or "")[-250:])
 
     logger.info(
-        "[REA] STRUCTURAL POSTMORTEM: size=%.2fMB | engine=%s | activities=%d | ad_sdks=%s | iap_sdks=%s | assets=%s",
-        summary["archive_size_mb"],
+        "[REA] STRUCTURAL POSTMORTEM: size=%.2fMB | base=%.2fMB | splits=%d | engine=%s | activities=%d | ad_sdks=%s | iap_sdks=%s | assets=%s",
+        summary["downloaded_archive_size_mb"],
+        summary["base_apk_size_mb"],
+        summary["split_apk_count"],
         summary["engine_hint"],
         summary["activities_count"],
         summary["detected_ad_sdks"],
@@ -209,31 +313,70 @@ def _inspect_manifest_and_counts(apk_path: Path) -> dict[str, Any]:
     return summary
 
 
-def run_ephemeral_inspection(
+def download_and_inspect_apk(
     package_id: str,
+    *,
+    work_dir: Path = DEFAULT_REF_DIR,
     target_apk_url: str = "",
+    auto_wipe: bool = False,
+    strict: bool = True,
 ) -> dict[str, Any]:
-    """Run ephemeral inspection and guarantee permanent wipe of `/tmp/ephemeral_re/`."""
+    """Download real reference APK into work_dir and run REA structural inspection.
+
+    When strict=True, raises RuntimeError if APK download or inspection fails (ZERO fallback).
+    """
     result: dict[str, Any] = {
-        "mode": "ephemeral_direct_apk",
+        "mode": "real_apk_rea_inspection",
+        "package_id": package_id,
+        "work_dir": str(work_dir),
+        "apk_downloaded": False,
         "apk_analyzed": False,
-        "fallback_to_public_recon": False,
+        "download_method": "none",
         "structural_metrics": {},
+        "copied_code_or_assets": 0,
     }
     try:
-        archive = _fetch_package(package_id, target_apk_url=target_apk_url)
+        archive, method, attempt_errors = _fetch_package(
+            package_id=package_id,
+            work_dir=work_dir,
+            target_apk_url=target_apk_url,
+        )
         if archive is None:
-            result["fallback_to_public_recon"] = True
-            logger.info("[REA] Direct APK mirror unavailable; falling back to public Play Store recon.")
+            result["download_errors"] = attempt_errors
+            if strict:
+                raise RuntimeError(
+                    f"[REA STRICT FAIL] Real APK download failed for '{package_id}' in {work_dir}. "
+                    f"Errors: {' | '.join(attempt_errors)}"
+                )
             return result
-        base_apk = _resolve_base_apk(archive)
-        result["structural_metrics"] = _inspect_manifest_and_counts(base_apk)
+
+        result["apk_downloaded"] = True
+        result["download_method"] = method
+        base_apk, all_apks = _resolve_base_apk(archive, work_dir)
+        metrics = _inspect_manifest_and_counts(archive, base_apk, all_apks, work_dir)
+        result["structural_metrics"] = metrics
         result["apk_analyzed"] = True
         return result
     finally:
-        _wipe_ephemeral()
+        if auto_wipe:
+            wipe_ref_dir(work_dir)
+
+
+def run_ephemeral_inspection(
+    package_id: str,
+    target_apk_url: str = "",
+    strict: bool = True,
+) -> dict[str, Any]:
+    """Run ephemeral inspection and guarantee permanent wipe of `/tmp/sk_stage1_ref/`."""
+    return download_and_inspect_apk(
+        package_id=package_id,
+        work_dir=DEFAULT_REF_DIR,
+        target_apk_url=target_apk_url,
+        auto_wipe=True,
+        strict=strict,
+    )
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    print(json.dumps(run_ephemeral_inspection("com.doodle.turboracing3d"), indent=2))
+    print(json.dumps(run_ephemeral_inspection("com.easygames.race", strict=True), indent=2))

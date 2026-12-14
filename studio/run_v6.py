@@ -97,10 +97,10 @@ def run_f6_2_verify() -> dict[str, Any]:
     return report
 
 
-def run_f6_3_verify(game_id: str, genre: str) -> dict[str, Any]:
-    """Verify F6-3: Stage 1 Cleanroom Blueprint + Stage 2 Sculta/Budget/4-View/Audio + HF Checkpoints."""
+def run_f6_3_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
+    """Verify F6-3: Stage 1 Real Research & Cleanroom Blueprint + Stage 2 Sculta/Budget/4-View/Audio + HF Checkpoints."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=True, use_llm=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=True, use_llm=True)
     s2 = run_stage2(game_id=game_id, blueprint_path=Path(s1["blueprint_path"]), out_dir=OUT_DIR, upload_hf=True)
 
     ok = (
@@ -120,10 +120,10 @@ def run_f6_3_verify(game_id: str, genre: str) -> dict[str, Any]:
     return report
 
 
-def run_f6_4_verify(game_id: str, genre: str) -> dict[str, Any]:
+def run_f6_4_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
     """Verify F6-4: Stage 1 + Stage 2 + Stage 3 Godot 4.8 gl_compatibility Xvfb boot + dsh self-healing."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=False, use_llm=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=False, use_llm=True)
     s2 = run_stage2(game_id=game_id, blueprint_path=Path(s1["blueprint_path"]), out_dir=OUT_DIR, upload_hf=False)
     s3 = run_stage3(
         game_id=game_id,
@@ -144,10 +144,10 @@ def run_f6_4_verify(game_id: str, genre: str) -> dict[str, Any]:
     return report
 
 
-def run_f6_5_verify(game_id: str, genre: str) -> dict[str, Any]:
+def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
     """Verify F6-5: Mobile Agent Tester + PulseAudio/FFmpeg Walkthrough + 9.0/10 QA + Signed APK + Security Gate."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=False, use_llm=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=False, use_llm=True)
     bp = Path(s1["blueprint_path"])
     s2 = run_stage2(game_id=game_id, blueprint_path=bp, out_dir=OUT_DIR, upload_hf=False)
     s3 = run_stage3(
@@ -190,10 +190,10 @@ def run_f6_5_verify(game_id: str, genre: str) -> dict[str, Any]:
     return report
 
 
-def run_all_end_to_end(game_id: str, genre: str) -> dict[str, Any]:
+def run_all_end_to_end(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
     """Full autonomous Stage 1 -> 5 production run (4-minute walkthrough + 9.0/10 QA + signed APK + real GitHub Release)."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, upload_hf=True, use_llm=True)
+    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=True, use_llm=True)
     bp = Path(s1["blueprint_path"])
     s2 = run_stage2(game_id=game_id, blueprint_path=bp, out_dir=OUT_DIR, upload_hf=True)
     s3 = run_stage3(
@@ -244,8 +244,13 @@ def run_all_end_to_end(game_id: str, genre: str) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="SK Game Studio v6.0 Modular Stage Runner")
     parser.add_argument("--stage", required=True, help="Stage or checkpoint ID to run")
-    parser.add_argument("--game-id", default="v6.0-neon-block-surge", help="Target game ID")
-    parser.add_argument("--genre", default="puzzle_2d_3d", help="Target game genre")
+    parser.add_argument("--game-id", default="race_master_original", help="Target game ID")
+    parser.add_argument("--genre", default="racing_3d", help="Target game genre")
+    parser.add_argument(
+        "--ref-package",
+        default="com.easygames.race",
+        help="Reference Play Store package ID for Stage 1 real APK & Replica research (default: com.easygames.race)",
+    )
     args = parser.parse_args()
 
     if args.stage == "f6_1_verify":
@@ -257,30 +262,37 @@ def main() -> int:
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "f6_3_verify":
-        rep = run_f6_3_verify(args.game_id, args.genre)
+        rep = run_f6_3_verify(args.game_id, args.genre, args.ref_package)
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "f6_4_verify":
-        rep = run_f6_4_verify(args.game_id, args.genre)
+        rep = run_f6_4_verify(args.game_id, args.genre, args.ref_package)
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "f6_5_verify":
-        rep = run_f6_5_verify(args.game_id, args.genre)
+        rep = run_f6_5_verify(args.game_id, args.genre, args.ref_package)
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "all_end_to_end":
-        rep = run_all_end_to_end(args.game_id, args.genre)
+        rep = run_all_end_to_end(args.game_id, args.genre, args.ref_package)
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "stage1":
-        rep = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
-        print(json.dumps(rep, indent=2))
+        rep = run_stage1(
+            args.game_id,
+            args.genre,
+            OUT_DIR,
+            ref_package=args.ref_package,
+            upload_hf=True,
+            use_llm=True,
+        )
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "stage2":
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
         if not bp.is_file():
-            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
+            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, ref_package=args.ref_package, upload_hf=True, use_llm=True)
             bp = Path(s1["blueprint_path"])
         rep = run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
         print(json.dumps(rep, indent=2))
@@ -290,7 +302,7 @@ def main() -> int:
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
         s2_dir = OUT_DIR / "stage2" / args.game_id
         if not bp.is_file():
-            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=True, use_llm=True)
+            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, ref_package=args.ref_package, upload_hf=True, use_llm=True)
             bp = Path(s1["blueprint_path"])
         if not s2_dir.is_dir():
             run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
@@ -302,7 +314,7 @@ def main() -> int:
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
         proj_dir = OUT_DIR / "stage3" / args.game_id / "godot_project"
         if not bp.is_file() or not proj_dir.is_dir():
-            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, upload_hf=False, use_llm=True)
+            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, ref_package=args.ref_package, upload_hf=False, use_llm=True)
             bp = Path(s1["blueprint_path"])
             run_stage2(args.game_id, bp, OUT_DIR, upload_hf=False)
             s3 = run_stage3(args.game_id, bp, OUT_DIR / "stage2" / args.game_id, OUT_DIR, upload_hf=False, run_godot=True)

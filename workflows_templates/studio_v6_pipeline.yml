@@ -6,7 +6,7 @@ on:
       stage:
         description: "Factory checkpoint or pipeline stage to execute"
         required: true
-        default: "f6_1_verify"
+        default: "stage1"
         type: choice
         options:
           - f6_1_verify
@@ -21,14 +21,19 @@ on:
           - stage5
           - all_end_to_end
       game_id:
-        description: "Target Game ID (e.g., v6.0-neon-block-surge or v6.0-turbo-drift-horizon)"
+        description: "Target Game ID (e.g., race_master_original)"
         required: false
-        default: "v6.0-neon-block-surge"
+        default: "race_master_original"
         type: string
       genre:
-        description: "Target Genre (puzzle_2d_3d or racing_3d)"
+        description: "Target Genre (racing_3d or puzzle_2d_3d)"
         required: false
-        default: "puzzle_2d_3d"
+        default: "racing_3d"
+        type: string
+      ref_package:
+        description: "Reference Play Store package ID for Stage 1 real APK & Replica research"
+        required: false
+        default: "com.easygames.race"
         type: string
 
 permissions:
@@ -51,7 +56,6 @@ jobs:
           GH_TOKEN: ${{ secrets.STUDIO_PAT }}
         run: |
           set -euo pipefail
-          # Verify protected assets exist BEFORE any cleanup
           test -d published_games
           test -f .github/workflows/sync_workflows.yml
 
@@ -75,7 +79,6 @@ jobs:
             fi
           done
 
-          # Re-verify protected assets are 100% untouched
           test -d published_games
           test -f .github/workflows/sync_workflows.yml
 
@@ -100,7 +103,7 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Setup Java 17 (Android APK/AAB Signing)
+      - name: Setup Java 17 (Android APK/AAB Signing & apktool)
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
@@ -117,6 +120,25 @@ jobs:
           python3 -m pip install --upgrade pip -q
           if [ -f requirements.txt ]; then pip install -r requirements.txt -q; fi
 
+      - name: Install Stage 1 Real APK Inspection Tools (apkeep + apktool)
+        if: inputs.stage == 'stage1' || inputs.stage == 'f6_3_verify' || inputs.stage == 'all_end_to_end'
+        run: |
+          set -euo pipefail
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends apktool curl jq >/dev/null
+          mkdir -p "$HOME/.local/bin"
+          APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest" \
+            | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
+          if [ -n "$APKEEP_URL" ]; then
+            curl -fsSL -L "$APKEEP_URL" -o /tmp/apkeep_bin
+            chmod +x /tmp/apkeep_bin
+            mv /tmp/apkeep_bin "$HOME/.local/bin/apkeep"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            echo "[Stage1 Tools] Installed apkeep + apktool successfully."
+          else
+            echo "[Stage1 Tools] WARNING: Could not resolve apkeep release URL; direct APKPure curl will be used."
+          fi
+
       - name: Run Studio v6 Stage
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -131,7 +153,18 @@ jobs:
           ./studio/pipeline_entry.sh python3 -m studio.run_v6 \
             --stage "${{ inputs.stage }}" \
             --game-id "${{ inputs.game_id }}" \
-            --genre "${{ inputs.genre }}"
+            --genre "${{ inputs.genre }}" \
+            --ref-package "${{ inputs.ref_package }}"
+
+      - name: Mandatory Stage 1 Reference APK Hard Cleanup (Always)
+        if: always()
+        run: |
+          rm -rf /tmp/sk_stage1_ref /tmp/ephemeral_re /tmp/apkeep_bin
+          if [ -e /tmp/sk_stage1_ref ]; then
+            echo "[Stage1 Cleanup] ERROR: /tmp/sk_stage1_ref still exists!" >&2
+            exit 1
+          fi
+          echo "[Stage1 Cleanup] VERIFIED: /tmp/sk_stage1_ref permanently deleted."
 
       - name: Upload v6 Stage Outputs
         if: always()

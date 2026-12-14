@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BRAND: dict[str, Any] = {
-    "game_title": "Apex Drift: Highway Legends",
-    "short_title": "Apex Drift",
-    "studio_name": "Velocity Forge Studios",
-    "package_id": "com.velocityforge.apexdrift",
-    "tagline": "45 Supercars. Real Shocker Suspension. Zero Mid-Race Ads.",
+    "game_title": "Nitro Surge: Track Rivals",
+    "short_title": "Nitro Surge",
+    "studio_name": "SK Velocity Forge",
+    "package_id": "com.skgamestudio.nitrosurgetrackrivals",
+    "tagline": "One-Thumb 3D Arcade Racing. Real Obstacles. Zero Mid-Race Ads.",
     "content_rating": "Everyone (PEGI 3 / ESRB E)",
     "palette": {
         "primary_accent": "#FF5722",
@@ -27,6 +27,10 @@ DEFAULT_BRAND: dict[str, Any] = {
         "text_primary": "#F8FAFC",
     },
     "forbidden_reference_terms": [
+        "com.easygames.race",
+        "race master 3d",
+        "saygames",
+        "easygames",
         "com.doodle.turboracing3d",
         "turbo driving racing",
         "doodle mobile",
@@ -36,8 +40,25 @@ DEFAULT_BRAND: dict[str, Any] = {
 }
 
 
-def write_brand_identity(out_path: str | Path = "replica/brand.json") -> dict[str, Any]:
+def build_original_brand(game_id: str = "race_master_original", ref_package: str = "com.easygames.race") -> dict[str, Any]:
+    """Return a 100% original trademark-clean brand dictionary for the target game_id."""
+    brand = json.loads(json.dumps(DEFAULT_BRAND))
+    clean_slug = "".join(ch for ch in game_id.lower() if ch.isalnum())
+    brand["game_id"] = game_id
+    brand["package_id"] = f"com.skgamestudio.{clean_slug or 'nitrosurge'}"
+    forbidden = list(brand.get("forbidden_reference_terms") or [])
+    if ref_package and ref_package.lower() not in [f.lower() for f in forbidden]:
+        forbidden.append(ref_package.lower())
+    brand["forbidden_reference_terms"] = forbidden
+    return brand
+
+
+def write_brand_identity(
+    out_path: str | Path = "replica/brand.json",
+    brand_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    brand = brand_override or DEFAULT_BRAND
     path = Path(out_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(DEFAULT_BRAND, indent=2), encoding="utf-8")
-    return DEFAULT_BRAND
+    path.write_text(json.dumps(brand, indent=2), encoding="utf-8")
+    return brand
