@@ -290,12 +290,8 @@ def main() -> int:
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "stage2":
-        bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
-        if not bp.is_file():
-            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, ref_package=args.ref_package, upload_hf=True, use_llm=True)
-            bp = Path(s1["blueprint_path"])
-        rep = run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
-        print(json.dumps(rep, indent=2))
+        rep = run_stage2(args.game_id, None, OUT_DIR, upload_hf=True)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "stage3":
