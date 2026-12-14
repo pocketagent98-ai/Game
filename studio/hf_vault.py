@@ -67,8 +67,15 @@ class HFVaultV6:
         logger.warning("HF upload failed for %s: %s", remote_path, str(last_err)[:200])
         return {"uploaded": False, "error": str(last_err)[:200], "remote_path": remote_path}
 
-    def upload_folder(self, local_dir: Path, remote_prefix: str, commit_message: str) -> dict[str, Any]:
-        """Upload an entire stage folder to `projects/<game_id>/<stage>/`."""
+    def upload_folder(
+        self,
+        local_dir: Path,
+        remote_prefix: str,
+        commit_message: str,
+        *,
+        delete_patterns: list[str] | str | None = None,
+    ) -> dict[str, Any]:
+        """Upload an entire stage folder to `projects/<game_id>/<stage>/` (optionally replacing stale files)."""
         if not local_dir.is_dir():
             raise FileNotFoundError(f"Local folder missing for HF upload: {local_dir}")
         if not self.configured:
@@ -78,13 +85,16 @@ class HFVaultV6:
         for rtype in (self.repo_type, "model"):
             try:
                 api = self._get_api()
-                api.upload_folder(
-                    folder_path=str(local_dir),
-                    path_in_repo=remote_prefix,
-                    repo_id=self.repo_id,
-                    repo_type=rtype,
-                    commit_message=commit_message,
-                )
+                kwargs: dict[str, Any] = {
+                    "folder_path": str(local_dir),
+                    "path_in_repo": remote_prefix,
+                    "repo_id": self.repo_id,
+                    "repo_type": rtype,
+                    "commit_message": commit_message,
+                }
+                if delete_patterns is not None:
+                    kwargs["delete_patterns"] = delete_patterns
+                api.upload_folder(**kwargs)
                 file_count = sum(1 for p in local_dir.rglob("*") if p.is_file())
                 return {
                     "uploaded": True,

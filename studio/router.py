@@ -3,8 +3,9 @@
 Enforces:
 - NVIDIA NIM 30 RPM Hard-Cap: strict >= 2.0s inter-request gap lock + Exponential Backoff on HTTP 429/503.
 - Gemini High-Limit Decision Router (10,000/day tier) for skill routing, log filtering (500 -> 10 lines), and JSON validation.
-- Gemini Vision VLM Gate (`generate_vision_json`) for 4-view 3D asset & screenshot quality judging.
-- Gemini Lyria Music API (`generate_lyria_music`) for real instrumental BGM generation (ZERO sine-wave fallback).
+- Gemini Vision VLM Gate (`generate_vision_json`) for 4-view 3D asset & Sketchfab thumbnail judging.
+- Gemini Multimodal Audio Judge (`generate_audio_json`) for BGM & racing SFX quality verification.
+- Gemini Lyria Music API (`generate_lyria_music`) for real instrumental BGM generation.
 - Safe Regex JSON extractor (`safe_extract_json`) with balanced-brace scanning (never crashes on LLM chatter or `<think>` tags).
 - Strict Zero-Token-Leak policy: reads API keys only from environment variables, never logs or prints secrets.
 """
@@ -29,10 +30,8 @@ NIM_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
-# 30 RPM Hard-Cap => minimum 2.0s gap between NVIDIA NIM calls
 NIM_MIN_GAP_SECONDS = 2.05
 
-# Model chains (primary -> backup fallbacks)
 NIM_CODE_MODELS = [
     "qwen/qwen3-coder-480b-a35b-instruct",
     "deepseek-ai/deepseek-v3.2",
@@ -76,13 +75,11 @@ def safe_extract_json(raw_text: str) -> Any:
 
     cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_text, flags=re.IGNORECASE).strip()
 
-    # 1. Direct parse
     try:
         return json.loads(cleaned)
     except Exception:
         pass
 
-    # 2. Fenced ```json ... ``` blocks
     for m in re.finditer(r"```(?:json)?\s*\n([\s\S]*?)```", cleaned, flags=re.IGNORECASE):
         candidate = m.group(1).strip()
         try:
@@ -90,7 +87,6 @@ def safe_extract_json(raw_text: str) -> Any:
         except Exception:
             pass
 
-    # 3. Balanced brace/bracket scanner
     for open_ch, close_ch in (("{", "}"), ("[", "]")):
         start = cleaned.find(open_ch)
         while start != -1:
@@ -151,7 +147,7 @@ def _extract_audio_from_interaction(obj: Any) -> tuple[str | None, str]:
 
 
 class StudioRouterV6:
-    """Thread-safe NVIDIA NIM (30 RPM) + Gemini High-Limit Decision, Vision & Lyria Router."""
+    """Thread-safe NVIDIA NIM (30 RPM) + Gemini High-Limit Decision, Vision, Audio Judge & Lyria Router."""
 
     _nim_lock = threading.Lock()
     _last_nim_ts: float = 0.0
@@ -307,12 +303,14 @@ class StudioRouterV6:
         system_instruction: str = "",
         max_tokens: int = 1024,
     ) -> tuple[dict[str, Any], str]:
-        """Evaluate an image (e.g., 4-view 3D render PNG) using Gemini Vision and return strict JSON."""
+        """Evaluate an image (4-view PNG or Sketchfab JPEG/WebP thumbnail) using Gemini Vision and return strict JSON."""
         if not image_path.is_file():
             raise FileNotFoundError(f"Vision input image not found: {image_path}")
         img_bytes = image_path.read_bytes()
         if len(img_bytes) < 256:
             raise ValueError(f"Vision input image too small ({len(img_bytes)} bytes): {image_path}")
+        ext = image_path.suffix.lower()
+        detected_mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
 
         last_err: Exception | None = None
         for model in GEMINI_VISION_MODELS:
@@ -326,7 +324,7 @@ class StudioRouterV6:
                         temperature=0.1,
                         timeout_s=60.0,
                         image_bytes=img_bytes,
-                        image_mime="image/png",
+                        image_mime=detected_mime,
                     )
                     parsed = safe_extract_json(raw)
                     if not isinstance(parsed, dict):
@@ -343,6 +341,52 @@ class StudioRouterV6:
                     time.sleep(1.5)
         raise RuntimeError(f"Gemini Vision router failed across all models: {last_err}")
 
+    def generate_audio_json(
+        self,
+        prompt: str,
+        audio_path: Path,
+        *,
+        system_instruction: str = "",
+        max_tokens: int = 1024,
+    ) -> tuple[dict[str, Any], str]:
+        """Evaluate an audio file (.mp3/.wav/.ogg) using Gemini multimodal audio understanding and return strict JSON."""
+        if not audio_path.is_file():
+            raise FileNotFoundError(f"Audio input file not found: {audio_path}")
+        audio_bytes = audio_path.read_bytes()
+        if len(audio_bytes) < 512:
+            raise ValueError(f"Audio input file too small ({len(audio_bytes)} bytes): {audio_path}")
+        ext = audio_path.suffix.lower()
+        audio_mime = "audio/wav" if ext == ".wav" else ("audio/ogg" if ext == ".ogg" else "audio/mpeg")
+
+        last_err: Exception | None = None
+        for model in GEMINI_VISION_MODELS:
+            for attempt in range(3):
+                try:
+                    raw = self._call_gemini_rest(
+                        model,
+                        prompt,
+                        system_instruction=system_instruction,
+                        max_tokens=max_tokens,
+                        temperature=0.1,
+                        timeout_s=90.0,
+                        image_bytes=audio_bytes,
+                        image_mime=audio_mime,
+                    )
+                    parsed = safe_extract_json(raw)
+                    if not isinstance(parsed, dict):
+                        raise ValueError(f"Expected JSON object from audio judge, got {type(parsed).__name__}")
+                    return parsed, f"gemini:{model}"
+                except urlerror.HTTPError as exc:
+                    last_err = exc
+                    if exc.code in (429, 500, 502, 503, 504):
+                        time.sleep(min(2.0 * (2**attempt), 12.0))
+                        continue
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    time.sleep(1.5)
+        raise RuntimeError(f"Gemini Audio Judge failed across all models: {last_err}")
+
     def generate_lyria_music(
         self,
         prompt: str,
@@ -350,10 +394,7 @@ class StudioRouterV6:
         *,
         timeout_s: float = 180.0,
     ) -> dict[str, Any]:
-        """Generate real music via Gemini Lyria Interactions API (`lyria-3-clip-preview` / `lyria-3.5`).
-
-        ZERO FALLBACK: raises RuntimeError if Lyria API does not return valid audio bytes.
-        """
+        """Generate real music via Gemini Lyria Interactions API (`lyria-3-clip-preview` / `lyria-3.5`)."""
         if not self.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY not configured for Lyria music generation")
 
@@ -361,10 +402,7 @@ class StudioRouterV6:
         for model in GEMINI_LYRIA_MODELS:
             for attempt in range(2):
                 try:
-                    payload = {
-                        "model": model,
-                        "input": prompt,
-                    }
+                    payload = {"model": model, "input": prompt}
                     req = urlrequest.Request(
                         GEMINI_INTERACTIONS_URL,
                         data=json.dumps(payload).encode("utf-8"),
