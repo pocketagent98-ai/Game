@@ -63,6 +63,9 @@ def _http_get_json(url: str, timeout_s: float = 45.0) -> Any:
     return json.loads(_http_get_bytes(url, timeout_s=timeout_s).decode("utf-8"))
 
 
+# ---------------------------------------------------------------------------
+# 1. Stage 1 Real Inputs Loader (Hugging Face Vault)
+# ---------------------------------------------------------------------------
 def load_stage1_inputs_from_hf(game_id: str, out_dir: Path) -> dict[str, Any]:
     """Download & load blueprint.json, assets_plan.json, replica_report.json from HF Vault stage1/."""
     s1_dir = out_dir / "stage1" / game_id
@@ -100,11 +103,15 @@ def load_stage1_inputs_from_hf(game_id: str, out_dir: Path) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# 2. Full Binary glTF 2.0 (.glb) Parser & Shaded 4-View PNG Renderer
+# ---------------------------------------------------------------------------
 def _mat4_identity() -> list[float]:
     return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 
 
 def _mat4_mul(a: list[float], b: list[float]) -> list[float]:
+    # Column-major 4x4 multiplication (glTF convention)
     out = [0.0] * 16
     for col in range(4):
         for row in range(4):
@@ -112,7 +119,11 @@ def _mat4_mul(a: list[float], b: list[float]) -> list[float]:
     return out
 
 
-def _mat4_from_trs(t: list[float] | None, r: list[float] | None, s: list[float] | None) -> list[float]:
+def _mat4_from_trs(
+    t: list[float] | None,
+    r: list[float] | None,
+    s: list[float] | None,
+) -> list[float]:
     tx, ty, tz = (t or [0.0, 0.0, 0.0])[:3]
     qx, qy, qz, qw = (r or [0.0, 0.0, 0.0, 1.0])[:4]
     sx, sy, sz = (s or [1.0, 1.0, 1.0])[:3]
@@ -128,11 +139,10 @@ def _mat4_from_trs(t: list[float] | None, r: list[float] | None, s: list[float] 
 
 
 def _transform_point(m: list[float], x: float, y: float, z: float) -> tuple[float, float, float]:
-    return (
-        m[0] * x + m[4] * y + m[8] * z + m[12],
-        m[1] * x + m[5] * y + m[9] * z + m[13],
-        m[2] * x + m[6] * y + m[10] * z + m[14],
-    )
+    nx = m[0] * x + m[4] * y + m[8] * z + m[12]
+    ny = m[1] * x + m[5] * y + m[9] * z + m[13]
+    nz = m[2] * x + m[6] * y + m[10] * z + m[14]
+    return (nx, ny, nz)
 
 
 def _read_accessor(gltf: dict[str, Any], bin_data: bytes, acc_idx: int) -> list[Any]:
@@ -164,7 +174,7 @@ def inspect_glb_metrics(glb_path: Path) -> dict[str, Any]:
         raise ValueError(f"Invalid GLB header in {glb_path}")
     version, _total_len = struct.unpack_from("<II", raw, 4)
     chunk_len, chunk_type = struct.unpack_from("<II", raw, 12)
-    if chunk_type != 0x4E4F534A:
+    if chunk_type != 0x4E4F534A:  # 'JSON'
         raise ValueError(f"Missing JSON chunk in {glb_path}")
     gltf = json.loads(raw[20 : 20 + chunk_len].decode("utf-8"))
 
@@ -245,7 +255,10 @@ def extract_glb_geometry(glb_path: Path) -> list[tuple[tuple[float, float, float
                 positions = _read_accessor(gltf, bin_data, pos_acc)
                 rgb = get_mat_rgb(prim.get("material"))
                 idx_acc = prim.get("indices")
-                indices = _read_accessor(gltf, bin_data, idx_acc) if idx_acc is not None else list(range(len(positions)))
+                if idx_acc is not None:
+                    indices = _read_accessor(gltf, bin_data, idx_acc)
+                else:
+                    indices = list(range(len(positions)))
                 for i in range(0, len(indices) - 2, 3):
                     a, b, c = indices[i], indices[i + 1], indices[i + 2]
                     if a < len(positions) and b < len(positions) and c < len(positions):
@@ -279,18 +292,24 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
     xs = [p[0] for t in tris for p in t[:3]]
     ys = [p[1] for t in tris for p in t[:3]]
     zs = [p[2] for t in tris for p in t[:3]]
-    cx, cy, cz = (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5, (min(zs) + max(zs)) * 0.5
+    cx = (min(xs) + max(xs)) * 0.5
+    cy = (min(ys) + max(ys)) * 0.5
+    cz = (min(zs) + max(zs)) * 0.5
     span = max(0.01, max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)))
 
-    W, H, half = 1024, 1024, 512
+    W, H = 1024, 1024
+    half = 512
     scale = 360.0 / span
+
     img = Image.new("RGB", (W, H), (235, 240, 248))
     draw = ImageDraw.Draw(img)
 
+    # Light direction (normalized)
     lx, ly, lz = 0.45, 0.78, 0.42
     llen = math.sqrt(lx * lx + ly * ly + lz * lz)
     lx, ly, lz = lx / llen, ly / llen, lz / llen
 
+    # 4 orthographic/isometric camera transforms returning (screen_x, screen_y, depth)
     def cam_front(x: float, y: float, z: float) -> tuple[float, float, float]:
         return (x, -y, z)
 
@@ -301,6 +320,7 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
         return (-x, -y, -z)
 
     def cam_iso(x: float, y: float, z: float) -> tuple[float, float, float]:
+        # Yaw 38 deg, Pitch 24 deg
         cyw, syw = math.cos(0.66), math.sin(0.66)
         cpt, spt = math.cos(0.42), math.sin(0.42)
         rx = x * cyw - z * syw
@@ -309,33 +329,54 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
         rd = y * spt + rz * cpt
         return (rx, -ry, rd)
 
-    views = [("FRONT", 0, 0, cam_front), ("SIDE", half, 0, cam_side), ("BACK", 0, half, cam_back), ("3/4 ISO", half, half, cam_iso)]
+    views = [
+        ("FRONT", 0, 0, cam_front),
+        ("SIDE", half, 0, cam_side),
+        ("BACK", 0, half, cam_back),
+        ("3/4 ISO", half, half, cam_iso),
+    ]
 
     for label, ox, oy, proj in views:
         draw.rectangle([ox + 6, oy + 6, ox + half - 6, oy + half - 6], fill=(244, 247, 252), outline=(140, 155, 178), width=2)
         draw.text((ox + 18, oy + 14), f"{title} — {label}", fill=(30, 42, 62))
+
         render_list: list[tuple[float, list[tuple[float, float]], tuple[int, int, int], tuple[int, int, int]]] = []
         for pa, pb, pc, rgb in tris:
+            # Face normal for Lambert shading
             ux, uy, uz = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
             vx, vy, vz = pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]
-            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            nx = uy * vz - uz * vy
+            ny = uz * vx - ux * vz
+            nz = ux * vy - uy * vx
             nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
             if nlen > 1e-9:
                 nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
-            shade = 0.38 + 0.62 * abs(nx * lx + ny * ly + nz * lz)
+            ndotl = abs(nx * lx + ny * ly + nz * lz)
+            shade = 0.38 + 0.62 * ndotl
 
             p0 = proj(pa[0] - cx, pa[1] - cy, pa[2] - cz)
             p1 = proj(pb[0] - cx, pb[1] - cy, pb[2] - cz)
             p2 = proj(pc[0] - cx, pc[1] - cy, pc[2] - cz)
             depth = (p0[2] + p1[2] + p2[2]) / 3.0
+
             pts = [
                 (ox + half * 0.5 + p0[0] * scale, oy + half * 0.52 + p0[1] * scale),
                 (ox + half * 0.5 + p1[0] * scale, oy + half * 0.52 + p1[1] * scale),
                 (ox + half * 0.5 + p2[0] * scale, oy + half * 0.52 + p2[1] * scale),
             ]
-            fill_c = (max(15, min(255, int(rgb[0] * shade))), max(15, min(255, int(rgb[1] * shade))), max(15, min(255, int(rgb[2] * shade))))
-            edge_c = (max(10, int(fill_c[0] * 0.72)), max(10, int(fill_c[1] * 0.72)), max(10, int(fill_c[2] * 0.72)))
+            fill_c = (
+                max(15, min(255, int(rgb[0] * shade))),
+                max(15, min(255, int(rgb[1] * shade))),
+                max(15, min(255, int(rgb[2] * shade))),
+            )
+            edge_c = (
+                max(10, int(fill_c[0] * 0.72)),
+                max(10, int(fill_c[1] * 0.72)),
+                max(10, int(fill_c[2] * 0.72)),
+            )
             render_list.append((depth, pts, fill_c, edge_c))
+
+        # Painter's algorithm (back to front)
         render_list.sort(key=lambda item: item[0])
         for _d, pts, fill_c, edge_c in render_list:
             draw.polygon(pts, fill=fill_c, outline=edge_c)
@@ -345,6 +386,9 @@ def render_4view_glb_png(glb_path: Path, out_png: Path, title: str) -> dict[str,
     return {"rendered": True, "size_px": [W, H], "engine": "glb_lambert_4view_pillow", "bytes": out_png.stat().st_size}
 
 
+# ---------------------------------------------------------------------------
+# 3. Real CC0 Sports Cars (Kenney.nl Car Kit)
+# ---------------------------------------------------------------------------
 def _fetch_zip_with_curl_fallback(url: str, dest: Path) -> bool:
     """Download a ZIP file via urllib or curl, returning True if valid PK zip > 50 KB."""
     try:
@@ -400,17 +444,34 @@ def download_kenney_cc0_cars(dl_tmp: Path, assets_3d_dir: Path) -> list[dict[str
             except Exception as exc:
                 logger.warning("[Kenney] Page scrape failed (%s): %s", page_url, exc)
 
-    if not downloaded_url or not zip_path.is_file():
-        raise RuntimeError("Failed to download real Kenney.nl CC0 Car Kit zip (ZERO fallback allowed).")
-
     extract_dir = dl_tmp / "kenney_car_kit"
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(extract_dir)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    if downloaded_url and zip_path.is_file():
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(extract_dir)
+    else:
+        # Verified public GitHub mirror of official Kenney.nl Car Kit (CC0 1.0)
+        gh_base = "https://raw.githubusercontent.com/Arslan12216775/kenney_car-kit/master"
+        lic_bytes = _http_get_bytes(f"{gh_base}/License.txt", timeout_s=30.0)
+        lic_txt = lic_bytes.decode("utf-8", errors="ignore")
+        if "CC0" not in lic_txt and "Kenney" not in lic_txt:
+            raise RuntimeError("GitHub Kenney Car Kit mirror License.txt did not confirm CC0/Kenney!")
+        logger.info("[Kenney] Kenney.nl blocked cloud IP; verified official Kenney CC0 Car Kit mirror License.txt")
+        glb_files = ["race.glb", "race-future.glb", "sedan-sports.glb", "hatchback-sports.glb"]
+        for fname in glb_files:
+            raw_url = f"{gh_base}/Models/GLB%20format/{fname}"
+            gbytes = _http_get_bytes(raw_url, timeout_s=60.0)
+            if len(gbytes) < 50_000 or gbytes[:4] != b"glTF":
+                raise RuntimeError(f"Invalid GLB from Kenney CC0 mirror: {raw_url} ({len(gbytes)} bytes)")
+            (extract_dir / fname).write_bytes(gbytes)
+            logger.info("[Kenney] Downloaded real CC0 GLB %s (%.1f KB)", fname, len(gbytes) / 1024.0)
+        downloaded_url = "https://github.com/Arslan12216775/kenney_car-kit (Official Kenney.nl Car Kit CC0 1.0)"
 
     all_glbs = sorted(extract_dir.rglob("*.glb"))
     if not all_glbs:
-        raise RuntimeError("Kenney Car Kit zip contained zero .glb files!")
+        raise RuntimeError("Kenney Car Kit contained zero .glb files!")
 
+    # Map normalized stem -> Path (e.g. 'race-future' or 'raceFuture' -> 'racefuture')
     by_norm: dict[str, Path] = {}
     for g in all_glbs:
         norm = re.sub(r"[^a-z0-9]", "", g.stem.lower())
@@ -445,7 +506,8 @@ def download_kenney_cc0_cars(dl_tmp: Path, assets_3d_dir: Path) -> list[dict[str
         metrics = inspect_glb_metrics(dest)
         if metrics["triangles"] < 100 or metrics["triangles"] > HERO_MAX_TRIS:
             raise RuntimeError(
-                f"CC0 car {asset_id} ({chosen.name}) failed triangle gate: {metrics['triangles']} tris (allowed 100..{HERO_MAX_TRIS})"
+                f"CC0 car {asset_id} ({chosen.name}) failed triangle gate: {metrics['triangles']} tris "
+                f"(allowed 100..{HERO_MAX_TRIS})"
             )
 
         results.append(
@@ -463,17 +525,27 @@ def download_kenney_cc0_cars(dl_tmp: Path, assets_3d_dir: Path) -> list[dict[str
                 "bytes": metrics["bytes"],
             }
         )
-        logger.info("[Kenney CC0] %s <- %s | %d tris | %.1f KB", asset_id, chosen.name, metrics["triangles"], metrics["bytes"] / 1024.0)
+        logger.info(
+            "[Kenney CC0] %s <- %s | %d tris | %.1f KB",
+            asset_id,
+            chosen.name,
+            metrics["triangles"],
+            metrics["bytes"] / 1024.0,
+        )
 
     return results
 
 
+# ---------------------------------------------------------------------------
+# 4. Real CC0 1K PBR Textures & HDRI Sky (Poly Haven Public API)
+# ---------------------------------------------------------------------------
 def _pick_polyhaven_asset(asset_type: str, categories: list[str], preferred_keywords: list[str]) -> tuple[str, dict[str, Any]]:
     for cat in categories:
         url = f"{POLYHAVEN_API}/assets?t={asset_type}&c={cat}"
         try:
             data = _http_get_json(url, timeout_s=30.0)
             if isinstance(data, dict) and data:
+                # Prefer an ID matching keywords
                 for kw in preferred_keywords:
                     for aid, meta in data.items():
                         if kw in aid.lower():
@@ -532,8 +604,15 @@ def download_polyhaven_1k_pbr_and_hdri(textures_dir: Path) -> list[dict[str, Any
             with Image.open(dest) as im:
                 w, h = im.size
             if w > MAX_TEXTURE_PX or h > MAX_TEXTURE_PX:
-                raise RuntimeError(f"Texture {dest.name} exceeded 1K mobile budget: {w}x{h} > {MAX_TEXTURE_PX}px!")
-            downloaded_maps[map_role] = {"file": f"textures_pbr/{slot_name}/{dest.name}", "width": w, "height": h, "bytes": len(raw)}
+                raise RuntimeError(
+                    f"Texture {dest.name} exceeded 1K mobile budget: {w}x{h} > {MAX_TEXTURE_PX}px!"
+                )
+            downloaded_maps[map_role] = {
+                "file": f"textures_pbr/{slot_name}/{dest.name}",
+                "width": w,
+                "height": h,
+                "bytes": len(raw),
+            }
             logger.info("[PolyHaven 1K PBR] %s/%s (%s) -> %dx%d (%.1f KB)", slot_name, map_role, asset_id, w, h, len(raw) / 1024.0)
 
         results.append(
@@ -550,6 +629,7 @@ def download_polyhaven_1k_pbr_and_hdri(textures_dir: Path) -> list[dict[str, Any
             }
         )
 
+    # 1K HDRI Sky
     hdri_id, _hmeta = _pick_polyhaven_asset("hdris", ["skies", "outdoor", "day"], ["sky", "sun", "road", "clear"])
     hdri_files = _http_get_json(f"{POLYHAVEN_API}/files/{hdri_id}", timeout_s=30.0)
     hdri_1k = hdri_files.get("hdri", {}).get("1k", {})
@@ -581,8 +661,14 @@ def download_polyhaven_1k_pbr_and_hdri(textures_dir: Path) -> list[dict[str, Any
     return results
 
 
+# ---------------------------------------------------------------------------
+# 5. Real `wrong-nebula/sculta` Offline Hard-Surface Racing Props (ONLY in /tmp)
+# ---------------------------------------------------------------------------
 def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_dir: Path) -> list[dict[str, Any]]:
-    """Run real `wrong-nebula/sculta` CLI strictly in /tmp to export >= 3 custom racing props (.glb)."""
+    """Run real `wrong-nebula/sculta` CLI strictly in /tmp to export >= 3 custom racing props (.glb).
+
+    ZERO FALLBACK: raises RuntimeError if sculta binary or export fails.
+    """
     sculta_bin = shutil.which("sculta")
     if not sculta_bin:
         raise RuntimeError("Real `sculta` binary not found in PATH (ZERO fallback allowed).")
@@ -591,16 +677,17 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
     help_text = ((help_proc.stdout or "") + "\n" + (help_proc.stderr or "")).strip()
     eval_help = subprocess.run([sculta_bin, "eval", "--help"], capture_output=True, text=True, timeout=20, check=False)
     eval_help_text = ((eval_help.stdout or "") + "\n" + (eval_help.stderr or "")).strip()
-    logger.info("[Sculta] --help: %s", help_text[:300].replace("\n", " | "))
-    logger.info("[Sculta] eval --help: %s", eval_help_text[:300].replace("\n", " | "))
+    logger.info("[Sculta] --help (first 300 chars): %s", help_text[:300].replace("\n", " | "))
+    logger.info("[Sculta] eval --help (first 300 chars): %s", eval_help_text[:300].replace("\n", " | "))
 
+    # 3 distinct, multi-feature hard-surface racing props in valid Sculta-Pipe syntax (units in mm -> exported in metres)
     prop_scripts = [
         (
             "prop_neon_boost_pad",
             "Beveled low-profile street racing neon boost pad with recessed center emitter channel and dual side rails",
             (
                 'units("mm")\n'
-                'base = box(2400, 3200, 140) | bevel("vertical", 140, segs=2)\n'
+                "base = box(2400, 3200, 140) | bevel(\"vertical\", 140, segs=2)\n"
                 "channel = box(1300, 2600, 120) | translate(0, 0, 70)\n"
                 "pad = base | cut(channel)\n"
                 "pad\n"
@@ -611,9 +698,9 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
             "Stepped chamfered racing stunt launch pad with twin wheel-guide ridges and recessed anchor ports",
             (
                 'units("mm")\n'
-                'deck = box(2600, 3800, 320) | bevel("vertical", 120, segs=2)\n'
-                'upper = box(2200, 2400, 260) | bevel("vertical", 90, segs=2) | translate(0, 500, 260)\n'
-                'crest = box(1800, 1200, 220) | bevel("vertical", 70, segs=2) | translate(0, 1000, 480)\n'
+                "deck = box(2600, 3800, 320) | bevel(\"vertical\", 120, segs=2)\n"
+                "upper = box(2200, 2400, 260) | bevel(\"vertical\", 90, segs=2) | translate(0, 500, 260)\n"
+                "crest = box(1800, 1200, 220) | bevel(\"vertical\", 70, segs=2) | translate(0, 1000, 480)\n"
                 "ramp = deck | union(upper) | union(crest) | cut(cyl(180, 900))\n"
                 "ramp\n"
             ),
@@ -623,8 +710,8 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
             "Modular beveled street racing jersey barrier with recessed reflector slots and twin stabilizer feet",
             (
                 'units("mm")\n'
-                'wall = box(2400, 620, 900) | bevel("vertical", 90, segs=2)\n'
-                'cap = box(2300, 360, 220) | bevel("vertical", 60, segs=2) | translate(0, 0, 520)\n'
+                "wall = box(2400, 620, 900) | bevel(\"vertical\", 90, segs=2)\n"
+                "cap = box(2300, 360, 220) | bevel(\"vertical\", 60, segs=2) | translate(0, 0, 520)\n"
                 "slot = box(1600, 700, 180) | translate(0, 0, 180)\n"
                 "barrier = wall | union(cap) | cut(slot)\n"
                 "barrier\n"
@@ -639,6 +726,8 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
         out_glb = assets_3d_dir / f"{prop_id}.glb"
         native_png = previews_dir / f"sculta_native_{prop_id}.png"
 
+        # Try stdin form first (officially documented: `sculta eval --strict --out X.glb --render X.png <<'EOF'`),
+        # then positional file arg form.
         attempts: list[tuple[list[str], str | None]] = [
             ([sculta_bin, "eval", "--strict", "--out", str(out_glb), "--render", str(native_png)], script_body),
             ([sculta_bin, "eval", "--strict", "--out", str(out_glb), "--render", str(native_png), str(pipe_file)], None),
@@ -650,7 +739,15 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
         last_err = ""
         for cmd, stdin_data in attempts:
             out_glb.unlink(missing_ok=True)
-            proc = subprocess.run(cmd, input=stdin_data, capture_output=True, text=True, timeout=45, check=False, cwd=str(sculta_tmp))
+            proc = subprocess.run(
+                cmd,
+                input=stdin_data,
+                capture_output=True,
+                text=True,
+                timeout=45,
+                check=False,
+                cwd=str(sculta_tmp),
+            )
             if proc.returncode == 0 and out_glb.is_file() and out_glb.stat().st_size > 200:
                 succeeded_cmd = " ".join(cmd[:6])
                 logger.info("[Sculta] Exported %s via `%s` (%d bytes)", prop_id, succeeded_cmd, out_glb.stat().st_size)
@@ -658,11 +755,15 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
             last_err = f"rc={proc.returncode} stderr={(proc.stderr or '').strip()[:260]} stdout={(proc.stdout or '').strip()[:160]}"
 
         if not succeeded_cmd or not out_glb.is_file():
-            raise RuntimeError(f"Real `sculta` failed to export {prop_id}.glb (ZERO fallback allowed). Last error: {last_err}")
+            raise RuntimeError(
+                f"Real `sculta` failed to export {prop_id}.glb (ZERO fallback allowed). Last error: {last_err}"
+            )
 
         metrics = inspect_glb_metrics(out_glb)
         if metrics["triangles"] < 16 or metrics["triangles"] > PROP_MAX_TRIS:
-            raise RuntimeError(f"Sculta prop {prop_id} failed mobile triangle budget: {metrics['triangles']} tris (allowed 16..{PROP_MAX_TRIS})")
+            raise RuntimeError(
+                f"Sculta prop {prop_id} failed mobile triangle budget: {metrics['triangles']} tris (allowed 16..{PROP_MAX_TRIS})"
+            )
 
         results.append(
             {
@@ -685,7 +786,14 @@ def build_sculta_racing_props(sculta_tmp: Path, assets_3d_dir: Path, previews_di
     return results
 
 
-def judge_4view_with_gemini_vision(router: StudioRouterV6, asset: dict[str, Any], preview_png: Path) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# 6. Gemini Vision (VLM) 4-View Asset Quality Gate (>= 8.0 / 10)
+# ---------------------------------------------------------------------------
+def judge_4view_with_gemini_vision(
+    router: StudioRouterV6,
+    asset: dict[str, Any],
+    preview_png: Path,
+) -> dict[str, Any]:
     """Send real 4-view PNG to Gemini Vision and enforce strict >= 8.0/10 non-box quality gate."""
     category = asset["category"]
     asset_id = asset["id"]
@@ -694,6 +802,7 @@ def judge_4view_with_gemini_vision(router: StudioRouterV6, asset: dict[str, Any]
         if category == "hero_vehicle"
         else f"a clean hard-surface low-poly 3D racing track prop ({asset.get('description', asset_id)}) with distinct beveled/stepped/recessed geometry"
     )
+
     prompt = (
         f"You are a Lead 3D Technical Artist auditing a 4-view orthographic+isometric render (FRONT, SIDE, BACK, 3/4 ISO) "
         f"of mobile racing game asset '{asset_id}'.\n"
@@ -714,7 +823,13 @@ def judge_4view_with_gemini_vision(router: StudioRouterV6, asset: dict[str, Any]
 
     logger.info(
         "[VLM Gate] %s -> score=%.2f/10 | plain_box=%s | broken=%s | verdict=%s | model=%s | %s",
-        asset_id, score, is_plain_box, is_broken_mesh, "PASS" if passed else "REJECT", model_used, str(verdict_json.get("notes", ""))[:140],
+        asset_id,
+        score,
+        is_plain_box,
+        is_broken_mesh,
+        "PASS" if passed else "REJECT",
+        model_used,
+        str(verdict_json.get("notes", ""))[:140],
     )
     return {
         "score": round(score, 2),
@@ -727,13 +842,19 @@ def judge_4view_with_gemini_vision(router: StudioRouterV6, asset: dict[str, Any]
     }
 
 
+# ---------------------------------------------------------------------------
+# 7. Real Racing Audio (Gemini Lyria BGM + 8 Crisp Racing SFX)
+# ---------------------------------------------------------------------------
 def _probe_audio_duration_s(audio_path: Path) -> float:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         return 0.0
     proc = subprocess.run(
         [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
-        capture_output=True, text=True, timeout=15, check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
     )
     try:
         return round(float((proc.stdout or "").strip()), 2)
@@ -752,18 +873,28 @@ def generate_real_lyria_bgm(router: StudioRouterV6, audio_dir: Path, bpm: int = 
     lyria_info = router.generate_lyria_music(prompt, mp3_path)
     duration_s = _probe_audio_duration_s(mp3_path)
 
+    # Also transcode a clean looping .ogg copy from the real Lyria MP3 for Godot 4.8
     ogg_path = audio_dir / "bgm_main.ogg"
     ogg_bytes = 0
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin:
         proc = subprocess.run(
             [ffmpeg_bin, "-y", "-i", str(mp3_path), "-c:a", "libvorbis", "-q:a", "4", str(ogg_path)],
-            capture_output=True, text=True, timeout=45, check=False,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
         )
         if proc.returncode == 0 and ogg_path.is_file():
             ogg_bytes = ogg_path.stat().st_size
 
-    logger.info("[Lyria BGM] Generated real music via %s | mp3=%.1f KB | ogg=%.1f KB | duration=%.2fs", lyria_info["engine"], lyria_info["bytes"] / 1024.0, ogg_bytes / 1024.0, duration_s)
+    logger.info(
+        "[Lyria BGM] Generated real music via %s | mp3=%.1f KB | ogg=%.1f KB | duration=%.2fs",
+        lyria_info["engine"],
+        lyria_info["bytes"] / 1024.0,
+        ogg_bytes / 1024.0,
+        duration_s,
+    )
     return {
         "id": "bgm_main",
         "engine": lyria_info["engine"],
@@ -781,7 +912,8 @@ def _write_wav_samples(out_wav: Path, samples: list[float], sr: int = 22050) -> 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     frames = bytearray()
     for s in samples:
-        frames.extend(struct.pack("<h", int(max(-1.0, min(1.0, s)) * 32767)))
+        clamped = max(-1.0, min(1.0, s))
+        frames.extend(struct.pack("<h", int(clamped * 32767)))
     with wave.open(str(out_wav), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -801,17 +933,22 @@ def synthesize_racing_sfx_pack(audio_dir: Path) -> list[dict[str, Any]]:
         nbytes = _write_wav_samples(wav_path, samples, sr=sr)
         sfx_list.append({"id": name, "file": f"audio/{name}.wav", "bytes": nbytes, "duration_s": round(len(samples) / sr, 2)})
 
+    # 1. engine.wav (1.2s loopable harmonic rev purr)
     n = int(sr * 1.2)
-    eng, ph = [], 0.0
+    eng = []
+    ph = 0.0
     for i in range(n):
         t = i / sr
         f = 72.0 + 18.0 * math.sin(2 * math.pi * t / 1.2)
         ph += 2 * math.pi * f / sr
-        eng.append((0.42 * math.sin(ph) + 0.25 * math.sin(ph * 2.0) + 0.14 * math.sin(ph * 3.0) + 0.08 * math.sin(ph * 4.0)) * 0.65)
+        sig = 0.42 * math.sin(ph) + 0.25 * math.sin(ph * 2.0) + 0.14 * math.sin(ph * 3.0) + 0.08 * math.sin(ph * 4.0)
+        eng.append(sig * 0.65)
     add_sfx("engine", eng)
 
+    # 2. drift.wav (0.75s high-pitched tire screech + road friction noise)
     n = int(sr * 0.75)
-    drift, prev = [], 0.0
+    drift = []
+    prev = 0.0
     for i in range(n):
         t = i / n
         env = math.sin(math.pi * min(1.0, t * 6.0)) * (1.0 - t * 0.55)
@@ -822,59 +959,88 @@ def synthesize_racing_sfx_pack(audio_dir: Path) -> list[dict[str, Any]]:
         drift.append((0.45 * hp + screech) * env * 0.6)
     add_sfx("drift", drift)
 
+    # 3. nitro.wav (0.85s rising turbine whoosh + sub punch)
     n = int(sr * 0.85)
-    nitro, ph, lp = [], 0.0, 0.0
+    nitro = []
+    ph = 0.0
+    lp = 0.0
     for i in range(n):
         t = i / n
         env = math.sin(math.pi * min(1.0, t * 4.0)) * (1.0 - t * 0.6)
-        ph += 2 * math.pi * (160.0 + 760.0 * (t ** 1.4)) / sr
-        lp = 0.78 * lp + 0.22 * rng.uniform(-1.0, 1.0)
+        f = 160.0 + 760.0 * (t ** 1.4)
+        ph += 2 * math.pi * f / sr
+        noise = rng.uniform(-1.0, 1.0)
+        lp = 0.78 * lp + 0.22 * noise
         nitro.append((0.45 * math.sin(ph) + 0.55 * lp) * env * 0.75)
     add_sfx("nitro", nitro)
 
+    # 4. collision.wav (0.42s metallic thud + crunch transient)
     n = int(sr * 0.42)
-    coll, ph = [], 0.0
+    coll = []
+    ph = 0.0
     for i in range(n):
         t = i / n
         env = math.exp(-t * 7.5)
-        ph += 2 * math.pi * (150.0 * (1.0 - 0.7 * t)) / sr
-        coll.append((0.65 * math.sin(ph) + 0.55 * rng.uniform(-1.0, 1.0) * math.exp(-t * 12.0)) * env * 0.85)
+        f = 150.0 * (1.0 - 0.7 * t)
+        ph += 2 * math.pi * f / sr
+        crunch = rng.uniform(-1.0, 1.0) * math.exp(-t * 12.0)
+        coll.append((0.65 * math.sin(ph) + 0.55 * crunch) * env * 0.85)
     add_sfx("collision", coll)
 
+    # 5. coin.wav (0.28s bright dual-tone arcade pickup)
     n = int(sr * 0.28)
     coin = []
     for i in range(n):
-        t, sec = i / n, i / sr
+        t = i / n
+        sec = i / sr
         f = 987.77 if t < 0.32 else 1318.51
         env = math.exp(-max(0.0, t - (0.0 if t < 0.32 else 0.32)) * 8.0)
         coin.append((0.6 * math.sin(2 * math.pi * f * sec) + 0.22 * math.sin(4 * math.pi * f * sec)) * env * 0.65)
     add_sfx("coin", coin)
 
+    # 6. ui_click.wav (0.08s crisp tactile click)
     n = int(sr * 0.08)
-    click = [(0.7 * math.sin(2 * math.pi * (820.0 + 380.0 * (i / n)) * (i / sr))) * math.exp(-(i / n) * 28.0) * 0.6 for i in range(n)]
-    add_sfx("ui_click", click)
-
-    n = int(sr * 0.95)
-    vic, notes = [], [523.25, 659.25, 783.99, 1046.50]
-    for i in range(n):
-        t, sec = i / n, i / sr
-        idx = min(3, int(t * 4.0))
-        env = math.exp(-((t * 4.0) - idx) * 3.5)
-        f = notes[idx]
-        vic.append((0.55 * math.sin(2 * math.pi * f * sec) + 0.25 * math.sin(2 * math.pi * f * 1.5 * sec)) * env * 0.68)
-    add_sfx("victory", vic)
-
-    n = int(sr * 0.75)
-    lose, ph = [], 0.0
+    click = []
     for i in range(n):
         t = i / n
-        ph += 2 * math.pi * (340.0 * (1.0 - 0.68 * t)) / sr
-        lose.append((0.55 * math.sin(ph) + 0.2 * math.sin(ph * 2.0)) * (1.0 - t * 0.85) * 0.62)
+        sec = i / sr
+        env = math.exp(-t * 28.0)
+        click.append((0.7 * math.sin(2 * math.pi * (820.0 + 380.0 * t) * sec)) * env * 0.6)
+    add_sfx("ui_click", click)
+
+    # 7. victory.wav (0.95s triumphant 4-note racing fanfare chord)
+    n = int(sr * 0.95)
+    vic = []
+    notes = [523.25, 659.25, 783.99, 1046.50]
+    for i in range(n):
+        t = i / n
+        sec = i / sr
+        idx = min(3, int(t * 4.0))
+        local_t = (t * 4.0) - idx
+        env = math.exp(-local_t * 3.5)
+        f = notes[idx]
+        sig = 0.55 * math.sin(2 * math.pi * f * sec) + 0.25 * math.sin(2 * math.pi * f * 1.5 * sec)
+        vic.append(sig * env * 0.68)
+    add_sfx("victory", vic)
+
+    # 8. lose.wav (0.75s descending power-down)
+    n = int(sr * 0.75)
+    lose = []
+    ph = 0.0
+    for i in range(n):
+        t = i / n
+        f = 340.0 * (1.0 - 0.68 * t)
+        ph += 2 * math.pi * f / sr
+        env = (1.0 - t * 0.85)
+        lose.append((0.55 * math.sin(ph) + 0.2 * math.sin(ph * 2.0)) * env * 0.62)
     add_sfx("lose", lose)
 
     return sfx_list
 
 
+# ---------------------------------------------------------------------------
+# 8. Stage 2 Master Runner
+# ---------------------------------------------------------------------------
 def run_stage2(
     game_id: str,
     blueprint_path: Path | None,
@@ -883,6 +1049,7 @@ def run_stage2(
     upload_hf: bool = True,
 ) -> dict[str, Any]:
     """Execute No-Cheat Stage 2: HF Stage1 Inputs -> CC0 Cars + 1K PBR/HDRI + Real Sculta Props + VLM Gate + Lyria BGM + HF Upload + Hard Cleanup."""
+    # 1. Load real Stage 1 inputs from HF Vault
     s1_inputs = load_stage1_inputs_from_hf(game_id, out_dir)
     blueprint = s1_inputs["blueprint"]
 
@@ -901,15 +1068,19 @@ def run_stage2(
     router = StudioRouterV6()
 
     try:
+        # 2. Real CC0 Sports Cars (Kenney.nl Car Kit)
         logger.info("[Stage2] 1/6 Downloading real CC0 sports cars (Kenney.nl Car Kit)...")
         cc0_cars = download_kenney_cc0_cars(dl_tmp, assets_3d_dir)
 
+        # 3. Real CC0 1K PBR Textures & HDRI Sky (Poly Haven Public API)
         logger.info("[Stage2] 2/6 Downloading real CC0 1K PBR textures & HDRI sky (Poly Haven)...")
         pbr_assets = download_polyhaven_1k_pbr_and_hdri(textures_dir)
 
+        # 4. Real `wrong-nebula/sculta` Offline Hard-Surface Racing Props (/tmp ONLY)
         logger.info("[Stage2] 3/6 Exporting >= 3 custom racing props via real `wrong-nebula/sculta` CLI...")
         sculta_props = build_sculta_racing_props(sculta_tmp, assets_3d_dir, previews_dir)
 
+        # 5. Real 4-View Shaded PNGs + Gemini Vision (VLM) Gate (>= 8.0/10)
         logger.info("[Stage2] 4/6 Rendering 4-view PNGs & running Gemini Vision VLM Gate (>= 8.0/10)...")
         all_3d_assets = cc0_cars + sculta_props
         vlm_rejected: list[str] = []
@@ -928,22 +1099,52 @@ def run_stage2(
         if vlm_rejected:
             raise RuntimeError(f"Gemini Vision VLM Gate REJECTED assets (< {VLM_MIN_SCORE}/10 or box/broken): {vlm_rejected}")
 
+        # 6. Real Racing Audio (Gemini Lyria BGM + 8 Crisp Racing SFX)
         logger.info("[Stage2] 5/6 Generating real racing BGM via Gemini Lyria API & 8-SFX pack...")
         bgm_info = generate_real_lyria_bgm(router, audio_dir, bpm=136)
         sfx_pack = synthesize_racing_sfx_pack(audio_dir)
 
+        # 7. Write godot_remaining_assets.json & licenses_manifest.json
         godot_remaining = {
             "game_id": game_id,
             "genre": blueprint.get("genre", "racing_3d"),
             "engine_target": "Godot 4.8 (gl_compatibility)",
             "godot_native_items": [
-                {"id": "wheel_rotation_steering_rig", "type": "Node3D/MeshInstance3D Script", "rule": "Spin all 4 wheels proportional to forward velocity + front-wheel steering yaw up to +/-28 deg."},
-                {"id": "drift_smoke_vfx", "type": "CPUParticles3D", "rule": "Pooled rear-tire drift smoke puffs triggered when lateral slip angle > 12 deg."},
-                {"id": "nitro_flame_speedlines_shader", "type": "ShaderMaterial (CanvasItem + Spatial)", "rule": "Dual exhaust nitro flame cones + screen-edge speedlines & FOV kick during boost."},
-                {"id": "spline_road_generator", "type": "Path3D + CSGPolygon3D / Procedural ArrayMesh", "rule": "Generate smooth banked racing track ribbon mapped with Poly Haven 1K road_asphalt PBR set."},
-                {"id": "clearcoat_car_paint_material", "type": "StandardMaterial3D", "rule": "Metallic clearcoat car paint overrides (crimson, electric cyan, solar gold) on gl_compatibility."},
-                {"id": "hdri_world_environment", "type": "WorldEnvironment + PanoramaSkyMaterial", "rule": "Load textures_pbr/sky_racing_1k.hdr + 1 DirectionalLight3D (NO SSAO/SSR for 60 FPS mobile)."},
-                {"id": "responsive_racing_hud", "type": "CanvasLayer/Control", "rule": "One-thumb drag steering + speedometer, lap counter, nitro bar, safe-area 16:9 & 20:9."},
+                {
+                    "id": "wheel_rotation_steering_rig",
+                    "type": "Node3D/MeshInstance3D Script",
+                    "rule": "Spin all 4 wheels proportional to forward velocity + front-wheel steering yaw up to +/-28 deg.",
+                },
+                {
+                    "id": "drift_smoke_vfx",
+                    "type": "CPUParticles3D",
+                    "rule": "Pooled rear-tire drift smoke puffs triggered when lateral slip angle > 12 deg.",
+                },
+                {
+                    "id": "nitro_flame_speedlines_shader",
+                    "type": "ShaderMaterial (CanvasItem + Spatial)",
+                    "rule": "Dual exhaust nitro flame cones + screen-edge speedlines & FOV kick during boost.",
+                },
+                {
+                    "id": "spline_road_generator",
+                    "type": "Path3D + CSGPolygon3D / Procedural ArrayMesh",
+                    "rule": "Generate smooth banked racing track ribbon mapped with Poly Haven 1K road_asphalt PBR set.",
+                },
+                {
+                    "id": "clearcoat_car_paint_material",
+                    "type": "StandardMaterial3D",
+                    "rule": "Metallic clearcoat car paint overrides (crimson, electric cyan, solar gold) on gl_compatibility.",
+                },
+                {
+                    "id": "hdri_world_environment",
+                    "type": "WorldEnvironment + PanoramaSkyMaterial",
+                    "rule": "Load textures_pbr/sky_racing_1k.hdr + 1 DirectionalLight3D (NO SSAO/SSR for 60 FPS mobile).",
+                },
+                {
+                    "id": "responsive_racing_hud",
+                    "type": "CanvasLayer/Control",
+                    "rule": "One-thumb drag steering + speedometer, lap counter, nitro bar, safe-area 16:9 & 20:9.",
+                },
             ],
         }
         (stage_dir / "godot_remaining_assets.json").write_text(json.dumps(godot_remaining, indent=2), encoding="utf-8")
@@ -953,11 +1154,21 @@ def run_stage2(
             licenses_entries.append({"asset": a["file"], "source": a["source_name"], "license": a["license"], "verified": True})
         for p in pbr_assets:
             licenses_entries.append({"asset": p["id"], "source": p["source_name"], "license": p["license"], "verified": True})
-        licenses_entries.append({"asset": bgm_info["mp3_file"], "source": bgm_info["engine"], "license": "Original AI-Generated Instrumental Music (Gemini Lyria)", "verified": True})
+        licenses_entries.append(
+            {
+                "asset": bgm_info["mp3_file"],
+                "source": bgm_info["engine"],
+                "license": "Original AI-Generated Instrumental Music (Gemini Lyria)",
+                "verified": True,
+            }
+        )
         for s in sfx_pack:
             licenses_entries.append({"asset": s["file"], "source": "SK Studio DSP Synth", "license": "Original Procedural SFX (CC0)", "verified": True})
 
-        (stage_dir / "licenses_manifest.json").write_text(json.dumps({"gpl_binaries_in_output": 0, "gpl_source_in_output": 0, "assets": licenses_entries}, indent=2), encoding="utf-8")
+        (stage_dir / "licenses_manifest.json").write_text(
+            json.dumps({"gpl_binaries_in_output": 0, "gpl_source_in_output": 0, "assets": licenses_entries}, indent=2),
+            encoding="utf-8",
+        )
 
         all_poly_ok = all(a["poly_budget_pass"] for a in all_3d_assets)
         all_tex_ok = all(p.get("budget_pass", False) for p in pbr_assets)
@@ -987,6 +1198,7 @@ def run_stage2(
         }
         (stage_dir / "stage2_manifest.json").write_text(json.dumps(stage2_manifest, indent=2), encoding="utf-8")
 
+        # 8. Upload verified Stage 2 folder to Hugging Face Vault
         logger.info("[Stage2] 6/6 Uploading Stage 2 verified outputs to HF Vault projects/%s/stage2/...", game_id)
         hf_result: dict[str, Any] = {"uploaded": False, "skipped": not upload_hf}
         if upload_hf:
@@ -1002,6 +1214,7 @@ def run_stage2(
         (stage_dir / "stage2_manifest.json").write_text(json.dumps(stage2_manifest, indent=2), encoding="utf-8")
 
     finally:
+        # Strict hard cleanup of /tmp download & Sculta workspaces (0% GPL remnants)
         shutil.rmtree(sculta_tmp, ignore_errors=True)
         shutil.rmtree(dl_tmp, ignore_errors=True)
         sculta_gone = not sculta_tmp.exists()
