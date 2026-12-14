@@ -230,32 +230,34 @@ def _gemini_vision_car_gate(
         "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime, "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    for attempt in range(4):
-        try:
-            resp = requests.post(url, json=payload, timeout=40)
-            if resp.status_code == 429:
-                time.sleep(3 * (attempt + 1))
-                continue
-            if resp.status_code != 200:
-                time.sleep(1.5)
-                continue
-            data = resp.json()
-            parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
-            score = float(parsed.get("score", 0.0))
-            is_mod_hyper = bool(parsed.get("is_modern_hypercar", False))
-            min_score = 8.8 if require_modern_hyper else 8.0
-            ok = bool(parsed.get("pass", False)) and score >= min_score
-            if require_modern_hyper and not is_mod_hyper:
-                ok = False
-            tier = str(parsed.get("tier", "tier2_drift"))
-            if tier not in {"tier1_street", "tier2_drift", "tier3_supercar", "tier4_hypercar"}:
-                tier = "tier4_hypercar" if is_mod_hyper else "tier2_drift"
-            if tier == "tier4_hypercar" and not is_mod_hyper:
-                tier = "tier2_drift"
-            return ok, score, tier, is_mod_hyper
-        except Exception:
-            time.sleep(1.5)
+    models = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
+    for model_name in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=payload, timeout=40)
+                if resp.status_code == 429:
+                    time.sleep(2.5 * (attempt + 1))
+                    continue
+                if resp.status_code != 200:
+                    time.sleep(1.0)
+                    continue
+                data = resp.json()
+                parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+                score = float(parsed.get("score", 0.0))
+                is_mod_hyper = bool(parsed.get("is_modern_hypercar", False))
+                min_score = 8.8 if require_modern_hyper else 8.0
+                ok = bool(parsed.get("pass", False)) and score >= min_score
+                if require_modern_hyper and not is_mod_hyper:
+                    ok = False
+                tier = str(parsed.get("tier", "tier2_drift"))
+                if tier not in {"tier1_street", "tier2_drift", "tier3_supercar", "tier4_hypercar"}:
+                    tier = "tier4_hypercar" if is_mod_hyper else "tier2_drift"
+                if tier == "tier4_hypercar" and not is_mod_hyper:
+                    tier = "tier2_drift"
+                return ok, score, tier, is_mod_hyper
+            except Exception:
+                time.sleep(1.0)
     return False, 0.0, "tier2_drift", False
 
 
@@ -440,15 +442,15 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
         seen_uids.add(uid)
         seen_titles.add(_normalize_title_key(name))
 
-    # Phase 2: Strictly fetch 6+ brand-new MODERN aerodynamic Hypercars (VLM >= 8.8/10) for Tier 4
+    # Phase 2: Strictly fetch 5 brand-new MODERN aerodynamic Hypercars (VLM >= 8.8/10) for Tier 4
     print("[Sketchfab] Phase 2: Searching modern aerodynamic unbranded Hypercars (VLM >= 8.8/10)...", flush=True)
     hyper_cands = _search_candidates(HYPERCAR_QUERIES, headers, seen_uids, seen_titles, require_modern=True, cap=140)
     print(f"[Sketchfab] Modern hypercar candidates: {len(hyper_cands)}", flush=True)
     for cand in hyper_cands:
-        if len(selected_hyper) >= 7:
+        if len(selected_hyper) >= 5:
             break
         ok, score, _tier, is_mod = _gemini_vision_car_gate(cand["thumb"], cand["name"], require_modern_hyper=True)
-        time.sleep(0.35)
+        time.sleep(0.8)
         if not ok or not is_mod:
             continue
         meta = _sf_get(f"{SKETCHFAB_API}/models/{cand['uid']}", headers)
@@ -474,15 +476,15 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
     if len(selected_hyper) < 5:
         raise RuntimeError(f"Only {len(selected_hyper)}/5 modern Tier 4 hypercars passed VLM >= 8.8/10 (ZERO retro fallback).")
 
-    # Phase 3: Fill Tiers 1-3 (15 slots total across street/drift/supercar) with 0 duplicates
+    # Phase 3: Fill Tiers 1-3 (15 slots total across street/drift/supercar + 1 spare) with 0 duplicates
     print("[Sketchfab] Phase 3: Searching clean unbranded Street/Drift/Supercar candidates (VLM >= 8.0/10)...", flush=True)
     gen_cands = _search_candidates(GENERAL_QUERIES, headers, seen_uids, seen_titles, require_modern=False, cap=200)
     print(f"[Sketchfab] Phase 3 general candidates: {len(gen_cands)}", flush=True)
     for cand in gen_cands:
-        if len(selected_other) >= 20:
+        if len(selected_other) >= 16:
             break
         ok, score, tier, is_mod = _gemini_vision_car_gate(cand["thumb"], cand["name"], require_modern_hyper=False)
-        time.sleep(0.35)
+        time.sleep(0.8)
         if not ok:
             continue
         meta = _sf_get(f"{SKETCHFAB_API}/models/{cand['uid']}", headers)
