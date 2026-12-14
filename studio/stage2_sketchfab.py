@@ -64,6 +64,7 @@ BANNED_KEYWORDS = {
     "infiniti", "hyundai", "kia", "alfa", "romeo", "fiat", "peugeot", "renault", "citroen",
     "cadillac", "jeep", "hummer", "chrysler", "pontiac", "plymouth", "lotus", "rimac", "hennessey",
     "shelby", "saleen", "amg", "brabus", "mansory", "f1", "formula 1", "nascar", "hotwheels",
+    "tomaso", "delorean", "dmc", "lancia", "stratos", "quadra", "2077",
     "lego", "minecraft", "voxel", "toy", "cartoon", "chibi", "toon", "pixel", "damaged",
     "wreck", "destroyed", "rust", "rusty", "abandoned", "burnt", "interior", "engine", "wheel",
     "tire", "rim", "truck", "bus", "van", "tank", "bike", "motorcycle", "boat", "plane",
@@ -98,7 +99,7 @@ def _is_clean_unbranded_car(item: Dict[str, Any]) -> bool:
     for bad in BANNED_KEYWORDS:
         if re.search(rf"\b{re.escape(bad)}\b", blob):
             return False
-    if any(w in desc for w in ("ferrari", "lamborghini", "porsche", "bmw", "mercedes", "bugatti")):
+    if any(w in desc for w in ("ferrari", "lamborghini", "porsche", "bmw", "mercedes", "bugatti", "lancia", "delorean", "tomaso")):
         return False
     faces = int(item.get("faceCount") or 0)
     if faces < 1500 or faces > 26000:
@@ -196,7 +197,6 @@ def _pack_gltf_dir_to_glb(extract_dir: Path, out_glb: Path) -> bool:
     gltf = json.loads(gltf_path.read_text(encoding="utf-8"))
 
     bin_data = bytearray()
-    # Pack buffers
     buf_offsets: List[int] = []
     for buf in gltf.get("buffers", []):
         uri = buf.get("uri", "")
@@ -214,7 +214,6 @@ def _pack_gltf_dir_to_glb(extract_dir: Path, out_glb: Path) -> bool:
         bv["byteOffset"] = int(bv.get("byteOffset", 0)) + (buf_offsets[bidx] if bidx < len(buf_offsets) else 0)
         bv["buffer"] = 0
 
-    # Embed external images into bufferViews
     bvs = gltf.setdefault("bufferViews", [])
     for img in gltf.get("images", []):
         uri = img.get("uri")
@@ -289,7 +288,6 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
     selected: List[Dict[str, Any]] = []
     seen_uids = set()
 
-    # Phase 1: Always preserve the 3 user-approved cars first
     print("[Sketchfab] Fetching 3 already-approved cars...", flush=True)
     for item in APPROVED_CARS:
         uid = item["uid"]
@@ -311,10 +309,9 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
         })
         seen_uids.add(uid)
 
-    # Phase 2: Search Sketchfab v3 across diverse car queries until we have 20 VLM-approved cars
     candidates: List[Dict[str, Any]] = []
     for q in SEARCH_QUERIES:
-        if len(candidates) >= 90:
+        if len(candidates) >= 95:
             break
         for lic_slug in ("by", "cc0"):
             params = {
@@ -353,9 +350,8 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
     print(f"[Sketchfab] Filtered clean candidates: {len(candidates)}. Running Pre-Download VLM Gate (>=8.5/10)...", flush=True)
     candidates.sort(key=lambda x: x["likes"], reverse=True)
 
-    # VLM gate & authoritative license verify
     for cand in candidates:
-        if len(selected) >= target_count + 4:  # small buffer in case a download fails
+        if len(selected) >= target_count + 4:
             break
         ok, score, tier = _gemini_vision_car_gate(cand["thumb"], cand["name"])
         time.sleep(0.4)
@@ -381,7 +377,6 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
         })
         print(f"  [VLM PASS] {score:.1f}/10 | {meta.get('name')} ({lic_slug}) -> {tier}", flush=True)
 
-    # Phase 3: Download + Mobile GLB Optimize into 4 Tiers x 5 Cars
     tier_slots: Dict[str, List[Dict[str, Any]]] = {t: [] for t, _, _ in TIER_ORDER}
     final_cars: List[Dict[str, Any]] = []
     tmp_raw_dir = Path(tempfile.mkdtemp(prefix="sf_raw_cars_"))

@@ -1,7 +1,7 @@
-"""Stage 2 Production Audio Engine — 26 Real CC0/MIT Studio SFX + 3 Distinct BGM.
+"""Stage 2 Production Audio Engine — 26 Real CC0/MIT/CC-BY Studio SFX + 3 Distinct BGM.
 
 - ZERO math.sin() / 8-bit / Nokia Snake beeps!
-- Every single SFX and BGM is downloaded from verified CC0-1.0 / MIT real audio sources
+- Every single SFX and BGM is downloaded from verified CC0-1.0 / CC-BY / MIT real audio sources
   and mastered via ffmpeg (44.1 kHz, clean peak normalization, fade-in/out).
 - Mandatory Gemini Multimodal Audio Judge verifies:
   tire_drift, car_to_car_hit, victory_fanfare, coin_pickup, and all 3 BGM tracks.
@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 import requests
 
@@ -53,7 +53,7 @@ BGM_SOURCES = [
     },
 ]
 
-# 26 Real Recorded CC0 / MIT Studio SFX (15 Racing + 11 UI/Garage/Monetization)
+# 26 Real Recorded CC0 / CC-BY / MIT Studio SFX (15 Racing + 11 UI/Garage/Monetization)
 SFX_SOURCES = [
     # --- Racing (15) ---
     {
@@ -80,9 +80,9 @@ SFX_SOURCES = [
     {
         "id": "tire_drift",
         "cat": "racing",
-        "urls": [f"{RAW_GH}/APercy/minekart/master/sounds/kart_drifting.ogg"],
-        "af": "atrim=0:2.2,highpass=f=220,loudnorm=I=-14:TP=-1.0,afade=t=in:st=0:d=0.04,afade=t=out:st=2.0:d=0.2",
-        "credit": "APercy - kart_drifting.ogg (MIT License)",
+        "urls": [f"{RAW_GH}/stesim/godot-vehicle-sandbox/main/assets/sounds/tires_squal_loop.wav"],
+        "af": "atrim=0:2.4,loudnorm=I=-14:TP=-1.0,afade=t=in:st=0:d=0.06,afade=t=out:st=2.2:d=0.2",
+        "credit": "qubodup - Car Tire Squeal Skid Loop (OpenGameArt, CC-BY 3.0)",
     },
     {
         "id": "nitro_ignite",
@@ -106,13 +106,13 @@ SFX_SOURCES = [
         "id": "car_to_car_hit",
         "cat": "racing",
         "urls": [
-            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/punch-hit.wav",
-            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/metal-clang.wav",
-            f"{RAW_GH}/APercy/minekart/master/sounds/kart_collision.ogg",
+            f"{RAW_GH}/drwhut/tabletop-club/master/game/Sounds/MetalHeavy/impactMetal_heavy_000.ogg",
+            f"{RAW_GH}/drwhut/tabletop-club/master/game/Sounds/MetalHeavy/impactMetal_heavy_001.ogg",
+            f"{RAW_GH}/Barty-Bart/motion-graphics/main/skills/sound-effects/sfx/impact/kenney-impact-impactpunch-heavy-000.ogg",
         ],
         "mix": True,
-        "af": "atrim=0:0.9,bass=g=5:f=95,loudnorm=I=-12:TP=-1.0",
-        "credit": "Kenney Impact Sounds (CC0-1.0) + APercy kart_collision (MIT)",
+        "af": "atrim=0:0.85,bass=g=5:f=95,loudnorm=I=-12:TP=-1.0",
+        "credit": "Kenney Impact Metal Heavy 000/001 + Impact Punch Heavy (CC0-1.0)",
     },
     {
         "id": "wall_crash",
@@ -302,7 +302,6 @@ def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str) ->
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY missing for Multimodal Audio Judge")
-    # For large BGM > 1.2MB, send a 15-second clip so inline_data stays snappy & well under limit
     send_bytes = audio_path.read_bytes()
     if len(send_bytes) > 1_200_000:
         tmp_clip = Path(tempfile.mktemp(suffix=".ogg"))
@@ -368,7 +367,6 @@ def build_production_audio_pack(stage2_dir: Path) -> Dict[str, Any]:
     judge_results: Dict[str, Dict[str, Any]] = {}
 
     try:
-        # 1. Build 3 Distinct BGM (.ogg)
         print("[Audio] Building 3 Distinct CC0 BGM tracks...", flush=True)
         for bgm in BGM_SOURCES:
             raw_p = tmp_dir / f"{bgm['id']}_raw"
@@ -398,8 +396,7 @@ def build_production_audio_pack(stage2_dir: Path) -> Dict[str, Any]:
             })
             print(f"  [BGM OK] {bgm['id']} ({kb} KB, {bgm['duration_s']}s)", flush=True)
 
-        # 2. Build 26 Real Studio SFX (.wav)
-        print("[Audio] Building 26 Real Studio CC0/MIT SFX (ZERO math.sin beeps)...", flush=True)
+        print("[Audio] Building 26 Real Studio CC0/CC-BY/MIT SFX (ZERO math.sin beeps)...", flush=True)
         sfx_dir = stage2_dir / "audio" / "sfx"
         sfx_dir.mkdir(parents=True, exist_ok=True)
         for sfx in SFX_SOURCES:
@@ -430,7 +427,6 @@ def build_production_audio_pack(stage2_dir: Path) -> Dict[str, Any]:
             })
             print(f"  [SFX OK] {sfx['id']}.wav ({kb} KB)", flush=True)
 
-        # 3. Mandatory Gemini Multimodal Audio Judge
         print("[Audio] Running Gemini Multimodal Audio Judge on 7 mandatory tracks...", flush=True)
         failures = []
         for aid, rel_path, mime, desc in MANDATORY_JUDGE_LIST:
