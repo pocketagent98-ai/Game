@@ -68,7 +68,7 @@ BANNED_KEYWORDS = {
     "infiniti", "hyundai", "kia", "alfa", "romeo", "fiat", "peugeot", "renault", "citroen",
     "cadillac", "jeep", "hummer", "chrysler", "pontiac", "plymouth", "lotus", "rimac", "hennessey",
     "shelby", "saleen", "amg", "brabus", "mansory", "f1", "formula 1", "nascar", "hotwheels",
-    "tomaso", "delorean", "dmc", "lancia", "stratos", "quadra", "2077",
+    "tomaso", "delorean", "dmc", "oldsmobile", "lancia", "stratos", "quadra", "2077",
     "lego", "minecraft", "voxel", "toy", "cartoon", "chibi", "toon", "pixel", "damaged",
     "wreck", "destroyed", "rust", "rusty", "abandoned", "burnt", "interior", "engine", "wheel",
     "tire", "rim", "truck", "bus", "van", "tank", "bike", "motorcycle", "boat", "plane",
@@ -121,6 +121,20 @@ GENERAL_QUERIES = [
     "roadster sports car",
     "concept car",
     "rally car",
+    "low poly sports car",
+    "game ready car",
+    "jdm car",
+    "tuner car",
+    "arcade racing car",
+    "racing coupe",
+    "track car",
+    "drift coupe",
+    "stock car",
+    "gt3 car",
+    "speedster car",
+    "modern coupe",
+    "street car",
+    "sport coupe",
 ]
 
 
@@ -230,7 +244,7 @@ def _gemini_vision_car_gate(
             parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
             score = float(parsed.get("score", 0.0))
             is_mod_hyper = bool(parsed.get("is_modern_hypercar", False))
-            min_score = 8.8 if require_modern_hyper else 8.5
+            min_score = 8.8 if require_modern_hyper else 8.0
             ok = bool(parsed.get("pass", False)) and score >= min_score
             if require_modern_hyper and not is_mod_hyper:
                 ok = False
@@ -461,10 +475,11 @@ def fetch_20_sketchfab_cars(cars_out_dir: Path, target_count: int = 20) -> List[
         raise RuntimeError(f"Only {len(selected_hyper)}/5 modern Tier 4 hypercars passed VLM >= 8.8/10 (ZERO retro fallback).")
 
     # Phase 3: Fill Tiers 1-3 (15 slots total across street/drift/supercar) with 0 duplicates
-    print("[Sketchfab] Phase 3: Searching clean unbranded Street/Drift/Supercar candidates (VLM >= 8.5/10)...", flush=True)
-    gen_cands = _search_candidates(GENERAL_QUERIES, headers, seen_uids, seen_titles, require_modern=False, cap=85)
+    print("[Sketchfab] Phase 3: Searching clean unbranded Street/Drift/Supercar candidates (VLM >= 8.0/10)...", flush=True)
+    gen_cands = _search_candidates(GENERAL_QUERIES, headers, seen_uids, seen_titles, require_modern=False, cap=200)
+    print(f"[Sketchfab] Phase 3 general candidates: {len(gen_cands)}", flush=True)
     for cand in gen_cands:
-        if len(selected_other) >= 18:
+        if len(selected_other) >= 20:
             break
         ok, score, tier, is_mod = _gemini_vision_car_gate(cand["thumb"], cand["name"], require_modern_hyper=False)
         time.sleep(0.35)

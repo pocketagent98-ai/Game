@@ -295,7 +295,7 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, 
             if not download_sketchfab_model(item["uid"], headers, raw_glb):
                 continue
             time.sleep(0.35)
-            opt = optimize_glb_mobile(raw_glb, opt_glb, target_max_kb=245.0, max_tris=3500, min_tex_px=512)
+            opt = optimize_glb_mobile(raw_glb, opt_glb, target_max_kb=245.0, max_tris=3300, min_tex_px=512)
             # Enforce <= 250 KB and <= 3,500 tris mobile wheel budget
             if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
                 opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=240.0, max_tris=2400, min_tex_px=512)
