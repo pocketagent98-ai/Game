@@ -68,7 +68,7 @@ BANNED_KEYWORDS = {
     "infiniti", "hyundai", "kia", "alfa", "romeo", "fiat", "peugeot", "renault", "citroen",
     "cadillac", "jeep", "hummer", "chrysler", "pontiac", "plymouth", "lotus", "rimac", "hennessey",
     "shelby", "saleen", "amg", "brabus", "mansory", "f1", "formula 1", "nascar", "hotwheels",
-    "tomaso", "delorean", "dmc", "oldsmobile", "lancia", "stratos", "quadra", "2077",
+    "tomaso", "delorean", "dmc", "oldsmobile", "lykan", "lancia", "stratos", "quadra", "2077",
     "lego", "minecraft", "voxel", "toy", "cartoon", "chibi", "toon", "pixel", "damaged",
     "wreck", "destroyed", "rust", "rusty", "abandoned", "burnt", "interior", "engine", "wheel",
     "tire", "rim", "truck", "bus", "van", "tank", "bike", "motorcycle", "boat", "plane",
