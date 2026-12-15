@@ -251,22 +251,30 @@ def _write_master_bridge(
     return out_p
 
 
-def _upload_stage2_to_hf(stage2_dir: Path, game_id: str) -> Tuple[str, int]:
+def _upload_stage2_to_hf(
+    stage2_dir: Path,
+    game_id: str,
+    commit_message: Optional[str] = None,
+    delete_existing: bool = True,
+) -> Tuple[str, int]:
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     if not hf_token:
         raise RuntimeError("HF_TOKEN missing in environment")
     api = HfApi(token=hf_token)
     path_in_repo = f"projects/{game_id}/stage2"
     file_count = sum(1 for p in stage2_dir.rglob("*") if p.is_file())
-    print(f"[HF Vault] Uploading & replacing {file_count} files -> {HF_DATASET_REPO}/{path_in_repo} (delete_patterns='*')...", flush=True)
-    api.upload_folder(
-        folder_path=str(stage2_dir),
-        path_in_repo=path_in_repo,
-        repo_id=HF_DATASET_REPO,
-        repo_type="dataset",
-        delete_patterns="*",
-        commit_message=f"Stage 2 Final Production Upgrade ({game_id}): 6 Sketchfab wheels, 20 sharp cars + rig audit, high-detail parts/props/pickups/decals/17 UI, 6-lv upgrades, 33 SFX + 4 TTS voice + bridge",
-    )
+    mode_lbl = "delete_patterns='*'" if delete_existing else "incremental checkpoint"
+    print(f"[HF Vault] Uploading {file_count} files -> {HF_DATASET_REPO}/{path_in_repo} ({mode_lbl})...", flush=True)
+    upload_kwargs: Dict[str, Any] = {
+        "folder_path": str(stage2_dir),
+        "path_in_repo": path_in_repo,
+        "repo_id": HF_DATASET_REPO,
+        "repo_type": "dataset",
+        "commit_message": commit_message or f"Stage 2 Final Production Upgrade ({game_id}): 6 Sketchfab wheels, 20 sharp cars + rig audit, high-detail parts/props/pickups/decals/17 UI, 6-lv upgrades, 33 SFX + 4 TTS voice + bridge",
+    }
+    if delete_existing:
+        upload_kwargs["delete_patterns"] = "*"
+    api.upload_folder(**upload_kwargs)
     return f"https://huggingface.co/datasets/{HF_DATASET_REPO}/tree/main/{path_in_repo}", file_count
 
 
@@ -297,6 +305,33 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
         decals = build_5_road_decals(work_root)
         ui_icons = build_17_ui_and_garage_icons(work_root)
         write_upgrade_evolution_system(work_root)
+
+        # 5b. Incremental HF Checkpoint Upload BEFORE Audio Judge so 6 wheels, 20 cars, 7 biomes, 25 props & 17 UI icons are never lost
+        checkpoint_manifest = {
+            "game_id": game_id,
+            "original_title": "Nitro Surge: Track Rivals",
+            "genre": genre,
+            "built_at_utc": datetime.now(timezone.utc).isoformat(),
+            "status": "CHECKPOINT_PRE_AUDIO",
+            "wheels": wheels,
+            "wheel_uniqueness_audit": wheel_audit,
+            "cars": cars,
+            "parts": biomes_props["parts"],
+            "props": biomes_props["props"],
+            "env_props": biomes_props["env_props"],
+            "pickups": biomes_props["pickups"],
+            "decals": decals,
+            "ui_icons": ui_icons,
+            "biomes": biomes_props["biomes"],
+        }
+        (work_root / "stage2_manifest.json").write_text(json.dumps(checkpoint_manifest, indent=2), encoding="utf-8")
+        ckpt_url, ckpt_files = _upload_stage2_to_hf(
+            work_root,
+            game_id,
+            commit_message=f"Stage 2 Checkpoint ({game_id}): 6 Alloy Wheels + 20 Sharp Cars + Rig Audit + 7 Biomes + 25 Props + 5 Decals + 17 UI Icons",
+            delete_existing=False,
+        )
+        print(f"[HF Checkpoint OK] Saved {ckpt_files} verified 3D/2D assets -> {ckpt_url}", flush=True)
 
         # 6. Full Production Audio Pack (33 SFX + 4 Gemini TTS Voice Callouts + 3 BGM + 15-track Audio Judge)
         audio_info = build_production_audio_pack(work_root, hf_cache_dir=hf_cache_dir)

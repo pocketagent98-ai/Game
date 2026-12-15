@@ -357,11 +357,16 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path, hf_cache_dir: Optional[P
                 continue
             time.sleep(0.35)
             opt = optimize_glb_mobile(raw_glb, opt_glb, target_max_kb=245.0, max_tris=3300, min_tex_px=512)
-            # Enforce <= 250 KB and <= 3,500 tris mobile wheel budget
+            # Strictly enforce <= 250 KB and <= 3,500 tris mobile wheel budget on ALL 6 wheels
             if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
                 opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=240.0, max_tris=2400, min_tex_px=512)
             if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
-                opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=235.0, max_tris=1800, min_tex_px=512)
+                opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=230.0, max_tris=1600, min_tex_px=512)
+            if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
+                opt = optimize_glb_mobile(opt_glb, opt_glb, target_max_kb=220.0, max_tris=1200, min_tex_px=256)
+            if opt["opt_kb"] > 250.0 or opt["opt_tris"] > 3500:
+                print(f"  [WHEEL SKIP >BUDGET] {item['name']} stayed at {opt['opt_kb']} KB / {opt['opt_tris']} tris", flush=True)
+                continue
             try:
                 p4 = tmp_dir / f"{item['uid']}_4view.png"
                 render_4view_glb_png(opt_glb, p4, item["name"], size=512)
