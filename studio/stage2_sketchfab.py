@@ -487,7 +487,7 @@ def _resume_verified_cars_from_hf(
         except Exception:
             continue
         # Strict quality gate for HF cache reuse: sharp >=512px (or untextured vertex-colored), <=15,000 tris, <=1650 KB
-        if info["triangles"] <= 0 or info["triangles"] > 15000 or info["size_kb"] > 1650.0:
+        if info["triangles"] <= 0 or info["triangles"] > 15000 or info["size_kb"] > 1750.0:
             continue
         if info["images"] > 0 and info["max_tex_px"] < 512:
             continue

@@ -31,7 +31,10 @@ from studio.stage2_props_biomes import build_biomes_and_props
 from studio.stage2_sketchfab import fetch_20_sketchfab_cars
 from studio.stage2_ui_decals_upgrades import (
     build_17_ui_and_garage_icons,
+    build_2_celebration_vfx_sprites,
     build_5_road_decals,
+    write_dual_currency_economy,
+    write_paint_catalog,
     write_upgrade_evolution_system,
 )
 from studio.stage2_wheels_rig import fetch_6_distinct_sketchfab_wheels, normalize_and_audit_20_cars
@@ -125,8 +128,8 @@ def _write_credits_and_licenses(
         f"- 4 High-Detail Spoilers & 3 Boosters (`models/parts/`): {len(biomes_props['parts'])} GLBs",
         f"- 7 Core Track & Garage Props (`models/props/`): {len(biomes_props['props'])} GLBs",
         f"- 7 Roadside Environment Props (`models/props/env/`): {len(biomes_props['env_props'])} GLBs",
-        f"- 4 3D Pickups (`models/pickups/`): {len(biomes_props['pickups'])} GLBs",
-        "- 5 Road/Hazard Decals (`textures/decals/`, 512px transparent PNG) + 17 UI/Garage Icons (`textures/ui/`, 256-512px transparent PNG)",
+        f"- 5 3D Pickups (`models/pickups/`, incl. `pickup_diamond.glb`): {len(biomes_props['pickups'])} GLBs",
+        "- 5 Road/Hazard Decals (`textures/decals/`, 512px transparent PNG) + 18 UI/Garage Icons (`textures/ui/`, incl. `icon_diamond.png`, 256-512px transparent PNG) + 2 Celebration VFX Sprites (`textures/vfx/`, 256px transparent PNG)",
         "",
         "## 5. Background Music (3 Distinct CC0-1.0 Tracks)",
     ]
@@ -175,6 +178,8 @@ def _write_godot_remaining_assets(stage2_dir: Path) -> None:
             "master_bridge": "stage2_master_bridge.json",
             "car_rig_audit": "car_rig_audit.json",
             "upgrade_evolution_system": "upgrade_evolution_system.json",
+            "dual_currency_economy": "dual_currency_economy.json",
+            "paint_catalog": "paint_catalog.json",
             "track_biomes_1000": "track_biomes_1000.json",
             "graphics_presets": "graphics_presets.json",
             "credits": "CREDITS.md",
@@ -193,6 +198,7 @@ def _write_master_bridge(
     biomes_props: Dict[str, Any],
     decals: List[Dict[str, Any]],
     ui_icons: List[Dict[str, Any]],
+    vfx_sprites: List[Dict[str, Any]],
     audio_info: Dict[str, Any],
 ) -> Path:
     vs = s1_refs.get("video_study") or {}
@@ -212,6 +218,8 @@ def _write_master_bridge(
         "stage2_json_schemas": {
             "car_rig_audit": "car_rig_audit.json",
             "upgrade_evolution_system": "upgrade_evolution_system.json",
+            "dual_currency_economy": "dual_currency_economy.json",
+            "paint_catalog": "paint_catalog.json",
             "track_biomes_1000": "track_biomes_1000.json",
             "graphics_presets": "graphics_presets.json",
             "godot_remaining_assets": "godot_remaining_assets.json",
@@ -227,6 +235,7 @@ def _write_master_bridge(
             "pickups": {p["name"]: p["file"] for p in biomes_props["pickups"]},
             "decals": {d["name"]: d["file"] for d in decals},
             "ui_icons": {u["name"]: u["file"] for u in ui_icons},
+            "vfx_sprites": {v["name"]: v["file"] for v in vfx_sprites},
             "bgm": {b["id"]: b["file"] for b in audio_info["bgm"]},
             "sfx": {s["id"]: s["file"] for s in audio_info["sfx"]},
             "voice": {v["id"]: v["file"] for v in audio_info["voice"]},
@@ -240,6 +249,8 @@ def _write_master_bridge(
             "pickups": len(biomes_props["pickups"]),
             "decals": len(decals),
             "ui_icons": len(ui_icons),
+            "vfx_sprites": len(vfx_sprites),
+            "paint_presets": 16,
             "biomes": len(biomes_props["biomes"]),
             "bgm": audio_info["bgm_count"],
             "sfx": audio_info["sfx_count"],
@@ -300,11 +311,14 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
         # 3. 7 Poly Haven Biomes + High-Detail 4 Spoilers, 3 Boosters, 7 Track Props, 7 Env Props, 4 Pickups
         biomes_props = build_biomes_and_props(work_root, hf_cache_dir=hf_cache_dir)
 
-        # 4 & 5. 5 Road Decals + 17 UI/Garage Icons + 6-Level Upgrade Evolution System JSON
-        print("[UI/Decals] Generating 5 Road/Hazard Decals + 17 UI/Garage Icons + upgrade_evolution_system.json...", flush=True)
+        # 4 & 5. 5 Road Decals + 18 UI/Garage Icons (incl. icon_diamond) + 2 Celebration VFX Sprites + Economy & Paint JSONs
+        print("[UI/Decals/VFX] Generating 5 Decals + 18 UI Icons + 2 Celebration VFX Sprites + Dual-Currency & 16-Preset Paint Catalog...", flush=True)
         decals = build_5_road_decals(work_root)
         ui_icons = build_17_ui_and_garage_icons(work_root)
+        vfx_sprites = build_2_celebration_vfx_sprites(work_root)
         write_upgrade_evolution_system(work_root)
+        write_dual_currency_economy(work_root)
+        write_paint_catalog(work_root)
 
         # 5b. Incremental HF Checkpoint Upload BEFORE Audio Judge so 6 wheels, 20 cars, 7 biomes, 25 props & 17 UI icons are never lost
         checkpoint_manifest = {
@@ -322,6 +336,9 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
             "pickups": biomes_props["pickups"],
             "decals": decals,
             "ui_icons": ui_icons,
+            "vfx_sprites": vfx_sprites,
+            "dual_currency_economy": "dual_currency_economy.json",
+            "paint_catalog": "paint_catalog.json",
             "biomes": biomes_props["biomes"],
         }
         (work_root / "stage2_manifest.json").write_text(json.dumps(checkpoint_manifest, indent=2), encoding="utf-8")
@@ -339,7 +356,7 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
         # 7. Credits, Licenses, Godot Remaining, Master Bridge & Manifest
         _write_credits_and_licenses(work_root, cars, wheels, biomes_props, audio_info)
         _write_godot_remaining_assets(work_root)
-        _write_master_bridge(work_root, game_id, s1_refs, cars, wheels, biomes_props, decals, ui_icons, audio_info)
+        _write_master_bridge(work_root, game_id, s1_refs, cars, wheels, biomes_props, decals, ui_icons, vfx_sprites, audio_info)
 
         manifest = {
             "game_id": game_id,
@@ -359,6 +376,8 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
                 "pickups_count": len(biomes_props["pickups"]),
                 "decals_count": len(decals),
                 "ui_icons_count": len(ui_icons),
+                "vfx_sprites_count": len(vfx_sprites),
+                "paint_presets_count": 16,
                 "biomes_count": len(biomes_props["biomes"]),
                 "sfx_count": audio_info["sfx_count"],
                 "voice_count": audio_info["voice_count"],
@@ -406,6 +425,15 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
             print(f"  {k}: PASS={v['pass']} | score={v['score']}/10 | beep={v['is_8bit_beep']} | {v['verdict']}", flush=True)
         sep_wheels_count = rig_audit.get("cars_with_separate_wheel_nodes", 0)
         print(f"=== CAR RIG AUDIT: audited={rig_audit.get('total_cars_audited', 0)} | sep_wheels={sep_wheels_count} ===", flush=True)
+        print("=== STAGE 2.1 MICRO-PATCH ADD-ONS PROOF ===", flush=True)
+        for item in [x for x in biomes_props["pickups"] if x["name"] == "pickup_diamond"]:
+            print(f"  [3D DIAMOND] {item['file']} | {item['size_kb']} KB | {item['tris']} tris", flush=True)
+        for item in [x for x in ui_icons if x["name"] == "icon_diamond"] + vfx_sprites:
+            print(f"  [2D PNG] {item['file']} | {item['size_px']} | {item['size_kb']} KB", flush=True)
+        for sid in ("diamond_pickup", "fireworks_celebration"):
+            v = audio_info["audio_judge"].get(sid, {})
+            print(f"  [NEW SFX JUDGE] {sid}: PASS={v.get('pass')} | score={v.get('score')}/10 | beep={v.get('is_8bit_beep')} | {v.get('verdict')}", flush=True)
+        print("  [JSONS] dual_currency_economy.json + paint_catalog.json (16 presets) + stage2_master_bridge.json updated", flush=True)
         print(f"=== HF STAGE 2 URL ({hf_files_uploaded} files): {hf_url} ===", flush=True)
         return manifest
     finally:
