@@ -113,8 +113,9 @@ def _vlm_single_wheel_gate(thumb_url: str, title: str) -> Tuple[bool, float, str
         "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime, "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    for attempt in range(4):
+    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+      url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+      for attempt in range(3):
         try:
             resp = requests.post(url, json=payload, timeout=35)
             if resp.status_code == 429:
@@ -169,8 +170,9 @@ def _vlm_6_wheels_uniqueness_gate(grid_png: Path) -> Dict[str, Any]:
         "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/png", "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    for attempt in range(4):
+    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+      url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+      for attempt in range(3):
         try:
             resp = requests.post(url, json=payload, timeout=50)
             if resp.status_code == 429:
@@ -196,7 +198,37 @@ def _vlm_6_wheels_uniqueness_gate(grid_png: Path) -> Dict[str, Any]:
     return {"pass": False, "uniqueness_score": 0.0, "duplicates_found": [], "weak_slots": [], "notes": "vlm_error"}
 
 
-def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    # Smart HF Resume: reuse all 6 Alloy Wheels if already verified on HF (<=250 KB, <=3500 tris, grid VLM >= 8.5)
+    if hf_cache_dir and (hf_cache_dir / "stage2_manifest.json").is_file():
+        try:
+            m = json.loads((hf_cache_dir / "stage2_manifest.json").read_text(encoding="utf-8"))
+            cw = m.get("wheels", [])
+            ca = m.get("wheel_uniqueness_audit", {})
+            if len(cw) == 6 and ca.get("pass") and float(ca.get("uniqueness_score", 0)) >= 8.5:
+                all_ok = True
+                resumed_wheels = []
+                for w in cw:
+                    src_glb = hf_cache_dir / w["file"]
+                    if not src_glb.is_file():
+                        all_ok = False
+                        break
+                    info = inspect_glb(src_glb)
+                    if info["size_kb"] > 250.0 or info["triangles"] <= 0 or info["triangles"] > 3500:
+                        all_ok = False
+                        break
+                    dst_glb = stage2_dir / w["file"]
+                    dst_glb.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_glb, dst_glb)
+                    rw = dict(w)
+                    rw["size_kb"] = info["size_kb"]
+                    rw["tris"] = info["triangles"]
+                    resumed_wheels.append(rw)
+                if all_ok and len(resumed_wheels) == 6:
+                    print(f"[Wheels] Smart HF Resume loaded all 6 verified Alloy Wheels (score={ca['uniqueness_score']}/10)!", flush=True)
+                    return resumed_wheels, ca
+        except Exception:
+            pass
     """Fetch 6 visually distinct real Alloy Wheels from Sketchfab API v3 + 4-view grid VLM audit."""
     token = os.environ.get("SKETCHFAB_API_TOKEN", "").strip()
     if not token:
