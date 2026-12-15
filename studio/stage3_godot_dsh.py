@@ -39,6 +39,7 @@ from studio.stage3_godot_screens import write_all_screens
 logger = logging.getLogger("studio.stage3_godot_dsh")
 
 ERROR_PATTERNS = (
+    "SK_WHEEL_FIT_AUDIT]",
     "SCRIPT ERROR",
     "PARSE ERROR",
     "Parser Error",
@@ -253,6 +254,7 @@ def audit_stage3_anti_cheat(proj_dir: Path) -> dict[str, Any]:
     }
 
 
+
 def audit_mobile_lock(proj_dir: Path) -> dict[str, Any]:
     """Compatibility helper used by Stage 3 & Stage 4 Mobile 60 FPS Lock audits."""
     ac = audit_stage3_anti_cheat(proj_dir)
@@ -316,6 +318,7 @@ def _run_godot_import_and_audit(
     xvfb = shutil.which("xvfb-run")
     env = os.environ.copy()
     env["SK_SCREENSHOT_AUDIT"] = "1"
+    env["SK_WHEEL_FIT_AUDIT"] = "1"
     env["SK_SCREENSHOT_DIR"] = str(screenshots_dir)
     env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 

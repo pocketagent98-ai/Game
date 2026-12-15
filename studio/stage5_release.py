@@ -8,8 +8,8 @@ Enforces:
   * `CREDITS.md` present in project
 - Real Signed arm64-v8a Android APK Export (`nitro_surge_track_rivals.apk`) via Godot 4.8 + cached Export Templates + Java 17 keystore
   (excludes unnecessary cache/unimported files without degrading assets; reports exact APK size honestly).
-- Preserved Releases Lock: NEVER modifies or deletes `v3.0-neon-block-surge`, `v5.0-upg6-verified`, `v6.0-neon-block-surge`, `v6.0-turbo-drift-horizon`.
-- Real GitHub Release tag `v6.1-nitro-surge-track-rivals` via `STUDIO_PAT` / `gh release create`, attaching:
+- Preserved Releases Lock: NEVER modifies or deletes `v3.0-neon-block-surge`, `v5.0-upg6-verified`, `v6.0-neon-block-surge`, `v6.0-turbo-drift-horizon`, `v6.1-nitro-surge-track-rivals`.
+- Real GitHub Release tag `v6.2-nitro-surge-track-rivals` via `STUDIO_PAT` / `gh release create`, attaching:
   `nitro_surge_track_rivals.apk`, `walkthrough.mp4`, and `qa_report.json`.
 - Permanent HF Vault archive (`projects/<game_id>/final/`) + `/tmp` cleanup.
 """
@@ -36,6 +36,7 @@ PRESERVED_RELEASE_TAGS = {
     "v5.0-upg6-verified",
     "v6.0-neon-block-surge",
     "v6.0-turbo-drift-horizon",
+    "v6.1-nitro-surge-track-rivals",
 }
 
 SECRET_REGEXES = [
@@ -51,9 +52,9 @@ FORBIDDEN_GPL_MARKERS = ("sculta", "cargo.toml", "license-gpl", "gpl-3.0")
 
 def _resolve_release_tag_and_apk_name(game_id: str, title: str) -> tuple[str, str]:
     if game_id == "race_master_original":
-        return "v6.1-nitro-surge-track-rivals", "nitro_surge_track_rivals.apk"
+        return "v6.2-nitro-surge-track-rivals", "nitro_surge_track_rivals.apk"
     slug = re.sub(r"[^a-z0-9]+", "_", (title or game_id).lower()).strip("_") or game_id
-    return f"v6.1-{slug.replace('_', '-')}", f"{slug}.apk"
+    return f"v6.2-{slug.replace('_', '-')}", f"{slug}.apk"
 
 
 def run_security_license_gate(proj_dir: Path, apk_path: Path | None = None) -> dict[str, Any]:
@@ -386,7 +387,7 @@ def run_stage5(
         if qa_report_path.is_file():
             shutil.copy2(qa_report_path, stage5_dir / "qa_report.json")
 
-        # 3. Publish GitHub Release v6.1-nitro-surge-track-rivals
+        # 3. Publish GitHub Release v6.2-nitro-surge-track-rivals
         release_info: dict[str, Any] = {"published": False, "skipped_dry_run": not publish_release}
         if publish_release and gate["passed"] and apk_ok:
             release_info = _create_github_release(
