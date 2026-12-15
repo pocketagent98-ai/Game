@@ -406,10 +406,10 @@ MANDATORY_JUDGE_LIST = [
 ]
 
 VOICE_CALLOUTS = [
-    ("voice_321_go", "Say in an energetic, hype arcade racing stadium announcer voice: Three! Two! One! Go!"),
-    ("voice_nitro_surge", "Say in an explosive, hyped arcade racing announcer voice: Nitro Surge!"),
-    ("voice_boss_battle", "Say in an intense, dramatic arcade racing announcer voice: Boss Battle! Beat the Rival!"),
-    ("voice_victory", "Say in a triumphant, high-energy arcade racing announcer voice: Victory! Champion!"),
+    ("voice_321_go", "Say in an energetic, hype arcade racing stadium announcer voice: Three! Two! One! Go!", "Three! Two! One! Go!"),
+    ("voice_nitro_surge", "Say in an explosive, hyped arcade racing announcer voice: Nitro Surge!", "Nitro Surge!"),
+    ("voice_boss_battle", "Say in an intense, dramatic arcade racing announcer voice: Boss Battle! Beat the Rival!", "Boss Battle! Beat the Rival!"),
+    ("voice_victory", "Say in a triumphant, high-energy arcade racing announcer voice: Victory! Champion!", "Victory! Champion!"),
 ]
 
 
@@ -568,12 +568,44 @@ def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str, tm
     return {"pass": False, "score": 0.0, "is_8bit_beep": False, "is_pure_noise": False, "verdict": "judge_error"}
 
 
-def _generate_gemini_tts_voice(prompt_text: str, out_wav: Path, tmp_dir: Path) -> bool:
-    """Generate high-energy race announcer voice clip via Gemini TTS REST API and master to 44.1kHz WAV."""
+def _generate_neural_edge_tts(spoken_text: str, out_wav: Path, tmp_dir: Path) -> bool:
+    """Real neural stadium announcer voice failover via edge-tts (en-US-GuyNeural, ZERO robotic beeps)."""
+    import sys
+    try:
+        import edge_tts  # noqa: F401
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "edge-tts"], capture_output=True, timeout=60)
+    raw_mp3 = tmp_dir / f"{out_wav.stem}_edge.mp3"
+    cmd = [
+        sys.executable, "-m", "edge_tts",
+        "--voice", "en-US-GuyNeural",
+        "--rate=+10%",
+        "--pitch=+3Hz",
+        "--text", spoken_text,
+        "--write-media", str(raw_mp3),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+    if res.returncode != 0 or not raw_mp3.exists() or raw_mp3.stat().st_size < 1024:
+        print(f"  [EdgeTTS WARN] rc={res.returncode} err={res.stderr[:160]}", flush=True)
+        return False
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    ok = _run_ffmpeg([
+        "-i", str(raw_mp3),
+        "-af", "highpass=f=90,compand=attacks=0.01:decays=0.12:points=-80/-80|-18/-10|0/-2,loudnorm=I=-13:TP=-1.0",
+        "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_wav),
+    ])
+    return ok and out_wav.exists() and out_wav.stat().st_size > 4096
+
+
+def _generate_gemini_tts_voice(prompt_text: str, spoken_text: str, out_wav: Path, tmp_dir: Path) -> Optional[str]:
+    """Generate high-energy race announcer voice clip via Gemini TTS REST API (with real neural EdgeTTS failover)."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY missing for Gemini TTS Voice Callouts")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    models_to_try = [
+        ("gemini-2.5-flash-preview-tts", 2),
+        ("gemini-2.5-pro-preview-tts", 1),
+    ]
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
         "generationConfig": {
@@ -585,46 +617,54 @@ def _generate_gemini_tts_voice(prompt_text: str, out_wav: Path, tmp_dir: Path) -
             },
         },
     }
-    for attempt in range(6):
-        try:
-            resp = requests.post(url, json=payload, timeout=60)
-            if resp.status_code == 429:
-                wait_s = 6 * (attempt + 1)
-                print(f"  [TTS 429] {out_wav.stem} attempt={attempt + 1} -> sleep {wait_s}s", flush=True)
-                time.sleep(wait_s)
-                continue
-            if resp.status_code != 200:
-                print(f"  [TTS WARN] HTTP {resp.status_code}: {resp.text[:160]}", flush=True)
-                time.sleep(2.0)
-                continue
-            data = resp.json()
-            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-            inline = next((p.get("inlineData") or p.get("inline_data") for p in parts if p.get("inlineData") or p.get("inline_data")), None)
-            if not inline or not inline.get("data"):
-                continue
-            raw_bytes = base64.b64decode(inline["data"])
-            mime = str(inline.get("mimeType") or inline.get("mime_type") or "audio/L16;rate=24000")
-            raw_p = tmp_dir / f"{out_wav.stem}_raw"
-            raw_p.write_bytes(raw_bytes)
-            out_wav.parent.mkdir(parents=True, exist_ok=True)
-            if "L16" in mime or "pcm" in mime.lower():
-                ok = _run_ffmpeg([
-                    "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(raw_p),
-                    "-af", "highpass=f=90,compand=attacks=0.01:decays=0.12:points=-80/-80|-18/-10|0/-2,loudnorm=I=-13:TP=-1.0",
-                    "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_wav),
-                ])
-            else:
-                ok = _run_ffmpeg([
-                    "-i", str(raw_p),
-                    "-af", "highpass=f=90,loudnorm=I=-13:TP=-1.0",
-                    "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_wav),
-                ])
-            if ok and out_wav.exists() and out_wav.stat().st_size > 4096:
-                return True
-        except Exception as exc:
-            print(f"  [TTS WARN] {exc}", flush=True)
-            time.sleep(2.0)
-    return False
+    for model_name, max_tries in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        for attempt in range(max_tries):
+            try:
+                resp = requests.post(url, json=payload, timeout=45)
+                if resp.status_code == 429:
+                    wait_s = 6 * (attempt + 1)
+                    print(f"  [TTS 429] {model_name} {out_wav.stem} attempt={attempt + 1} -> sleep {wait_s}s", flush=True)
+                    time.sleep(wait_s)
+                    continue
+                if resp.status_code != 200:
+                    print(f"  [TTS WARN] {model_name} HTTP {resp.status_code}: {resp.text[:160]}", flush=True)
+                    time.sleep(1.5)
+                    continue
+                data = resp.json()
+                cand0 = (data.get("candidates") or [{}])[0]
+                parts = cand0.get("content", {}).get("parts", [])
+                inline = next((p.get("inlineData") or p.get("inline_data") for p in parts if p.get("inlineData") or p.get("inline_data")), None)
+                if not inline or not inline.get("data"):
+                    print(f"  [TTS WARN] {model_name} empty audio (finishReason={cand0.get('finishReason')})", flush=True)
+                    continue
+                raw_bytes = base64.b64decode(inline["data"])
+                mime = str(inline.get("mimeType") or inline.get("mime_type") or "audio/L16;rate=24000")
+                raw_p = tmp_dir / f"{out_wav.stem}_raw"
+                raw_p.write_bytes(raw_bytes)
+                out_wav.parent.mkdir(parents=True, exist_ok=True)
+                if "L16" in mime or "pcm" in mime.lower():
+                    ok = _run_ffmpeg([
+                        "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(raw_p),
+                        "-af", "highpass=f=90,compand=attacks=0.01:decays=0.12:points=-80/-80|-18/-10|0/-2,loudnorm=I=-13:TP=-1.0",
+                        "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_wav),
+                    ])
+                else:
+                    ok = _run_ffmpeg([
+                        "-i", str(raw_p),
+                        "-af", "highpass=f=90,loudnorm=I=-13:TP=-1.0",
+                        "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_wav),
+                    ])
+                if ok and out_wav.exists() and out_wav.stat().st_size > 4096:
+                    return f"{model_name} (Fenrir)"
+            except Exception as exc:
+                print(f"  [TTS WARN] {model_name} {exc}", flush=True)
+                time.sleep(1.5)
+    # Real Neural TTS failover if Gemini TTS preview endpoint timed out / returned empty
+    print(f"  [TTS FAILOVER] Gemini TTS unavailable for {out_wav.stem} -> using real Neural EdgeTTS (en-US-GuyNeural)...", flush=True)
+    if _generate_neural_edge_tts(spoken_text, out_wav, tmp_dir):
+        return "edge-tts (en-US-GuyNeural)"
+    return None
 
 
 def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Dict[str, Any]:
@@ -719,25 +759,27 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
         print("[Audio] 4/4 Generating 4 High-Energy Race Announcer Voice Clips via Gemini TTS...", flush=True)
         voice_dir = stage2_dir / "audio" / "voice"
         voice_dir.mkdir(parents=True, exist_ok=True)
-        for vid, vprompt in VOICE_CALLOUTS:
+        for vid, vprompt, vspoken in VOICE_CALLOUTS:
             out_v = voice_dir / f"{vid}.wav"
             cached_v = (hf_cache_dir / "audio" / "voice" / f"{vid}.wav") if hf_cache_dir else None
+            used_engine = "gemini-2.5-flash-preview-tts (Fenrir)"
             if cached_v and cached_v.is_file() and cached_v.stat().st_size > 4096:
                 shutil.copy2(cached_v, out_v)
                 print(f"  [VOICE CACHE HIT] {vid}.wav ({round(out_v.stat().st_size / 1024.0, 1)} KB)", flush=True)
             else:
-                ok = _generate_gemini_tts_voice(vprompt, out_v, tmp_dir)
-                if not ok:
-                    raise RuntimeError(f"Gemini TTS failed to generate {vid}.wav (ZERO fake fallback).")
+                eng = _generate_gemini_tts_voice(vprompt, vspoken, out_v, tmp_dir)
+                if not eng:
+                    raise RuntimeError(f"All real Neural TTS engines failed to generate {vid}.wav (ZERO fake fallback).")
+                used_engine = eng
             kb = round(out_v.stat().st_size / 1024.0, 1)
             voice_results.append({
                 "id": vid,
                 "file": f"audio/voice/{vid}.wav",
                 "size_kb": kb,
-                "engine": "gemini-2.5-flash-preview-tts (Fenrir)",
+                "engine": used_engine,
                 "license": "Original Studio Generated Voice (CC0)",
             })
-            print(f"  [VOICE OK] {vid}.wav ({kb} KB)", flush=True)
+            print(f"  [VOICE OK] {vid}.wav ({kb} KB | engine={used_engine})", flush=True)
             time.sleep(0.6)
 
         return {
