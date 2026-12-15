@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import requests
 
@@ -485,12 +485,13 @@ def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str) ->
         "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    for attempt in range(4):
+    models_order = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    for attempt, model_name in enumerate(models_order):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
             resp = requests.post(url, json=payload, timeout=50)
             if resp.status_code == 429:
-                time.sleep(3 * (attempt + 1))
+                time.sleep(2.5 * (attempt + 1))
                 continue
             if resp.status_code != 200:
                 time.sleep(1.5)
@@ -569,7 +570,7 @@ def _generate_gemini_tts_voice(prompt_text: str, out_wav: Path, tmp_dir: Path) -
     return False
 
 
-def build_production_audio_pack(stage2_dir: Path) -> Dict[str, Any]:
+def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Dict[str, Any]:
     tmp_dir = Path(tempfile.mkdtemp(prefix="stage2_audio_"))
     bgm_results: List[Dict[str, Any]] = []
     sfx_results: List[Dict[str, Any]] = []
@@ -580,11 +581,21 @@ def build_production_audio_pack(stage2_dir: Path) -> Dict[str, Any]:
     try:
         print("[Audio] 1/4 Building 3 Distinct CC0 BGM tracks...", flush=True)
         for bgm in BGM_SOURCES:
+            out_p = stage2_dir / bgm["out"]
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            cached_bgm = (hf_cache_dir / bgm["out"]) if hf_cache_dir else None
+            if cached_bgm and cached_bgm.is_file() and cached_bgm.stat().st_size >= 10000:
+                shutil.copy2(cached_bgm, out_p)
+                kb = round(out_p.stat().st_size / 1024.0, 1)
+                bgm_results.append({
+                    "id": bgm["id"], "file": bgm["out"], "size_kb": kb,
+                    "duration_s": bgm["duration_s"], "credit": bgm["credit"], "desc": bgm["desc"],
+                })
+                print(f"  [BGM CACHE HIT] {bgm['id']} ({kb} KB, {bgm['duration_s']}s)", flush=True)
+                continue
             raw_p = tmp_dir / f"{bgm['id']}_raw"
             if not _download_file(bgm["url"], raw_p):
                 raise RuntimeError(f"Failed to download BGM {bgm['id']}")
-            out_p = stage2_dir / bgm["out"]
-            out_p.parent.mkdir(parents=True, exist_ok=True)
             ok = _run_ffmpeg([
                 "-stream_loop", "-1", "-i", str(raw_p),
                 "-t", f"{bgm['duration_s']:.1f}", "-af", bgm["af"],
