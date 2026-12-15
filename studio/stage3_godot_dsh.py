@@ -151,7 +151,7 @@ def _route_7_specialist_roles(skills_router: SkillsRouterV6, genre: str) -> dict
             task_description=role_tasks[role_id],
             genre=genre,
             max_skills=3,
-            use_llm=False,
+            use_llm=False,  # deterministic fast routing avoids rate-limit stalls; LLM reserved for dsh self-healing
         )
         routed[role_id] = {
             "selected_skills": ctx["selected_skills"],
@@ -180,10 +180,11 @@ def audit_stage3_anti_cheat(proj_dir: Path) -> dict[str, Any]:
     combined_code = "\n".join(all_code_parts)
     pg = (proj_dir / "project.godot").read_text(encoding="utf-8")
 
+    # Verify real Stage 2 assets copied into res://assets/
     cars_glb = list((proj_dir / "assets" / "models" / "cars").rglob("*.glb"))
     wheels_glb = list((proj_dir / "assets" / "models" / "wheels").glob("*.glb"))
     parts_glb = list((proj_dir / "assets" / "models" / "parts").glob("*.glb"))
-    props_glb = list((proj_dir / "assets" / "models" / "props").rglob("*.glb"))
+    props_glb = list((proj_dir / "assets" / "models" / "props").glob("*.glb"))
     pickups_glb = list((proj_dir / "assets" / "models" / "pickups").glob("*.glb"))
     bgm_files = list((proj_dir / "assets" / "audio" / "bgm").glob("*.ogg"))
     sfx_files = list((proj_dir / "assets" / "audio" / "sfx").glob("*.wav"))
@@ -252,6 +253,29 @@ def audit_stage3_anti_cheat(proj_dir: Path) -> dict[str, Any]:
     }
 
 
+def audit_mobile_lock(proj_dir: Path) -> dict[str, Any]:
+    """Compatibility helper used by Stage 3 & Stage 4 Mobile 60 FPS Lock audits."""
+    ac = audit_stage3_anti_cheat(proj_dir)
+    checks = ac.get("checks", {})
+    issues = []
+    if not checks.get("gl_compatibility"):
+        issues.append("gl_compatibility missing in project.godot")
+    if not checks.get("no_ssao_ssr_sdfgi"):
+        issues.append("heavy post-FX (SSAO/SSR/SDFGI) detected")
+    if not checks.get("zero_runtime_queue_free"):
+        issues.append("runtime queue_free detected (use object pooling)")
+    if not checks.get("multimesh_used"):
+        issues.append("MultiMeshInstance3D not found")
+    return {
+        "passed": len(issues) == 0,
+        "gl_compatibility": bool(checks.get("gl_compatibility")),
+        "no_heavy_postfx": bool(checks.get("no_ssao_ssr_sdfgi")),
+        "no_runtime_queue_free": bool(checks.get("zero_runtime_queue_free")),
+        "multimesh_used": bool(checks.get("multimesh_used")),
+        "issues": issues,
+    }
+
+
 def _png_dimensions(path: Path) -> tuple[int, int]:
     if not path.is_file():
         return (0, 0)
@@ -294,10 +318,12 @@ def _run_godot_import_and_audit(
     env["SK_SCREENSHOT_DIR"] = str(screenshots_dir)
     env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
+    # 1. Headless import pass so all 159 GLB/PNG/JPG/HDR/WAV/OGG resources import cleanly
     imp_cmd = [godot_bin, "--headless", "--path", str(proj_dir), "--import", "--quit"]
     logger.info("[Godot] Running headless import pass...")
     imp = subprocess.run(imp_cmd, capture_output=True, text=True, timeout=import_timeout_s, check=False, env=env)
 
+    # 2. Live 1280x720 Xvfb runtime + 4-screenshot capture + telemetry
     run_cmd = [godot_bin, "--path", str(proj_dir), "--rendering-driver", "opengl3"]
     if xvfb:
         run_cmd = [xvfb, "-a", "-s", "-screen 0 1280x720x24"] + run_cmd
@@ -396,6 +422,7 @@ def run_stage3(
     tmp_cache = Path(tempfile.mkdtemp(prefix=f"sk_stage3_cache_{game_id}_"))
     cleanup_ok = False
     try:
+        # 1. Sync verified Stage 1, Video Study & Stage 2 (159 files) directly from HF Vault
         hf_sync = _sync_upstream_from_hf(game_id, tmp_cache)
         s1_dir = hf_sync["stage1_dir"]
         vs_dir = hf_sync["video_study_dir"]
@@ -419,21 +446,26 @@ def run_stage3(
         proj_dir.mkdir(parents=True, exist_ok=True)
         screenshots_dir.mkdir(parents=True, exist_ok=True)
 
+        # 2. Copy all verified Stage 1/2 JSONs & 159 assets into res://data/ and res://assets/
         copy_counts = _copy_assets_and_data(proj_dir, s1_dir, vs_dir, s2_dir)
         logger.info("[Stage3 Copy] %s", copy_counts)
 
+        # 3. Route all 7 specialist roles through Godot-only SkillsRouterV6 (max 3 skills/call)
         router = StudioRouterV6()
         skills_router = SkillsRouterV6(router=router)
         roles_routed = _route_7_specialist_roles(skills_router, genre)
 
+        # 4. Write modular Godot 4.8 architecture (5 Autoloads + 5 3D Gameplay Scripts + 8 Screens)
         write_all_autoloads(proj_dir, blueprint)
         write_all_gameplay_scripts(proj_dir)
         write_all_screens(proj_dir)
 
+        # 5. Hard Anti-Cheat Code Gate (ZERO BoxMesh, real GLBs/PBR/HDRI/35 SFX/3 BGM/4 Voice)
         anti_cheat = audit_stage3_anti_cheat(proj_dir)
         if not anti_cheat["all_passed"]:
             logger.error("[Stage3 ANTI-CHEAT FAIL] %s", json.dumps(anti_cheat, indent=2))
 
+        # 6. Real Godot 4.8 headless import + Xvfb 1280x720 screenshot audit + dsh Self-Healing Loop
         godot_ok = False
         heal_rounds_used = 0
         last_errors: list[str] = []
@@ -452,9 +484,11 @@ def run_stage3(
         elif not run_godot:
             godot_ok = True
 
+        # Re-run anti-cheat after any dsh healing to guarantee ZERO BoxMesh stayed clean
         anti_cheat_post = audit_stage3_anti_cheat(proj_dir)
         screenshots_report = _verify_screenshots(screenshots_dir)
 
+        # Verify runtime telemetry loaded real audio & cars
         audio_tel = telemetry.get("audio", {}) if isinstance(telemetry, dict) else {}
         runtime_assets_ok = (
             int(audio_tel.get("bgm_loaded", 0)) >= 3
@@ -491,8 +525,10 @@ def run_stage3(
         }
         (stage_dir / "stage3_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
+        # 7. Upload verified Godot project + 4 screenshots + stage3_report.json to HF Vault
         hf_result: dict[str, Any] = {"uploaded": False, "skipped": not upload_hf}
         if upload_hf and status == "PASS":
+            # Remove .godot import cache before HF upload so vault stays clean & fast
             dot_godot = proj_dir / ".godot"
             if dot_godot.is_dir():
                 shutil.rmtree(dot_godot, ignore_errors=True)
