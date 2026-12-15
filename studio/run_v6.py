@@ -304,7 +304,7 @@ def main() -> int:
             _vs_file = _tmp_vs / "reference_video_study.json"
             if _HFV6().download_file(f"projects/{args.game_id}/stage1_video_study/reference_video_study.json", _vs_file) and _vs_file.is_file():
                 _vs_data = json.loads(_vs_file.read_text(encoding="utf-8"))
-                if _vs_data.get("duration_min", 0) >= 4.0 or _vs_data.get("status") == "PASS":
+                if _vs_data.get("capture_mode") and (_vs_data.get("screen_flow_timing") or _vs_data.get("how_to_beat_reference") or _vs_data.get("duration_min", 0) >= 4.0):
                     print(
                         f"[Part A CACHE HIT] Reusing verified HF Vault reference_video_study.json "
                         f"(mode={_vs_data.get('capture_mode')}, duration_min={_vs_data.get('duration_min')})",
