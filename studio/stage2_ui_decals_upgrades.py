@@ -274,6 +274,44 @@ def build_17_ui_and_garage_icons(stage2_dir: Path) -> List[Dict[str, Any]]:
     d.polygon([(s * 0.20, s * 0.70), (s * 0.20, s * 0.36), (s * 0.36, s * 0.50), (s * 0.50, s * 0.24), (s * 0.64, s * 0.50), (s * 0.80, s * 0.36), (s * 0.80, s * 0.70)], fill=(255, 215, 0, 255), outline=(255, 250, 200, 255))
     results.append(_finalize_ss(img, 256, ui_dir / "icon_max_gold.png"))
 
+    # 18. icon_diamond.png (Stage 2.1 Rare Hard Currency — clean 256px transparent faceted gem)
+    img, d, s = _ss_canvas(256, 2)
+    # Soft outer cyan aura
+    aura = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ad = ImageDraw.Draw(aura)
+    ad.polygon([
+        (s * 0.28, s * 0.18), (s * 0.72, s * 0.18),
+        (s * 0.88, s * 0.40), (s * 0.50, s * 0.88),
+        (s * 0.12, s * 0.40),
+    ], fill=(0, 229, 255, 115))
+    aura = aura.filter(ImageFilter.GaussianBlur(radius=18))
+    img = Image.alpha_composite(img, aura)
+    d = ImageDraw.Draw(img)
+    # Crown & pavilion facets
+    top_l, top_r = (s * 0.28, s * 0.18), (s * 0.72, s * 0.18)
+    mid_ll, mid_l, mid_r, mid_rr = (s * 0.12, s * 0.40), (s * 0.35, s * 0.40), (s * 0.65, s * 0.40), (s * 0.88, s * 0.40)
+    bot = (s * 0.50, s * 0.88)
+    # Main facets with crisp studio shading
+    d.polygon([top_l, top_r, mid_r, mid_l], fill=(165, 245, 255, 255))
+    d.polygon([top_l, mid_l, mid_ll], fill=(77, 228, 255, 255))
+    d.polygon([top_r, mid_rr, mid_r], fill=(38, 198, 255, 255))
+    d.polygon([mid_ll, mid_l, bot], fill=(0, 176, 255, 255))
+    d.polygon([mid_l, mid_r, bot], fill=(41, 212, 255, 255))
+    d.polygon([mid_r, mid_rr, bot], fill=(0, 128, 224, 255))
+    # Specular white sparkle highlight on upper-left crown
+    d.polygon([(s * 0.31, s * 0.21), (s * 0.56, s * 0.21), (s * 0.48, s * 0.36), (s * 0.37, s * 0.36)], fill=(235, 253, 255, 235))
+    # Crisp facet outlines
+    facet_lines = [
+        (top_l, top_r), (top_r, mid_rr), (mid_rr, bot), (bot, mid_ll), (mid_ll, top_l),
+        (mid_ll, mid_rr), (top_l, mid_l), (top_r, mid_r), (mid_l, bot), (mid_r, bot),
+    ]
+    for p1, p2 in facet_lines:
+        d.line([p1, p2], fill=(225, 252, 255, 230), width=5)
+    # Tiny 4-point star sparkle
+    sx, sy = int(s * 0.72), int(s * 0.24)
+    d.polygon([(sx, sy - 24), (sx + 6, sy - 6), (sx + 24, sy), (sx + 6, sy + 6), (sx, sy + 24), (sx - 6, sy + 6), (sx - 24, sy), (sx - 6, sy - 6)], fill=(255, 255, 255, 245))
+    results.append(_finalize_ss(img, 256, ui_dir / "icon_diamond.png"))
+
     for r in results:
         r["file"] = str(Path(r["file"]).relative_to(stage2_dir))
     return results
@@ -387,5 +425,291 @@ def write_upgrade_evolution_system(stage2_dir: Path) -> Path:
         },
     }
     out_path = stage2_dir / "upgrade_evolution_system.json"
+    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return out_path
+
+
+def build_2_celebration_vfx_sprites(stage2_dir: Path) -> List[Dict[str, Any]]:
+    """Stage 2.1 Finish-Line Celebration VFX Sprites (256x256 transparent RGBA PNG for Godot CPUParticles3D)."""
+    vfx_dir = stage2_dir / "textures" / "vfx"
+    vfx_dir.mkdir(parents=True, exist_ok=True)
+    results: List[Dict[str, Any]] = []
+
+    # 1. vfx_confetti_sheet.png (256x256, 2x2 sprite sheet of crisp vibrant confetti shapes)
+    img, d, s = _ss_canvas(256, 2)  # 512x512 working canvas -> 256x256
+    half = s // 2
+    # Cell (0,0): Gold tilted ribbon rectangle
+    d.polygon([(58, 92), (178, 52), (206, 134), (86, 174)], fill=(255, 215, 0, 255), outline=(255, 248, 200, 240))
+    # Cell (1,0): Neon Cyan diamond pennant
+    d.polygon([(half + 128, 36), (half + 216, 128), (half + 128, 220), (half + 40, 128)], fill=(0, 229, 255, 255), outline=(220, 252, 255, 240))
+    # Cell (0,1): Magenta curved celebration streamer / star
+    cx, cy = 128, half + 128
+    star_pts = []
+    for i in range(10):
+        ang = math.radians(i * 36 - 90)
+        rad = 92 if i % 2 == 0 else 44
+        star_pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
+    d.polygon(star_pts, fill=(255, 64, 129, 255), outline=(255, 224, 240, 240))
+    # Cell (1,1): Electric Lime triangle / streamer
+    d.polygon([(half + 54, half + 206), (half + 132, half + 44), (half + 214, half + 194)], fill=(0, 230, 118, 255), outline=(225, 255, 238, 240))
+    results.append(_finalize_ss(img, 256, vfx_dir / "vfx_confetti_sheet.png"))
+
+    # 2. vfx_firework_spark.png (256x256 radial glowing starburst for additive CPUParticles3D)
+    img, d, s = _ss_canvas(256, 2)
+    cx, cy = s // 2, s // 2
+    # Outer warm golden-orange glow halo
+    halo = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(halo)
+    hd.ellipse([cx - 175, cy - 175, cx + 175, cy + 175], fill=(255, 145, 0, 115))
+    hd.ellipse([cx - 120, cy - 120, cx + 120, cy + 120], fill=(255, 215, 64, 170))
+    halo = halo.filter(ImageFilter.GaussianBlur(radius=34))
+    img = Image.alpha_composite(img, halo)
+    # Crisp 8-ray starburst spikes
+    rays = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rays)
+    for i in range(8):
+        ang = i * (math.pi / 4)
+        length = 220 if i % 2 == 0 else 155
+        half_w = 18 if i % 2 == 0 else 12
+        perp = ang + math.pi / 2
+        tip = (cx + math.cos(ang) * length, cy + math.sin(ang) * length)
+        p1 = (cx + math.cos(perp) * half_w, cy + math.sin(perp) * half_w)
+        p2 = (cx - math.cos(perp) * half_w, cy - math.sin(perp) * half_w)
+        rd.polygon([p1, tip, p2], fill=(255, 245, 200, 240))
+    rays_glow = rays.filter(ImageFilter.GaussianBlur(radius=8))
+    img = Image.alpha_composite(img, rays_glow)
+    img = Image.alpha_composite(img, rays)
+    # Hot white core
+    cd = ImageDraw.Draw(img)
+    cd.ellipse([cx - 46, cy - 46, cx + 46, cy + 46], fill=(255, 255, 255, 255))
+    results.append(_finalize_ss(img, 256, vfx_dir / "vfx_firework_spark.png"))
+
+    for r in results:
+        r["file"] = str(Path(r["file"]).relative_to(stage2_dir))
+    return results
+
+
+def write_dual_currency_economy(stage2_dir: Path) -> Path:
+    """Stage 2.1 Dual-Currency Economy (Coins + Rare Diamonds replacing Turbo Keys), 100% synced with Stage 1 fairness_parity."""
+    payload: Dict[str, Any] = {
+        "schema": "sk_dual_currency_economy_v1",
+        "game_title": "Nitro Surge: Track Rivals",
+        "stage1_sync_sources": [
+            "projects/race_master_original/stage1/garage_economy.json",
+            "projects/race_master_original/stage1/monetization.json",
+            "projects/race_master_original/stage1/progression.json",
+        ],
+        "fairness_parity": {
+            "pay_to_win": False,
+            "forced_mid_race_ads": 0,
+            "offline_100_percent_earnable": True,
+            "diamonds_replace_legacy_currency": "turbo_keys",
+            "rewarded_ads_strictly_optional": True,
+        },
+        "currencies": {
+            "coins": {
+                "type": "soft_currency",
+                "display_name": "Coins",
+                "icon": "textures/ui/icon_coin.png",
+                "pickup_model": "models/pickups/pickup_coin.glb",
+                "sfx_pickup": "audio/sfx/coin_pickup.wav",
+            },
+            "diamonds": {
+                "type": "rare_hard_currency",
+                "display_name": "Diamonds",
+                "replaces": "turbo_keys",
+                "icon": "textures/ui/icon_diamond.png",
+                "pickup_model": "models/pickups/pickup_diamond.glb",
+                "sfx_pickup": "audio/sfx/diamond_pickup.wav",
+            },
+        },
+        "combined_unlock_costs": {
+            "cars": {
+                "tier1_street": {
+                    "currency_mode": "coins_only",
+                    "coins_range": [0, 12000],
+                    "diamonds_range": [0, 0],
+                    "slots": [
+                        {"id": "car_street_01", "coins": 0, "diamonds": 0},
+                        {"id": "car_street_02", "coins": 2500, "diamonds": 0},
+                        {"id": "car_street_03", "coins": 5000, "diamonds": 0},
+                        {"id": "car_street_04", "coins": 8000, "diamonds": 0},
+                        {"id": "car_street_05", "coins": 12000, "diamonds": 0},
+                    ],
+                },
+                "tier2_drift": {
+                    "currency_mode": "coins_only",
+                    "coins_range": [18000, 38000],
+                    "diamonds_range": [0, 0],
+                    "slots": [
+                        {"id": "car_drift_01", "coins": 18000, "diamonds": 0},
+                        {"id": "car_drift_02", "coins": 22000, "diamonds": 0},
+                        {"id": "car_drift_03", "coins": 27000, "diamonds": 0},
+                        {"id": "car_drift_04", "coins": 32000, "diamonds": 0},
+                        {"id": "car_drift_05", "coins": 38000, "diamonds": 0},
+                    ],
+                },
+                "tier3_supercar": {
+                    "currency_mode": "coins_plus_diamonds",
+                    "coins_range": [50000, 75000],
+                    "diamonds_range": [5, 9],
+                    "slots": [
+                        {"id": "car_super_01", "coins": 50000, "diamonds": 5},
+                        {"id": "car_super_02", "coins": 56000, "diamonds": 6},
+                        {"id": "car_super_03", "coins": 62000, "diamonds": 7},
+                        {"id": "car_super_04", "coins": 68000, "diamonds": 8},
+                        {"id": "car_super_05", "coins": 75000, "diamonds": 9},
+                    ],
+                },
+                "tier4_hypercar": {
+                    "currency_mode": "coins_plus_diamonds",
+                    "coins_range": [85000, 120000],
+                    "diamonds_range": [10, 15],
+                    "slots": [
+                        {"id": "car_hyper_01", "coins": 85000, "diamonds": 10},
+                        {"id": "car_hyper_02", "coins": 94000, "diamonds": 11},
+                        {"id": "car_hyper_03", "coins": 102000, "diamonds": 12},
+                        {"id": "car_hyper_04", "coins": 110000, "diamonds": 14},
+                        {"id": "car_hyper_05", "coins": 120000, "diamonds": 15},
+                    ],
+                },
+            },
+            "upgrades": {
+                "lv1_to_lv4": {
+                    "currency_mode": "coins_only",
+                    "diamonds_cost": {"lv1": 0, "lv2": 0, "lv3": 0, "lv4": 0},
+                },
+                "lv5_to_lv6_max": {
+                    "currency_mode": "coins_plus_diamonds",
+                    "diamonds_cost": {"lv5": 2, "lv6": 4},
+                    "note": "Combines existing upgrade_evolution_system.json coin costs with rare Diamonds for Lv 5–6 MAX",
+                },
+            },
+            "premium_paints_and_underglow": {
+                "catalog_ref": "paint_catalog.json",
+                "standard_matte_gloss": "coins_only",
+                "metallic_chrome_pearlescent_neon_underglow": "coins_plus_diamonds",
+            },
+            "special_racing_modes": [
+                {
+                    "id": "mode_drift_challenge",
+                    "name": "Drift Challenge",
+                    "currency_mode": "coins_plus_diamonds",
+                    "unlock_coins": 15000,
+                    "unlock_diamonds": 3,
+                    "reward_multiplier": 1.35,
+                },
+                {
+                    "id": "mode_boss_rush",
+                    "name": "Boss Rush",
+                    "currency_mode": "coins_plus_diamonds",
+                    "unlock_coins": 30000,
+                    "unlock_diamonds": 6,
+                    "reward_multiplier": 1.60,
+                },
+                {
+                    "id": "mode_night_neon_cup",
+                    "name": "Night Neon Cup",
+                    "currency_mode": "coins_plus_diamonds",
+                    "unlock_coins": 45000,
+                    "unlock_diamonds": 8,
+                    "reward_multiplier": 1.85,
+                },
+            ],
+        },
+        "fair_rare_earning_sources": [
+            {
+                "id": "boss_showdown_win",
+                "label": "Boss Showdown Victory",
+                "diamonds_min": 1,
+                "diamonds_max": 2,
+                "offline_earnable": True,
+                "frequency": "Every 5th/10th boss level",
+            },
+            {
+                "id": "turbo_chest_every_3_wins",
+                "label": "Turbo Chest (Every 3 Wins)",
+                "diamonds_min": 1,
+                "diamonds_max": 3,
+                "offline_earnable": True,
+                "model": "models/pickups/prop_turbo_chest.glb",
+                "sfx": "audio/sfx/chest_open.wav",
+            },
+            {
+                "id": "rare_track_diamond_spawn",
+                "label": "Rare Track Pickup (pickup_diamond)",
+                "diamonds_min": 1,
+                "diamonds_max": 1,
+                "offline_earnable": True,
+                "spawn_chance_per_race": 0.28,
+                "model": "models/pickups/pickup_diamond.glb",
+                "sfx": "audio/sfx/diamond_pickup.wav",
+            },
+            {
+                "id": "biome_3star_clear",
+                "label": "3-Star Biome Clear Milestone",
+                "diamonds_min": 5,
+                "diamonds_max": 5,
+                "offline_earnable": True,
+                "frequency": "Once per biome mastery",
+            },
+            {
+                "id": "optional_rewarded_ad",
+                "label": "Optional Rewarded Ad Bonus",
+                "diamonds_min": 1,
+                "diamonds_max": 1,
+                "offline_earnable": False,
+                "strictly_optional": True,
+                "daily_cap": 5,
+                "icon": "textures/ui/icon_ad_video.png",
+            },
+        ],
+        "finish_line_celebration_assets": {
+            "confetti_vfx_sheet": "textures/vfx/vfx_confetti_sheet.png",
+            "firework_spark_vfx": "textures/vfx/vfx_firework_spark.png",
+            "fireworks_sfx": "audio/sfx/fireworks_celebration.wav",
+            "victory_fanfare_sfx": "audio/sfx/victory_fanfare.wav",
+        },
+    }
+    out_path = stage2_dir / "dual_currency_economy.json"
+    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return out_path
+
+
+def write_paint_catalog(stage2_dir: Path) -> Path:
+    """Stage 2.1 Godot StandardMaterial3D Paint & Underglow Catalog (16 presets across 6 finish tiers)."""
+    presets: List[Dict[str, Any]] = [
+        # --- Matte (3) — Coins Only ---
+        {"id": "matte_stealth_graphite", "name": "Stealth Graphite Matte", "finish": "matte", "albedo_hex": "#263238", "metallic": 0.05, "roughness": 0.78, "clearcoat": 0.0, "clearcoat_roughness": 0.5, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 0, "price_diamonds": 0, "currency_mode": "coins_only"},
+        {"id": "matte_crimson_tactical", "name": "Tactical Crimson Matte", "finish": "matte", "albedo_hex": "#B71C1C", "metallic": 0.05, "roughness": 0.75, "clearcoat": 0.0, "clearcoat_roughness": 0.5, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 1200, "price_diamonds": 0, "currency_mode": "coins_only"},
+        {"id": "matte_desert_sand", "name": "Canyon Sand Matte", "finish": "matte", "albedo_hex": "#C8A97E", "metallic": 0.04, "roughness": 0.80, "clearcoat": 0.0, "clearcoat_roughness": 0.5, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 1500, "price_diamonds": 0, "currency_mode": "coins_only"},
+        # --- Gloss (3) — Coins Only ---
+        {"id": "gloss_apex_red", "name": "Apex Racing Red", "finish": "gloss", "albedo_hex": "#E53935", "metallic": 0.15, "roughness": 0.18, "clearcoat": 0.65, "clearcoat_roughness": 0.12, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 1800, "price_diamonds": 0, "currency_mode": "coins_only"},
+        {"id": "gloss_nitro_yellow", "name": "Nitro Sunburst Yellow", "finish": "gloss", "albedo_hex": "#FFD600", "metallic": 0.12, "roughness": 0.16, "clearcoat": 0.70, "clearcoat_roughness": 0.10, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 2200, "price_diamonds": 0, "currency_mode": "coins_only"},
+        {"id": "gloss_glacier_white", "name": "Glacier Pure White", "finish": "gloss", "albedo_hex": "#F5F7FA", "metallic": 0.10, "roughness": 0.15, "clearcoat": 0.72, "clearcoat_roughness": 0.10, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 2500, "price_diamonds": 0, "currency_mode": "coins_only"},
+        # --- Metallic Clearcoat (3) — Coins + Diamonds ---
+        {"id": "metallic_cobalt_surge", "name": "Cobalt Surge Metallic", "finish": "metallic_clearcoat", "albedo_hex": "#1565C0", "metallic": 0.82, "roughness": 0.22, "clearcoat": 1.0, "clearcoat_roughness": 0.06, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 6000, "price_diamonds": 1, "currency_mode": "coins_plus_diamonds"},
+        {"id": "metallic_emerald_viper", "name": "Emerald Viper Metallic", "finish": "metallic_clearcoat", "albedo_hex": "#00897B", "metallic": 0.85, "roughness": 0.20, "clearcoat": 1.0, "clearcoat_roughness": 0.06, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 7500, "price_diamonds": 2, "currency_mode": "coins_plus_diamonds"},
+        {"id": "metallic_solar_copper", "name": "Solar Copper Clearcoat", "finish": "metallic_clearcoat", "albedo_hex": "#E65100", "metallic": 0.88, "roughness": 0.19, "clearcoat": 1.0, "clearcoat_roughness": 0.05, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 8500, "price_diamonds": 2, "currency_mode": "coins_plus_diamonds"},
+        # --- Chrome (2) — Coins + Diamonds ---
+        {"id": "chrome_liquid_silver", "name": "Liquid Silver Chrome", "finish": "chrome", "albedo_hex": "#ECEFF1", "metallic": 1.00, "roughness": 0.06, "clearcoat": 1.0, "clearcoat_roughness": 0.03, "emission_hex": None, "emission_energy": 0.0, "underglow_hex": None, "price_coins": 14000, "price_diamonds": 3, "currency_mode": "coins_plus_diamonds"},
+        {"id": "chrome_24k_gold", "name": "24K Champion Gold Chrome", "finish": "chrome", "albedo_hex": "#FFD700", "metallic": 1.00, "roughness": 0.07, "clearcoat": 1.0, "clearcoat_roughness": 0.03, "emission_hex": "#FFB300", "emission_energy": 0.12, "underglow_hex": "#FFD700", "price_coins": 22000, "price_diamonds": 5, "currency_mode": "coins_plus_diamonds"},
+        # --- Pearlescent (2) — Coins + Diamonds ---
+        {"id": "pearl_midnight_violet", "name": "Midnight Violet Pearl", "finish": "pearlescent", "albedo_hex": "#5E35B1", "metallic": 0.72, "roughness": 0.16, "clearcoat": 1.0, "clearcoat_roughness": 0.05, "emission_hex": "#7C4DFF", "emission_energy": 0.18, "underglow_hex": "#B388FF", "price_coins": 16000, "price_diamonds": 4, "currency_mode": "coins_plus_diamonds"},
+        {"id": "pearl_aurora_teal", "name": "Aurora Teal Shift Pearl", "finish": "pearlescent", "albedo_hex": "#00ACC1", "metallic": 0.76, "roughness": 0.15, "clearcoat": 1.0, "clearcoat_roughness": 0.05, "emission_hex": "#18FFFF", "emission_energy": 0.20, "underglow_hex": "#00E5FF", "price_coins": 18000, "price_diamonds": 4, "currency_mode": "coins_plus_diamonds"},
+        # --- Neon Underglow (3) — Coins + Diamonds ---
+        {"id": "neon_cyber_cyan", "name": "Cyber Cyan + Neon Underglow", "finish": "neon_underglow", "albedo_hex": "#0D1B2A", "metallic": 0.78, "roughness": 0.16, "clearcoat": 1.0, "clearcoat_roughness": 0.04, "emission_hex": "#00E5FF", "emission_energy": 0.65, "underglow_hex": "#00E5FF", "price_coins": 24000, "price_diamonds": 5, "currency_mode": "coins_plus_diamonds"},
+        {"id": "neon_hyper_magenta", "name": "Hyper Magenta + Neon Underglow", "finish": "neon_underglow", "albedo_hex": "#1A0B2E", "metallic": 0.80, "roughness": 0.15, "clearcoat": 1.0, "clearcoat_roughness": 0.04, "emission_hex": "#FF1744", "emission_energy": 0.70, "underglow_hex": "#FF4081", "price_coins": 26000, "price_diamonds": 6, "currency_mode": "coins_plus_diamonds"},
+        {"id": "neon_plasma_lime", "name": "Plasma Lime + Neon Underglow", "finish": "neon_underglow", "albedo_hex": "#0B1F16", "metallic": 0.82, "roughness": 0.15, "clearcoat": 1.0, "clearcoat_roughness": 0.04, "emission_hex": "#00E676", "emission_energy": 0.72, "underglow_hex": "#00E676", "price_coins": 28000, "price_diamonds": 7, "currency_mode": "coins_plus_diamonds"},
+    ]
+    payload = {
+        "schema": "sk_godot_paint_catalog_v1",
+        "godot_material_class": "StandardMaterial3D",
+        "preset_count": len(presets),
+        "finish_categories": ["matte", "gloss", "metallic_clearcoat", "chrome", "pearlescent", "neon_underglow"],
+        "sfx_apply_paint": "audio/sfx/paint_spray.wav",
+        "presets": presets,
+    }
+    out_path = stage2_dir / "paint_catalog.json"
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return out_path
