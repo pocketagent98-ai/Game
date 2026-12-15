@@ -70,7 +70,7 @@ SFX_SOURCES = [
         "cat": "racing",
         "seamless_loop": True,
         "urls": [f"{RAW_GH}/yashimosh/border-run/main/public/sfx/engine/loop_3_0.wav"],
-        "backup_urls": [f"{RAW_GH}/yashimosh/border-run/main/public/sfx/engine/loop_4_0.wav"],
+        "backup_urls": [f"{RAW_GH}/yashimosh/border-run/main/public/sfx/engine/loop_1_0.wav"],
         "af": "asetrate=44100*0.62,aresample=44100,bass=g=5:f=95,lowpass=f=2400,loudnorm=I=-15:TP=-1.5",
         "credit": "OpenGameArt Engine Loop 3 Idle Rumble Master (CC0-1.0 via border-run)",
     },
@@ -439,16 +439,16 @@ def _master_sfx_item(sfx: Dict[str, Any], urls: List[str], tmp_dir: Path, out_p:
         dl_paths.append(p)
 
     if sfx.get("seamless_loop"):
-        # Seamless zero-click crossfade loop: take 2.6s, splice last 0.25s over first 0.25s using acrossfade
+        # Seamless zero-click crossfade loop: stream-loop short engine masters so we always have >=2.6s of real engine audio
         fc = (
             f"[0:a]atrim=0:2.6,asetpts=PTS-STARTPTS,asplit=2[a1][a2];"
             f"[a1]atrim=0:2.35,asetpts=PTS-STARTPTS[head];"
             f"[a2]atrim=2.35:2.6,asetpts=PTS-STARTPTS[tail];"
             f"[tail][head]acrossfade=d=0.18:c1=tri:c2=tri,{sfx['af']}"
         )
-        ok = _run_ffmpeg(["-i", str(dl_paths[0]), "-filter_complex", fc, "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_p)])
+        ok = _run_ffmpeg(["-stream_loop", "6", "-i", str(dl_paths[0]), "-filter_complex", fc, "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_p)])
         if not ok:
-            ok = _run_ffmpeg(["-i", str(dl_paths[0]), "-af", f"atrim=0:2.4,afade=t=in:st=0:d=0.05,afade=t=out:st=2.35:d=0.05,{sfx['af']}", "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_p)])
+            ok = _run_ffmpeg(["-stream_loop", "6", "-i", str(dl_paths[0]), "-af", f"atrim=0:2.4,afade=t=in:st=0:d=0.05,afade=t=out:st=2.35:d=0.05,{sfx['af']}", "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(out_p)])
         return ok and out_p.exists() and out_p.stat().st_size > 2048
 
     if sfx.get("mix") and len(dl_paths) > 1:
@@ -463,15 +463,16 @@ def _master_sfx_item(sfx: Dict[str, Any], urls: List[str], tmp_dir: Path, out_p:
 
 
 def _prepare_audio_for_judge(audio_path: Path, mime_type: str, tmp_dir: Path) -> tuple[bytes, str]:
-    """Compress/trim audio to compact OGG (<=6s) or 16kHz mono WAV so batch multimodal payloads stay small."""
+    """Keep short SFX as clean lossless 22.05kHz mono WAV (no Vorbis smearing on engine harmonics); use OGG for long BGM."""
+    if mime_type == "audio/wav":
+        tmp_wav = tmp_dir / f"judge_{audio_path.stem}_{abs(hash(str(audio_path))) % 10000}.wav"
+        if _run_ffmpeg(["-i", str(audio_path), "-t", "3.5", "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_wav)]):
+            if tmp_wav.exists() and tmp_wav.stat().st_size > 512:
+                return tmp_wav.read_bytes(), "audio/wav"
     tmp_ogg = tmp_dir / f"judge_{audio_path.stem}_{abs(hash(str(audio_path))) % 10000}.ogg"
-    if _run_ffmpeg(["-i", str(audio_path), "-t", "6", "-ar", "22050", "-ac", "1", "-c:a", "libvorbis", "-q:a", "2", str(tmp_ogg)]):
+    if _run_ffmpeg(["-i", str(audio_path), "-t", "6", "-ar", "22050", "-ac", "1", "-c:a", "libvorbis", "-q:a", "4", str(tmp_ogg)]):
         if tmp_ogg.exists() and tmp_ogg.stat().st_size > 512:
             return tmp_ogg.read_bytes(), "audio/ogg"
-    tmp_wav = tmp_dir / f"judge_{audio_path.stem}_{abs(hash(str(audio_path))) % 10000}.wav"
-    if _run_ffmpeg(["-i", str(audio_path), "-t", "4", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_wav)]):
-        if tmp_wav.exists() and tmp_wav.stat().st_size > 512:
-            return tmp_wav.read_bytes(), "audio/wav"
     return audio_path.read_bytes(), mime_type
 
 
