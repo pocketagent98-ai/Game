@@ -434,6 +434,14 @@ var _sfx_streams: Dictionary = {}
 var _voice_streams: Dictionary = {}
 var _current_bgm_id: String = ""
 var _current_engine_id: String = ""
+var _sfx_last_play_ms: Dictionary = {}
+const _SFX_COOLDOWNS_MS: Dictionary = {
+	"coin_pickup": 150,
+	"car_to_car_hit": 350,
+	"tire_drift": 280,
+	"overtake_whoosh": 220,
+	"wall_crash": 300
+}
 
 func _ready() -> void:
 	muted = bool(SaveManager.data.get("muted", false))
@@ -543,6 +551,13 @@ func stop_bgm() -> void:
 func play_sfx(sfx_id: String, pitch_scale: float = 1.0, vol_mult: float = 1.0) -> void:
 	if muted or not _sfx_streams.has(sfx_id) or _sfx_pool.is_empty():
 		return
+	var now_ms: int = Time.get_ticks_msec()
+	var cd_ms: int = int(_SFX_COOLDOWNS_MS.get(sfx_id, 0))
+	if cd_ms > 0:
+		var last_ms: int = int(_sfx_last_play_ms.get(sfx_id, -99999))
+		if (now_ms - last_ms) < cd_ms:
+			return
+		_sfx_last_play_ms[sfx_id] = now_ms
 	var p: AudioStreamPlayer = _sfx_pool[_pool_cursor]
 	_pool_cursor = (_pool_cursor + 1) % _sfx_pool.size()
 	p.stream = _sfx_streams[sfx_id]
@@ -563,18 +578,21 @@ func update_engine_loop(speed_ratio: float, active: bool) -> void:
 			_engine_player.stop()
 		_current_engine_id = ""
 		return
+	var clamped_r: float = clampf(speed_ratio, 0.0, 1.35)
 	var target_id: String = "engine_idle"
-	if speed_ratio > 0.68:
+	if clamped_r > 0.66:
 		target_id = "engine_high"
-	elif speed_ratio > 0.25:
+	elif clamped_r > 0.22:
 		target_id = "engine_rev"
 	if not _sfx_streams.has(target_id):
 		return
 	if _current_engine_id != target_id or not _engine_player.playing:
 		_current_engine_id = target_id
 		_engine_player.stream = _sfx_streams[target_id]
+		_engine_player.volume_db = _lin_to_db_safe(sfx_volume * 0.42)
 		_engine_player.play()
-	_engine_player.pitch_scale = clampf(0.85 + speed_ratio * 0.72, 0.8, 1.65)
+	var target_pitch: float = clampf(0.82 + clamped_r * 0.68, 0.78, 1.68)
+	_engine_player.pitch_scale = lerpf(_engine_player.pitch_scale, target_pitch, 0.18)
 
 func toggle_mute() -> void:
 	muted = not muted
