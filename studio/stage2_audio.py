@@ -458,20 +458,126 @@ def _master_sfx_item(sfx: Dict[str, Any], urls: List[str], tmp_dir: Path, out_p:
     return ok and out_p.exists() and out_p.stat().st_size > 2048
 
 
-def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str) -> Dict[str, Any]:
+def _prepare_audio_for_judge(audio_path: Path, mime_type: str, tmp_dir: Path) -> tuple[bytes, str]:
+    """Compress/trim audio to compact OGG (<=6s) or 16kHz mono WAV so batch multimodal payloads stay small."""
+    tmp_ogg = tmp_dir / f"judge_{audio_path.stem}_{abs(hash(str(audio_path))) % 10000}.ogg"
+    if _run_ffmpeg(["-i", str(audio_path), "-t", "6", "-ar", "22050", "-ac", "1", "-c:a", "libvorbis", "-q:a", "2", str(tmp_ogg)]):
+        if tmp_ogg.exists() and tmp_ogg.stat().st_size > 512:
+            return tmp_ogg.read_bytes(), "audio/ogg"
+    tmp_wav = tmp_dir / f"judge_{audio_path.stem}_{abs(hash(str(audio_path))) % 10000}.wav"
+    if _run_ffmpeg(["-i", str(audio_path), "-t", "4", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_wav)]):
+        if tmp_wav.exists() and tmp_wav.stat().st_size > 512:
+            return tmp_wav.read_bytes(), "audio/wav"
+    return audio_path.read_bytes(), mime_type
+
+
+def _strip_json_fences(raw: str) -> str:
+    txt = raw.strip()
+    if txt.startswith("```"):
+        lines = txt.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        txt = "\n".join(lines).strip()
+    return txt
+
+
+def _parse_judge_item(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    score = float(parsed.get("score", 0.0))
+    is_beep = bool(parsed.get("is_8bit_beep", False))
+    is_noise = bool(parsed.get("is_pure_noise", False))
+    ok = bool(parsed.get("pass", False)) and score >= 7.0 and not is_beep and not is_noise
+    return {
+        "pass": ok,
+        "score": score,
+        "is_8bit_beep": is_beep,
+        "is_pure_noise": is_noise,
+        "verdict": str(parsed.get("verdict", "")),
+    }
+
+
+def _gemini_audio_judge_batch(
+    items: List[tuple[str, Path, str, str]], tmp_dir: Path
+) -> Dict[str, Dict[str, Any]]:
+    """Judge a batch of up to 5 audio tracks in ONE real Gemini Multimodal API call."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY missing for Multimodal Audio Judge")
-    send_bytes = audio_path.read_bytes()
-    if len(send_bytes) > 1_200_000:
-        tmp_clip = Path(tempfile.mktemp(suffix=".ogg"))
+
+    track_lines = []
+    parts: List[Dict[str, Any]] = []
+    for idx, (aid, audio_path, mime_type, desc) in enumerate(items, start=1):
+        track_lines.append(f'{idx}. "{aid}": {desc}')
+    header_prompt = (
+        "You are a strict AAA Mobile Racing Game Audio Director. "
+        "Listen carefully to EACH of the following numbered audio clips below and evaluate every single track independently.\n"
+        "Tracks to judge:\n" + "\n".join(track_lines) + "\n\n"
+        "Return STRICT JSON ONLY mapping each exact track id to an object:\n"
+        '{"<track_id>": {"pass": true/false, "score": 0.0-10.0, "is_8bit_beep": true/false, "is_pure_noise": true/false, "verdict": "short 4-8 word description"}}\n'
+        "Rules:\n"
+        "- FAIL (pass=false) if a clip sounds like a Nokia Snake 8-bit sine beep, telephone keypad tone, robotic buzzer, silence, or unshaped white noise.\n"
+        "- PASS (pass=true, score>=7.0) if it sounds like genuine recorded/studio game audio suitable for a commercial racing game."
+    )
+    parts.append({"text": header_prompt})
+    for idx, (aid, audio_path, mime_type, desc) in enumerate(items, start=1):
+        send_bytes, send_mime = _prepare_audio_for_judge(audio_path, mime_type, tmp_dir)
+        b64 = base64.b64encode(send_bytes).decode("ascii")
+        parts.append({"text": f"--- Audio Clip {idx} (id={aid}, intended={desc}) ---"})
+        parts.append({"inline_data": {"mime_type": send_mime, "data": b64}})
+
+    payload = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+    }
+    models_order = [
+        ("gemini-2.5-flash-lite", 6),
+        ("gemini-2.0-flash", 10),
+        ("gemini-2.5-flash", 14),
+        ("gemini-2.5-flash-lite", 22),
+        ("gemini-2.0-flash", 30),
+    ]
+    ids_label = ",".join(aid for aid, _, _, _ in items)
+    for attempt, (model_name, wait_s) in enumerate(models_order, start=1):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
-            _run_ffmpeg(["-i", str(audio_path), "-t", "15", "-c:a", "libvorbis", "-q:a", "3", str(tmp_clip)])
-            if tmp_clip.exists() and tmp_clip.stat().st_size > 1000:
-                send_bytes = tmp_clip.read_bytes()
-                mime_type = "audio/ogg"
-        finally:
-            tmp_clip.unlink(missing_ok=True)
+            resp = requests.post(url, json=payload, timeout=75)
+            if resp.status_code == 429:
+                print(f"  [AudioBatchJudge 429] model={model_name} attempt={attempt} batch=[{ids_label}] -> sleep {wait_s}s", flush=True)
+                time.sleep(wait_s)
+                continue
+            if resp.status_code != 200:
+                err_snip = resp.text[:180].replace("\n", " ")
+                print(f"  [AudioBatchJudge HTTP {resp.status_code}] model={model_name} attempt={attempt}: {err_snip}", flush=True)
+                time.sleep(3.0)
+                continue
+            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            parsed_map = json.loads(_strip_json_fences(raw_text))
+            if isinstance(parsed_map, dict):
+                out: Dict[str, Dict[str, Any]] = {}
+                for aid, _, _, _ in items:
+                    entry = parsed_map.get(aid)
+                    if isinstance(entry, dict):
+                        out[aid] = _parse_judge_item(entry)
+                if len(out) == len(items):
+                    return out
+                print(f"  [AudioBatchJudge PARTIAL] model={model_name} returned {len(out)}/{len(items)} keys", flush=True)
+        except Exception as exc:
+            print(f"  [AudioBatchJudge EXC] model={model_name} attempt={attempt}: {str(exc)[:140]}", flush=True)
+            time.sleep(3.0)
+    return {}
+
+
+def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str, tmp_dir: Optional[Path] = None) -> Dict[str, Any]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY missing for Multimodal Audio Judge")
+    work_tmp = tmp_dir or Path(tempfile.mkdtemp(prefix="judge_single_"))
+    try:
+        send_bytes, send_mime = _prepare_audio_for_judge(audio_path, mime_type, work_tmp)
+    finally:
+        if tmp_dir is None:
+            shutil.rmtree(work_tmp, ignore_errors=True)
 
     b64 = base64.b64encode(send_bytes).decode("ascii")
     prompt = (
@@ -482,34 +588,34 @@ def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str) ->
         f"PASS (pass=true, score>=7.0) if it sounds like genuine recorded/studio game audio suitable for a commercial racing game."
     )
     payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64}}]}],
+        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": send_mime, "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    models_order = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-    for attempt, model_name in enumerate(models_order):
+    models_order = [
+        ("gemini-2.5-flash-lite", 6),
+        ("gemini-2.0-flash", 10),
+        ("gemini-2.5-flash", 14),
+        ("gemini-2.5-flash-lite", 22),
+    ]
+    for attempt, (model_name, wait_s) in enumerate(models_order, start=1):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
-            resp = requests.post(url, json=payload, timeout=50)
+            resp = requests.post(url, json=payload, timeout=60)
             if resp.status_code == 429:
-                time.sleep(2.5 * (attempt + 1))
+                print(f"  [AudioJudge 429] model={model_name} track={audio_path.stem} -> sleep {wait_s}s", flush=True)
+                time.sleep(wait_s)
                 continue
             if resp.status_code != 200:
-                time.sleep(1.5)
+                err_snip = resp.text[:160].replace("\n", " ")
+                print(f"  [AudioJudge HTTP {resp.status_code}] model={model_name} track={audio_path.stem}: {err_snip}", flush=True)
+                time.sleep(2.5)
                 continue
-            parsed = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
-            score = float(parsed.get("score", 0.0))
-            is_beep = bool(parsed.get("is_8bit_beep", False))
-            is_noise = bool(parsed.get("is_pure_noise", False))
-            ok = bool(parsed.get("pass", False)) and score >= 7.0 and not is_beep and not is_noise
-            return {
-                "pass": ok,
-                "score": score,
-                "is_8bit_beep": is_beep,
-                "is_pure_noise": is_noise,
-                "verdict": str(parsed.get("verdict", "")),
-            }
-        except Exception:
-            time.sleep(1.5)
+            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(_strip_json_fences(raw_text))
+            return _parse_judge_item(parsed)
+        except Exception as exc:
+            print(f"  [AudioJudge EXC] model={model_name} track={audio_path.stem}: {str(exc)[:140]}", flush=True)
+            time.sleep(2.5)
     return {"pass": False, "score": 0.0, "is_8bit_beep": False, "is_pure_noise": False, "verdict": "judge_error"}
 
 
@@ -530,11 +636,13 @@ def _generate_gemini_tts_voice(prompt_text: str, out_wav: Path, tmp_dir: Path) -
             },
         },
     }
-    for attempt in range(4):
+    for attempt in range(6):
         try:
             resp = requests.post(url, json=payload, timeout=60)
             if resp.status_code == 429:
-                time.sleep(4 * (attempt + 1))
+                wait_s = 6 * (attempt + 1)
+                print(f"  [TTS 429] {out_wav.stem} attempt={attempt + 1} -> sleep {wait_s}s", flush=True)
+                time.sleep(wait_s)
                 continue
             if resp.status_code != 200:
                 print(f"  [TTS WARN] HTTP {resp.status_code}: {resp.text[:160]}", flush=True)
@@ -631,22 +739,30 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
             })
             print(f"  [SFX OK] {sfx['id']}.wav ({kb} KB)", flush=True)
 
-        print("[Audio] 3/4 Running Gemini Multimodal Audio Judge on ALL 15 core tracks...", flush=True)
+        print("[Audio] 3/4 Running Gemini Multimodal Audio Judge on ALL 15 core tracks (3 batches of 5)...", flush=True)
         failures = []
-        for aid, rel_path, mime, desc in MANDATORY_JUDGE_LIST:
-            target_p = stage2_dir / rel_path
-            verdict = _gemini_audio_judge(target_p, mime, desc)
-            # If a core SFX fails and has backup_urls, auto-swap and re-judge once
-            if not verdict["pass"] and aid in sfx_by_id and sfx_by_id[aid].get("backup_urls"):
-                print(f"  [AudioJudge RETRY] {aid} scored {verdict['score']}/10 -> trying backup CC0 source...", flush=True)
-                if _master_sfx_item(sfx_by_id[aid], sfx_by_id[aid]["backup_urls"], tmp_dir, target_p):
-                    verdict = _gemini_audio_judge(target_p, mime, desc)
-            judge_results[aid] = verdict
-            status = "PASS" if verdict["pass"] else "FAIL"
-            print(f"  [AudioJudge {status}] {aid}: {verdict['score']:.1f}/10 | beep={verdict['is_8bit_beep']} | {verdict['verdict']}", flush=True)
-            if not verdict["pass"]:
-                failures.append(f"{aid} ({verdict['score']}/10: {verdict['verdict']})")
-            time.sleep(0.45)
+        batch_size = 5
+        for b_start in range(0, len(MANDATORY_JUDGE_LIST), batch_size):
+            chunk = MANDATORY_JUDGE_LIST[b_start : b_start + batch_size]
+            batch_items = [(aid, stage2_dir / rel_path, mime, desc) for aid, rel_path, mime, desc in chunk]
+            batch_verdicts = _gemini_audio_judge_batch(batch_items, tmp_dir)
+            for aid, rel_path, mime, desc in chunk:
+                target_p = stage2_dir / rel_path
+                verdict = batch_verdicts.get(aid)
+                if verdict is None:
+                    verdict = _gemini_audio_judge(target_p, mime, desc, tmp_dir=tmp_dir)
+                # If a core SFX fails and has backup_urls, auto-swap and re-judge once
+                if not verdict["pass"] and aid in sfx_by_id and sfx_by_id[aid].get("backup_urls"):
+                    print(f"  [AudioJudge RETRY] {aid} scored {verdict['score']}/10 -> trying backup CC0 source...", flush=True)
+                    if _master_sfx_item(sfx_by_id[aid], sfx_by_id[aid]["backup_urls"], tmp_dir, target_p):
+                        verdict = _gemini_audio_judge(target_p, mime, desc, tmp_dir=tmp_dir)
+                judge_results[aid] = verdict
+                status = "PASS" if verdict["pass"] else "FAIL"
+                print(f"  [AudioJudge {status}] {aid}: {verdict['score']:.1f}/10 | beep={verdict['is_8bit_beep']} | {verdict['verdict']}", flush=True)
+                if not verdict["pass"]:
+                    failures.append(f"{aid} ({verdict['score']}/10: {verdict['verdict']})")
+            if b_start + batch_size < len(MANDATORY_JUDGE_LIST):
+                time.sleep(4.0)
 
         if failures:
             raise RuntimeError("Gemini Multimodal Audio Judge FAILED: " + "; ".join(failures))
@@ -656,9 +772,14 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
         voice_dir.mkdir(parents=True, exist_ok=True)
         for vid, vprompt in VOICE_CALLOUTS:
             out_v = voice_dir / f"{vid}.wav"
-            ok = _generate_gemini_tts_voice(vprompt, out_v, tmp_dir)
-            if not ok:
-                raise RuntimeError(f"Gemini TTS failed to generate {vid}.wav (ZERO fake fallback).")
+            cached_v = (hf_cache_dir / "audio" / "voice" / f"{vid}.wav") if hf_cache_dir else None
+            if cached_v and cached_v.is_file() and cached_v.stat().st_size > 4096:
+                shutil.copy2(cached_v, out_v)
+                print(f"  [VOICE CACHE HIT] {vid}.wav ({round(out_v.stat().st_size / 1024.0, 1)} KB)", flush=True)
+            else:
+                ok = _generate_gemini_tts_voice(vprompt, out_v, tmp_dir)
+                if not ok:
+                    raise RuntimeError(f"Gemini TTS failed to generate {vid}.wav (ZERO fake fallback).")
             kb = round(out_v.stat().st_size / 1024.0, 1)
             voice_results.append({
                 "id": vid,
