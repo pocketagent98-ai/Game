@@ -854,7 +854,42 @@ function buildTurboChest() {
   return g;
 }
 
+function buildPickupDiamond() {
+  // Multi-faceted brilliant-cut gleaming 3D Rare Diamond (<= 500 tris, <= 30 KB)
+  const g = new THREE.Group();
+  const facetMat = mat(0x64f4ff, 0.35, 0.08, 0x00c8ff, 0.85);
+  const crownMat = mat(0xb8faff, 0.28, 0.05, 0x40e8ff, 1.05);
+  const coreMat = mat(0xffffff, 0.10, 0.04, 0x80f0ff, 1.85);
+
+  // Upper 8-sided faceted crown (flat table top + beveled girdle)
+  const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.50, 0.24, 8, 1), crownMat);
+  crown.position.y = 0.74;
+  g.add(crown);
+
+  // Thin luminous girdle bevel ring
+  const girdle = new THREE.Mesh(new THREE.CylinderGeometry(0.51, 0.51, 0.04, 8, 1), coreMat);
+  girdle.position.y = 0.62;
+  g.add(girdle);
+
+  // Lower 8-sided pointed pavilion
+  const pavilion = new THREE.Mesh(new THREE.ConeGeometry(0.50, 0.60, 8, 1), facetMat);
+  pavilion.rotation.x = Math.PI;
+  pavilion.position.y = 0.30;
+  g.add(pavilion);
+
+  // Inner faceted crystal core for brilliant depth
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), coreMat);
+  core.position.y = 0.56;
+  g.add(core);
+  return g;
+}
+
 async function main() {
+  const diamondOnly = process.argv.includes('--diamond-only');
+  if (diamondOnly) {
+    await saveGLB(buildPickupDiamond(), 'models/pickups/pickup_diamond.glb');
+    return;
+  }
   // 4 High-Detail Spoilers (models/parts/)
   await saveGLB(buildSpoilerLv1Lip(), 'models/parts/spoiler_lv1_lip.glb');
   await saveGLB(buildSpoilerLv2SportWing(), 'models/parts/spoiler_lv2_sport_wing.glb');
@@ -889,6 +924,7 @@ async function main() {
   await saveGLB(buildPickupNitro(), 'models/pickups/pickup_nitro.glb');
   await saveGLB(buildPickupShield(), 'models/pickups/pickup_shield.glb');
   await saveGLB(buildTurboChest(), 'models/pickups/prop_turbo_chest.glb');
+  await saveGLB(buildPickupDiamond(), 'models/pickups/pickup_diamond.glb');
 }
 
 main().catch((err) => {
@@ -934,7 +970,7 @@ def _verify_ramp_angle_and_vlm(ramp_glb: Path, preview_png: Path) -> Dict[str, A
     }
 
 
-def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
+def _run_sculta_parts_and_props(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Dict[str, Any]:
     tmp_sculta = Path(tempfile.mkdtemp(prefix="sculta_stage2_"))
     try:
         res = subprocess.run(
@@ -957,10 +993,36 @@ def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
         if npm_res.returncode != 0:
             raise RuntimeError(f"Sculta npm install failed: {npm_res.stderr[:250]}")
 
+        existing_25 = [
+            "models/parts/spoiler_lv1_lip.glb", "models/parts/spoiler_lv2_sport_wing.glb",
+            "models/parts/spoiler_lv3_carbon_gt.glb", "models/parts/spoiler_lv4_active_hyper_wing.glb",
+            "models/parts/booster_twin_chrome.glb", "models/parts/booster_titanium_turbo.glb",
+            "models/parts/booster_plasma_overdrive.glb",
+            "models/props/prop_jump_ramp.glb", "models/props/prop_boost_pad.glb",
+            "models/props/prop_finish_arch.glb", "models/props/prop_track_barrier.glb",
+            "models/props/prop_obstacle_cone.glb", "models/props/prop_obstacle_spinner.glb",
+            "models/props/garage_turntable.glb",
+            "models/props/env/prop_neon_tunnel.glb", "models/props/env/prop_palm_tree.glb",
+            "models/props/env/prop_pine_tree.glb", "models/props/env/prop_canyon_rock.glb",
+            "models/props/env/prop_shipping_crate.glb", "models/props/env/prop_streetlamp.glb",
+            "models/props/env/prop_led_billboard.glb",
+            "models/pickups/pickup_coin.glb", "models/pickups/pickup_nitro.glb",
+            "models/pickups/pickup_shield.glb", "models/pickups/prop_turbo_chest.glb",
+        ]
+        reused_all_25 = False
+        if hf_cache_dir and all((hf_cache_dir / rp).is_file() and (hf_cache_dir / rp).stat().st_size > 1024 for rp in existing_25):
+            for rp in existing_25:
+                dst = stage2_dir / rp
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(hf_cache_dir / rp, dst)
+            reused_all_25 = True
+            print("[Sculta HF-RESUME] Loaded all 25 existing Sculta GLBs from HF Cache -> generating ONLY pickup_diamond.glb via Sculta in /tmp!", flush=True)
+
         gen_js = sculta_dir / "generate_stage2_parts.mjs"
         gen_js.write_text(SCULTA_GENERATOR_JS, encoding="utf-8")
+        node_cmd = ["node", str(gen_js), str(stage2_dir)] + (["--diamond-only"] if reused_all_25 else [])
         run_res = subprocess.run(
-            ["node", str(gen_js), str(stage2_dir)],
+            node_cmd,
             cwd=str(sculta_dir),
             capture_output=True,
             text=True,
@@ -999,6 +1061,9 @@ def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
     props_list = _collect(stage2_dir / "models" / "props", max_kb=245.0, max_tris=2000)
     env_props_list = _collect(stage2_dir / "models" / "props" / "env", max_kb=245.0, max_tris=2000)
     pickups_list = _collect(stage2_dir / "models" / "pickups", max_kb=195.0, max_tris=2000)
+    dia_item = next((x for x in pickups_list if x["name"] == "pickup_diamond"), None)
+    if not dia_item or dia_item["size_kb"] > 30.0 or dia_item["tris"] > 500:
+        raise RuntimeError(f"pickup_diamond.glb failed <=30KB / <=500 tris gate: {dia_item}")
 
     ramp_check = _verify_ramp_angle_and_vlm(
         stage2_dir / "models" / "props" / "prop_jump_ramp.glb",
@@ -1124,7 +1189,7 @@ def build_biomes_and_props(stage2_dir: Path, hf_cache_dir: Optional[Path] = None
             print(f"  [Biome OK] {b['id']} -> {len(b['files'])} files", flush=True)
 
     print("[Sculta] Generating 4 Spoilers + 3 Boosters + 7 Track Props + 7 Roadside Env Props + 4 Pickups in /tmp...", flush=True)
-    sculta_info = _run_sculta_parts_and_props(stage2_dir)
+    sculta_info = _run_sculta_parts_and_props(stage2_dir, hf_cache_dir=hf_cache_dir)
 
     write_track_biomes_1000(stage2_dir)
     write_graphics_presets(stage2_dir)

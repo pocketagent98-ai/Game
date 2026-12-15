@@ -384,6 +384,41 @@ SFX_SOURCES = [
         "af": "atrim=0:2.1,loudnorm=I=-13:TP=-1.0,afade=t=out:st=1.8:d=0.3",
         "credit": "Kenney Music Jingles + Freesound #222517 + Bell Ding (CC0-1.0)",
     },
+    # --- Stage 2.1 Micro-Patch: 2 New Real CC0 SFX (Total = 35) ---
+    {
+        "id": "diamond_pickup",
+        "cat": "monetization",
+        "urls": [
+            f"{RAW_GH}/Barty-Bart/motion-graphics/main/skills/sound-effects/sfx/ding/fs-571513-soft-notifications-bell-ding-d.ogg",
+            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/bell-ding.wav",
+            f"{RAW_GH}/Barty-Bart/motion-graphics/main/skills/sound-effects/sfx/ding/kenney-interface-confirmation-002.ogg",
+        ],
+        "backup_urls": [
+            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/bell-ding.wav",
+            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/coin-drop.wav",
+            f"{RAW_GH}/Barty-Bart/motion-graphics/main/skills/sound-effects/sfx/ding/fs-571513-soft-notifications-bell-ding-d.ogg",
+        ],
+        "mix": True,
+        "af": "asetrate=44100*1.18,aresample=44100,aecho=0.85:0.70:70|155:0.55|0.35,atrim=0:1.35,loudnorm=I=-13:TP=-1.0,afade=t=out:st=1.05:d=0.30",
+        "credit": "Freesound #571513 Crystal Bell Ding + Stable Audio Bell Ding + Kenney Confirmation Shimmer (CC0-1.0)",
+    },
+    {
+        "id": "fireworks_celebration",
+        "cat": "racing",
+        "urls": [
+            f"{RAW_GH}/MrTanoshii/PyWeek-34/main/src/audio/resources/explosion.wav",
+            f"{RAW_GH}/Barty-Bart/motion-graphics/main/skills/sound-effects/sfx/impact/fs-222517-dramatic-hit.ogg",
+            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/applause.wav",
+        ],
+        "backup_urls": [
+            f"{RAW_GH}/MrTanoshii/PyWeek-34/main/src/audio/resources/explosion.wav",
+            f"{RAW_GH}/Barty-Bart/motion-graphics/main/skills/sound-effects/sfx/whoosh/fs-683101-quick-woosh.ogg",
+            f"{RAW_GH}/receptron/jinglescript/main/samples/sfx/applause.wav",
+        ],
+        "mix": True,
+        "af": "aecho=0.85:0.72:260|540|820:0.65|0.48|0.35,atrim=0:3.2,bass=g=4:f=95,loudnorm=I=-12:TP=-1.0,afade=t=in:st=0:d=0.04,afade=t=out:st=2.75:d=0.45",
+        "credit": "PyWeek-34 CC0 Firework Burst + Freesound #222517 Pop + Stable Audio Crowd Celebration (CC0-1.0)",
+    },
 ]
 
 # Full 15-Track Gemini Multimodal Audio Judge (8 newly audited core SFX + 7 previously verified)
@@ -403,6 +438,12 @@ MANDATORY_JUDGE_LIST = [
     ("bgm_race_1", "audio/bgm/bgm_race_1.ogg", "audio/ogg", "High-energy 138 BPM racing synthwave background music"),
     ("bgm_garage_menu", "audio/bgm/bgm_garage_menu.ogg", "audio/ogg", "Stylish chill lo-fi garage menu background beat"),
     ("bgm_race_2", "audio/bgm/bgm_race_2.ogg", "audio/ogg", "Fast 142 BPM boss race synthwave background music"),
+]
+
+# Stage 2.1 Micro-Patch: 2 New Mandatory Audio Judge Tracks (strict >= 8.0/10, beep=False)
+STAGE21_NEW_JUDGE_LIST = [
+    ("diamond_pickup", "audio/sfx/diamond_pickup.wav", "audio/wav", "Crisp shimmering crystal gem diamond pickup chime for a racing game", 8.0),
+    ("fireworks_celebration", "audio/sfx/fireworks_celebration.wav", "audio/wav", "Finish-line celebration fireworks bursting with festive crowd cheers", 8.0),
 ]
 
 VOICE_CALLOUTS = [
@@ -708,11 +749,27 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
             })
             print(f"  [BGM OK] {bgm['id']} ({kb} KB, {bgm['duration_s']}s)", flush=True)
 
-        print("[Audio] 2/4 Building 33 Real Studio CC0/CC-BY/MIT SFX (seamless engine loops, ZERO math.sin beeps)...", flush=True)
+        print(f"[Audio] 2/4 Building/Resuming {len(SFX_SOURCES)} Real Studio CC0/CC-BY/MIT SFX (Smart HF Cache, ZERO math.sin beeps)...", flush=True)
         sfx_dir = stage2_dir / "audio" / "sfx"
         sfx_dir.mkdir(parents=True, exist_ok=True)
+        cached_sfx_ids = set()
         for sfx in SFX_SOURCES:
             out_p = sfx_dir / f"{sfx['id']}.wav"
+            cached_sfx = (hf_cache_dir / "audio" / "sfx" / f"{sfx['id']}.wav") if hf_cache_dir else None
+            if cached_sfx and cached_sfx.is_file() and cached_sfx.stat().st_size > 2048:
+                shutil.copy2(cached_sfx, out_p)
+                cached_sfx_ids.add(sfx["id"])
+                kb = round(out_p.stat().st_size / 1024.0, 1)
+                sfx_results.append({
+                    "id": sfx["id"],
+                    "category": sfx["cat"],
+                    "file": f"audio/sfx/{sfx['id']}.wav",
+                    "size_kb": kb,
+                    "seamless_loop": bool(sfx.get("seamless_loop", False)),
+                    "credit": sfx["credit"],
+                })
+                print(f"  [SFX CACHE HIT] {sfx['id']}.wav ({kb} KB)", flush=True)
+                continue
             ok = _master_sfx_item(sfx, sfx["urls"], tmp_dir, out_p)
             if not ok and sfx.get("backup_urls"):
                 ok = _master_sfx_item(sfx, sfx["backup_urls"], tmp_dir, out_p)
@@ -727,13 +784,34 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
                 "seamless_loop": bool(sfx.get("seamless_loop", False)),
                 "credit": sfx["credit"],
             })
-            print(f"  [SFX OK] {sfx['id']}.wav ({kb} KB)", flush=True)
+            print(f"  [SFX NEW OK] {sfx['id']}.wav ({kb} KB)", flush=True)
 
-        print("[Audio] 3/4 Running Gemini Multimodal Audio Judge on ALL 15 core tracks (3 batches of 5)...", flush=True)
+        # Load previously verified 15-track Audio Judge verdicts from HF Cache so we NEVER re-judge already-passed tracks
+        cached_judge_map: Dict[str, Dict[str, Any]] = {}
+        if hf_cache_dir and (hf_cache_dir / "stage2_manifest.json").is_file():
+            try:
+                cm = json.loads((hf_cache_dir / "stage2_manifest.json").read_text(encoding="utf-8"))
+                cached_judge_map = cm.get("audio_judge") or {}
+            except Exception:
+                cached_judge_map = {}
+
+        to_judge_core = []
+        for aid, rel_path, mime, desc in MANDATORY_JUDGE_LIST:
+            cv = cached_judge_map.get(aid)
+            if isinstance(cv, dict) and cv.get("pass") and float(cv.get("score", 0.0)) >= 7.0 and not cv.get("is_8bit_beep"):
+                judge_results[aid] = cv
+            else:
+                to_judge_core.append((aid, rel_path, mime, desc))
+
+        if not to_judge_core:
+            print(f"[Audio] 3/4 Smart HF Cache preserved all {len(MANDATORY_JUDGE_LIST)} verified core Audio Judge verdicts -> judging ONLY 2 new Stage 2.1 SFX (>= 8.0/10, beep=False)...", flush=True)
+        else:
+            print(f"[Audio] 3/4 Running Gemini Multimodal Audio Judge on {len(to_judge_core)} core tracks + 2 new Stage 2.1 SFX...", flush=True)
+
         failures = []
         batch_size = 5
-        for b_start in range(0, len(MANDATORY_JUDGE_LIST), batch_size):
-            chunk = MANDATORY_JUDGE_LIST[b_start : b_start + batch_size]
+        for b_start in range(0, len(to_judge_core), batch_size):
+            chunk = to_judge_core[b_start : b_start + batch_size]
             batch_items = [(aid, stage2_dir / rel_path, mime, desc) for aid, rel_path, mime, desc in chunk]
             batch_verdicts = _gemini_audio_judge_batch(batch_items, tmp_dir)
             for aid, rel_path, mime, desc in chunk:
@@ -741,7 +819,6 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
                 verdict = batch_verdicts.get(aid)
                 if verdict is None:
                     verdict = _gemini_audio_judge(target_p, mime, desc, tmp_dir=tmp_dir)
-                # If a core SFX fails and has backup_urls, auto-swap and re-judge once
                 if not verdict["pass"] and aid in sfx_by_id and sfx_by_id[aid].get("backup_urls"):
                     print(f"  [AudioJudge RETRY] {aid} scored {verdict['score']}/10 -> trying backup CC0 source...", flush=True)
                     if _master_sfx_item(sfx_by_id[aid], sfx_by_id[aid]["backup_urls"], tmp_dir, target_p):
@@ -751,8 +828,24 @@ def build_production_audio_pack(stage2_dir: Path, hf_cache_dir: Optional[Path] =
                 print(f"  [AudioJudge {status}] {aid}: {verdict['score']:.1f}/10 | beep={verdict['is_8bit_beep']} | {verdict['verdict']}", flush=True)
                 if not verdict["pass"]:
                     failures.append(f"{aid} ({verdict['score']}/10: {verdict['verdict']})")
-            if b_start + batch_size < len(MANDATORY_JUDGE_LIST):
+            if b_start + batch_size < len(to_judge_core):
                 time.sleep(4.0)
+
+        # Judge ONLY the 2 new Stage 2.1 SFX individually with strict >= 8.0/10 & beep=False gate
+        for aid, rel_path, mime, desc, min_score in STAGE21_NEW_JUDGE_LIST:
+            target_p = stage2_dir / rel_path
+            verdict = _gemini_audio_judge(target_p, mime, desc, tmp_dir=tmp_dir)
+            verdict["pass"] = bool(verdict["pass"]) and float(verdict["score"]) >= min_score and not verdict["is_8bit_beep"] and not verdict["is_pure_noise"]
+            if not verdict["pass"] and aid in sfx_by_id and sfx_by_id[aid].get("backup_urls"):
+                print(f"  [AudioJudge RETRY] {aid} scored {verdict['score']}/10 (<{min_score}) -> trying backup CC0 source...", flush=True)
+                if _master_sfx_item(sfx_by_id[aid], sfx_by_id[aid]["backup_urls"], tmp_dir, target_p):
+                    verdict = _gemini_audio_judge(target_p, mime, desc, tmp_dir=tmp_dir)
+                    verdict["pass"] = bool(verdict["pass"]) and float(verdict["score"]) >= min_score and not verdict["is_8bit_beep"] and not verdict["is_pure_noise"]
+            judge_results[aid] = verdict
+            status = "PASS" if verdict["pass"] else "FAIL"
+            print(f"  [AudioJudge NEW {status}] {aid}: {verdict['score']:.1f}/10 (min={min_score}) | beep={verdict['is_8bit_beep']} | {verdict['verdict']}", flush=True)
+            if not verdict["pass"]:
+                failures.append(f"{aid} ({verdict['score']}/10 < {min_score}: {verdict['verdict']})")
 
         if failures:
             raise RuntimeError("Gemini Multimodal Audio Judge FAILED: " + "; ".join(failures))
