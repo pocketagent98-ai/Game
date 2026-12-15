@@ -144,7 +144,7 @@ def run_f6_4_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
 
 
 def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
-    """Verify F6-5: Mobile Agent Tester + PulseAudio/FFmpeg Walkthrough + 9.0/10 QA + Signed APK + Security Gate."""
+    """Verify F6-5: Mobile Agent Tester + PulseAudio/FFmpeg Walkthrough + Honest QA + Signed APK + Security Gate."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     bp = OUT_DIR / "stage1" / game_id / "blueprint.json"
     s3 = run_stage3(
@@ -161,9 +161,9 @@ def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
         blueprint_path=proj_dir / "data" / "blueprint.json",
         proj_dir=proj_dir,
         out_dir=OUT_DIR,
-        duration_s=20,
+        duration_s=125,
         upload_hf=True,
-        max_polish_rounds=2,
+        max_polish_rounds=1,
     )
     s5 = run_stage5(
         game_id=game_id,
@@ -188,7 +188,7 @@ def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
 
 
 def run_all_end_to_end(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
-    """Full autonomous Stage 1 -> 5 production run (4-minute walkthrough + 9.0/10 QA + signed APK + real GitHub Release)."""
+    """Full autonomous Stage 1 -> 5 production run."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=True, use_llm=True)
     bp = Path(s1["blueprint_path"])
@@ -207,9 +207,9 @@ def run_all_end_to_end(game_id: str, genre: str, ref_package: str) -> dict[str, 
         blueprint_path=bp,
         proj_dir=proj_dir,
         out_dir=OUT_DIR,
-        duration_s=240,
+        duration_s=125,
         upload_hf=True,
-        max_polish_rounds=3,
+        max_polish_rounds=1,
     )
     s5 = run_stage5(
         game_id=game_id,
@@ -335,7 +335,7 @@ def main() -> int:
     if args.stage == "stage4":
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
         proj_dir = OUT_DIR / "stage3" / args.game_id / "godot_project"
-        rep = run_stage4(args.game_id, bp, proj_dir, OUT_DIR, duration_s=240, upload_hf=True)
+        rep = run_stage4(args.game_id, bp, proj_dir, OUT_DIR, duration_s=125, upload_hf=True)
         print(json.dumps(rep, indent=2))
         return 0 if rep["status"] == "PASS" else 1
 

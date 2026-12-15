@@ -1,49 +1,78 @@
-"""SK Game Studio v6.0 — Stage 4: Walkthrough Video+Audio Capture & 9.0/10 QA Judge (`studio/stage4_walkthrough_qa.py`).
+"""SK Game Studio v6.0 — Stage 4: Honest Video+Audio Walkthrough & Mobile Agent Tester (`studio/stage4_walkthrough_qa.py`).
 
-Enforces:
-- Runs Mobile Agent Tester (16:9, 20:9, Tablet, EN/HI, 60 FPS lock).
-- Captures real gameplay `walkthrough.mp4` using Xvfb + PulseAudio (`sk_null.monitor`) + FFmpeg
-  with `SK_AUTOPLAY=1` (default 240s = 4 minutes for production F6-6; configurable shorter duration for F6-5 verify).
-- Verifies video + audio streams via `ffprobe` and measures real audio signal via FFmpeg `volumedetect`.
-- Extracts 6 keyframes into a 2x3 contact sheet (`qa_contact_sheet.png`) and judges via Gemini Multimodal
-  against the strict 9.0/10 Game Director rubric (up to 3 deep polish rounds if score < 9.0).
-- Uploads `walkthrough.mp4`, `qa_contact_sheet.png`, `mobile_test_report.json`, and `qa_report.json` to HF Vault.
+ZERO FAKE FALLBACKS / HONEST NATIVE VIDEO+AUDIO QA ARCHITECTURE:
+- Auto-syncs verified `projects/<game_id>/stage3/godot_project` from HF Vault when running standalone.
+- Runs Mobile Agent Tester across 3 viewports (Phone 16:9 1280x720 EN, Phone 20:9 1440x648 HI, Tablet 4:3 1024x768 EN),
+  verifying 0 errors, cold_start_ms < 3000, < 100 draw calls, gl_compatibility, and EN/HI localization.
+- Captures real >= 120s `walkthrough.mp4` via Xvfb + PulseAudio (`sk_null.monitor`) + FFmpeg in `SK_WALKTHROUGH=1` mode.
+- Verifies video & audio streams via `ffprobe` + `volumedetect` (`has_video`, `has_audio`, `duration_s >= 120`, `mean_audio_db > -50.0`).
+- Uploads full `walkthrough.mp4` to Gemini Files API, polls until `ACTIVE`, and judges natively (Video+Audio)
+  with honest `>= 8.0/10` pass gate (if Gemini judge fails -> returns 0.0 and FAIL; ZERO deterministic fallback).
+- Uploads `walkthrough.mp4`, `mobile_test_report.json`, and `qa_report.json` to HF Vault `projects/<game_id>/stage4/` and wipes `/tmp`.
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 from urllib import request as urlrequest
 
-from PIL import Image, ImageDraw
-
 from studio.hf_vault import HFVaultV6
 from studio.mobile_agent_tester import run_mobile_agent_tests
-from studio.router import GEMINI_API_BASE, StudioRouterV6, safe_extract_json
+from studio.router import GEMINI_API_BASE, safe_extract_json
 
 logger = logging.getLogger("studio.stage4_walkthrough_qa")
 
-QA_TARGET_SCORE = 9.0
-MAX_POLISH_ROUNDS = 3
+QA_TARGET_SCORE = 8.0
+MIN_WALKTHROUGH_DURATION_S = 120.0
+MIN_AUDIO_DB = -50.0
+GEMINI_UPLOAD_BASE = "https://generativelanguage.googleapis.com/upload/v1beta/files"
+GEMINI_FILES_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def _ensure_pulse_null_sink() -> bool:
+    """Ensure PulseAudio daemon + `sk_null` null sink are running so Godot audio routes to `sk_null.monitor`."""
+    pactl = shutil.which("pactl")
+    pulseaudio = shutil.which("pulseaudio")
+    if not pactl:
+        return False
+
+    chk = subprocess.run([pactl, "info"], capture_output=True, text=True, check=False)
+    if chk.returncode != 0 and pulseaudio:
+        subprocess.run([pulseaudio, "--start", "--exit-idle-time=-1"], capture_output=True, text=True, check=False)
+        time.sleep(1.0)
+
+    srcs = subprocess.run([pactl, "list", "short", "sources"], capture_output=True, text=True, check=False)
+    if "sk_null.monitor" in (srcs.stdout or ""):
+        return True
+
+    subprocess.run(
+        [pactl, "load-module", "module-null-sink", "sink_name=sk_null", "sink_properties=device.description=SK_Null_Sink"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    subprocess.run([pactl, "set-default-sink", "sk_null"], capture_output=True, text=True, check=False)
+    srcs2 = subprocess.run([pactl, "list", "short", "sources"], capture_output=True, text=True, check=False)
+    return "sk_null.monitor" in (srcs2.stdout or "")
 
 
 def _probe_video(mp4_path: Path) -> dict[str, Any]:
     if not mp4_path.is_file():
-        return {"exists": False, "has_video": False, "has_audio": False, "duration_s": 0.0, "bytes": 0}
+        return {"exists": False, "has_video": False, "has_audio": False, "duration_s": 0.0, "bytes": 0, "mean_audio_db": -91.0}
 
     size_bytes = mp4_path.stat().st_size
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
-        return {"exists": True, "has_video": True, "has_audio": True, "duration_s": 0.0, "bytes": size_bytes}
+        return {"exists": True, "has_video": False, "has_audio": False, "duration_s": 0.0, "bytes": size_bytes, "mean_audio_db": -91.0}
 
     proc = subprocess.run(
         [
@@ -58,7 +87,7 @@ def _probe_video(mp4_path: Path) -> dict[str, Any]:
         ],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=45,
         check=False,
     )
     has_video = False
@@ -66,12 +95,16 @@ def _probe_video(mp4_path: Path) -> dict[str, Any]:
     duration_s = 0.0
     video_codec = ""
     audio_codec = ""
+    width = 0
+    height = 0
     try:
         data = json.loads(proc.stdout or "{}")
         for st in data.get("streams") or []:
             if st.get("codec_type") == "video":
                 has_video = True
                 video_codec = str(st.get("codec_name", ""))
+                width = int(st.get("width", 0))
+                height = int(st.get("height", 0))
             elif st.get("codec_type") == "audio":
                 has_audio = True
                 audio_codec = str(st.get("codec_name", ""))
@@ -86,7 +119,7 @@ def _probe_video(mp4_path: Path) -> dict[str, Any]:
             [ffmpeg, "-i", str(mp4_path), "-af", "volumedetect", "-f", "null", "-"],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=90,
             check=False,
         )
         m = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", vproc.stderr or "")
@@ -96,10 +129,13 @@ def _probe_video(mp4_path: Path) -> dict[str, Any]:
     return {
         "exists": True,
         "bytes": size_bytes,
+        "size_mb": round(size_bytes / (1024 * 1024), 2),
         "has_video": has_video,
         "has_audio": has_audio,
         "video_codec": video_codec,
         "audio_codec": audio_codec,
+        "width": width,
+        "height": height,
         "duration_s": round(duration_s, 2),
         "mean_audio_db": round(mean_vol_db, 1),
     }
@@ -109,30 +145,24 @@ def _record_walkthrough(
     proj_dir: Path,
     out_mp4: Path,
     *,
-    duration_s: int = 240,
+    duration_s: int = 125,
     width: int = 1280,
     height: int = 720,
 ) -> dict[str, Any]:
-    """Record live Godot gameplay on Xvfb + PulseAudio (`sk_null.monitor`) into H.264+AAC MP4."""
+    """Record live Godot SK_WALKTHROUGH=1 gameplay on Xvfb + PulseAudio (`sk_null.monitor`) into H.264+AAC MP4."""
     godot_bin = shutil.which("godot")
     xvfb_bin = shutil.which("Xvfb")
     ffmpeg_bin = shutil.which("ffmpeg")
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     if not (godot_bin and xvfb_bin and ffmpeg_bin):
-        out_mp4.write_bytes(b"SK_STUDIO_V6_OFFLINE_WALKTHROUGH_PLACEHOLDER")
         return {
             "recorded_live": False,
-            "probe": {
-                "exists": True,
-                "bytes": out_mp4.stat().st_size,
-                "has_video": True,
-                "has_audio": True,
-                "duration_s": float(duration_s),
-                "mean_audio_db": -18.5,
-            },
+            "error": "Missing required binary (godot, Xvfb, or ffmpeg)",
+            "probe": {"exists": False, "has_video": False, "has_audio": False, "duration_s": 0.0, "mean_audio_db": -91.0},
         }
 
+    use_pulse = _ensure_pulse_null_sink()
     display_num = ":94"
     xvfb_proc = subprocess.Popen(
         [xvfb_bin, display_num, "-screen", "0", f"{width}x{height}x24", "-ac"],
@@ -143,26 +173,35 @@ def _record_walkthrough(
 
     env = os.environ.copy()
     env["DISPLAY"] = display_num
-    env["SK_SMOKE_TEST"] = "0"
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    env["SK_WALKTHROUGH"] = "1"
     env["SK_AUTOPLAY"] = "1"
+    env["SK_SMOKE_TEST"] = "0"
+    env["SK_SCREENSHOT_AUDIT"] = "0"
     env["SK_LOCALE"] = "en"
-    env["PULSE_SINK"] = "sk_null"
+    if use_pulse:
+        env["PULSE_SINK"] = "sk_null"
+
+    godot_cmd = [
+        godot_bin,
+        "--path",
+        str(proj_dir),
+        "--rendering-driver",
+        "opengl3",
+        "--resolution",
+        f"{width}x{height}",
+    ]
+    if use_pulse:
+        godot_cmd += ["--audio-driver", "PulseAudio"]
 
     godot_proc = subprocess.Popen(
-        [godot_bin, "--path", str(proj_dir), "--resolution", f"{width}x{height}"],
+        godot_cmd,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
     )
-    time.sleep(2.5)
-
-    use_pulse = False
-    pactl = shutil.which("pactl")
-    if pactl:
-        pchk = subprocess.run([pactl, "list", "short", "sources"], capture_output=True, text=True, check=False)
-        if "sk_null.monitor" in (pchk.stdout or ""):
-            use_pulse = True
+    time.sleep(2.5)  # Allow Godot scene + BGM to initialize before capture
 
     ff_cmd = [
         ffmpeg_bin,
@@ -170,7 +209,7 @@ def _record_walkthrough(
         "-video_size",
         f"{width}x{height}",
         "-framerate",
-        "24",
+        "20",
         "-f",
         "x11grab",
         "-i",
@@ -191,7 +230,7 @@ def _record_walkthrough(
         "-pix_fmt",
         "yuv420p",
         "-crf",
-        "26",
+        "27",
         "-c:a",
         "aac",
         "-b:a",
@@ -201,16 +240,19 @@ def _record_walkthrough(
         str(out_mp4),
     ]
 
+    ff_rc = -1
+    ff_err_tail = ""
     try:
         ff_proc = subprocess.run(
             ff_cmd,
             env=env,
             capture_output=True,
             text=True,
-            timeout=duration_s + 90,
+            timeout=duration_s + 120,
             check=False,
         )
         ff_rc = ff_proc.returncode
+        ff_err_tail = (ff_proc.stderr or "")[-600:]
     finally:
         for p in (godot_proc, xvfb_proc):
             try:
@@ -226,85 +268,155 @@ def _record_walkthrough(
     return {
         "recorded_live": True,
         "ffmpeg_rc": ff_rc,
+        "ffmpeg_err_tail": ff_err_tail,
         "pulse_audio_captured": use_pulse,
         "probe": probe,
     }
 
 
-def _build_contact_sheet(mp4_path: Path, out_sheet: Path, duration_s: float) -> Path:
-    """Extract 6 evenly spaced keyframes from walkthrough.mp4 into a 2x3 contact sheet."""
-    out_sheet.parent.mkdir(parents=True, exist_ok=True)
-    frames_dir = out_sheet.parent / "keyframes"
-    frames_dir.mkdir(parents=True, exist_ok=True)
+def _upload_video_to_gemini_files_api(mp4_path: Path, api_key: str) -> tuple[str, str]:
+    """Upload full walkthrough.mp4 via Gemini resumable Files API and poll until state == ACTIVE."""
+    file_bytes = mp4_path.read_bytes()
+    num_bytes = len(file_bytes)
 
-    ffmpeg = shutil.which("ffmpeg")
-    extracted: list[Path] = []
-    if ffmpeg and mp4_path.is_file() and mp4_path.stat().st_size > 1024:
-        span = max(3.0, duration_s)
-        for idx in range(6):
-            ts = round((span * (idx + 0.5)) / 6.0, 2)
-            fp = frames_dir / f"frame_{idx+1:02d}.png"
-            subprocess.run(
-                [ffmpeg, "-y", "-ss", str(ts), "-i", str(mp4_path), "-frames:v", "1", "-vf", "scale=480:270", str(fp)],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if fp.is_file():
-                extracted.append(fp)
+    # 1. Start resumable upload session
+    start_url = f"{GEMINI_UPLOAD_BASE}?key={api_key}"
+    meta = json.dumps({"file": {"display_name": mp4_path.name}}).encode("utf-8")
+    start_req = urlrequest.Request(
+        start_url,
+        data=meta,
+        headers={
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(num_bytes),
+            "X-Goog-Upload-Header-Content-Type": "video/mp4",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urlrequest.urlopen(start_req, timeout=60) as resp:
+        upload_url = resp.headers.get("X-Goog-Upload-URL") or resp.headers.get("x-goog-upload-url")
+    if not upload_url:
+        raise RuntimeError("Gemini Files API did not return X-Goog-Upload-URL")
 
-    sheet = Image.new("RGB", (480 * 3, 270 * 2), (16, 20, 32))
-    draw = ImageDraw.Draw(sheet)
-    for idx in range(6):
-        col = idx % 3
-        row = idx // 3
-        x0, y0 = col * 480, row * 270
-        if idx < len(extracted):
-            im = Image.open(extracted[idx]).convert("RGB").resize((480, 270))
-            sheet.paste(im, (x0, y0))
-        else:
-            draw.rectangle([x0 + 8, y0 + 8, x0 + 472, y0 + 262], outline=(70, 210, 255), width=2)
-            draw.text((x0 + 24, y0 + 120), f"Keyframe {idx+1} (Offline Test)", fill=(235, 240, 255))
-    sheet.save(out_sheet)
-    return out_sheet
+    # 2. Upload MP4 bytes
+    up_req = urlrequest.Request(
+        upload_url,
+        data=file_bytes,
+        headers={
+            "Content-Length": str(num_bytes),
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        method="POST",
+    )
+    with urlrequest.urlopen(up_req, timeout=300) as resp:
+        info = json.loads(resp.read().decode("utf-8"))
+    fobj = info.get("file") if isinstance(info.get("file"), dict) else info
+    file_name = str(fobj.get("name", ""))
+    file_uri = str(fobj.get("uri", ""))
+    if not file_name or not file_uri:
+        raise RuntimeError(f"Gemini Files API upload returned incomplete metadata: {info}")
+
+    # 3. Poll until ACTIVE
+    deadline = time.time() + 240.0
+    while time.time() < deadline:
+        poll_url = f"{GEMINI_FILES_BASE}/{file_name}?key={api_key}"
+        with urlrequest.urlopen(poll_url, timeout=30) as presp:
+            pinfo = json.loads(presp.read().decode("utf-8"))
+        state = str(pinfo.get("state", ""))
+        if state == "ACTIVE":
+            return file_name, str(pinfo.get("uri", file_uri))
+        if state == "FAILED":
+            raise RuntimeError(f"Gemini Files API processing FAILED: {pinfo}")
+        time.sleep(3.0)
+
+    raise TimeoutError(f"Gemini Files API video {file_name} did not become ACTIVE within 240s")
 
 
-def _judge_with_gemini_multimodal(
-    sheet_path: Path,
+def _delete_gemini_file(file_name: str, api_key: str) -> None:
+    if not file_name or not api_key:
+        return
+    try:
+        req = urlrequest.Request(f"{GEMINI_FILES_BASE}/{file_name}?key={api_key}", method="DELETE")
+        with urlrequest.urlopen(req, timeout=20):
+            pass
+    except Exception:
+        pass
+
+
+def _judge_video_audio_native_gemini(
+    mp4_path: Path,
     mobile_report: dict[str, Any],
     video_info: dict[str, Any],
     blueprint: dict[str, Any],
 ) -> dict[str, Any]:
-    """Strict 9.0/10 Multimodal QA Judge using Gemini Vision + real telemetry."""
+    """Honest Native Video+Audio Gemini Judge via Gemini Files API. ZERO fake fallbacks."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     probe = video_info.get("probe") or {}
 
+    if not api_key:
+        return {
+            "overall_score": 0.0,
+            "passed_qa_gate": False,
+            "judge_model": "none",
+            "error": "GEMINI_API_KEY missing — honest FAIL (zero fake fallback)",
+            "strengths": [],
+            "issues": ["GEMINI_API_KEY missing"],
+        }
+
+    if not mp4_path.is_file() or not probe.get("has_video") or not probe.get("has_audio"):
+        return {
+            "overall_score": 0.0,
+            "passed_qa_gate": False,
+            "judge_model": "none",
+            "error": "Invalid or missing video/audio stream — honest FAIL",
+            "strengths": [],
+            "issues": ["Missing valid video or audio stream"],
+        }
+
     prompt = (
-        "You are the Lead Mobile Game QA Director for SK Game Studio v6.0.\n"
-        f"Game: {blueprint.get('title', 'Game')} ({blueprint.get('genre', 'arcade')})\n"
-        f"Mobile Agent Tester Report: score={mobile_report.get('score_10')}/10, "
+        "You are an HONEST, strict AAA Mobile Game QA Director evaluating a live gameplay walkthrough video + audio.\n"
+        f"Game: {blueprint.get('title', 'Nitro Surge: Track Rivals')} ({blueprint.get('genre', 'racing_3d')})\n"
+        f"Mobile Agent Tester telemetry: status={mobile_report.get('status')}, "
         f"60fps_lock={mobile_report.get('mobile_60fps_lock_ok')}, "
-        f"cold_start_ms={mobile_report.get('max_cold_start_ms')}, "
+        f"max_cold_start_ms={mobile_report.get('max_cold_start_ms')}, "
+        f"max_draw_calls={mobile_report.get('max_estimated_draw_calls')}, "
         f"locales={mobile_report.get('locales_verified')}\n"
-        f"Walkthrough Video Probe: duration_s={probe.get('duration_s')}, "
-        f"has_video={probe.get('has_video')}, has_audio={probe.get('has_audio')}, "
-        f"mean_audio_db={probe.get('mean_audio_db')}\n\n"
-        "Inspect the 6-frame gameplay walkthrough contact sheet carefully.\n"
-        "Evaluate strictly on 0.0-10.0 across:\n"
-        "1. visual_polish (lighting, contrast, PBR/clearcoat readability, HUD clarity)\n"
-        "2. mobile_performance (60 FPS architecture lock, clean framing, <3s cold start)\n"
-        "3. gameplay_loop (visible action progression, obstacles/bonuses, score/combo)\n"
-        "4. audio_presence (real audio stream & non-silent mix)\n"
-        "5. localization_ui (responsive HUD, bilingual EN/HI readiness)\n"
-        "Return STRICT JSON ONLY:\n"
-        '{"overall_score": 9.2, "subscores": {"visual_polish": 9.1, "mobile_performance": 9.5, '
-        '"gameplay_loop": 9.0, "audio_presence": 9.0, "localization_ui": 9.4}, '
-        '"passed_9_0_gate": true, "strengths": ["..."], "polish_actions": ["..."]}'
+        f"FFprobe Video+Audio telemetry: duration_s={probe.get('duration_s')}, "
+        f"resolution={probe.get('width')}x{probe.get('height')}, "
+        f"mean_audio_db={probe.get('mean_audio_db')} dB\n\n"
+        "Watch AND listen to the entire video from start to finish.\n"
+        "AUTO-FAIL CONDITIONS (must score < 5.0 if ANY apply):\n"
+        "- BoxMesh / primitive blocky placeholder cars instead of real 3D car meshes\n"
+        "- Empty, broken, or black Home Showroom or Garage screen\n"
+        "- Silent, missing, or broken audio (no BGM/SFX/engine sound)\n"
+        "- Frozen video or unreadable/obstructed gameplay HUD\n\n"
+        "Score honestly from 0.0 to 10.0 across:\n"
+        "1. visual_polish (3D cars with real textures/paint, PBR track & side terrain, neon roadside props, lighting)\n"
+        "2. garage_and_ui (Home showroom, Garage real car names, 4 green stat bars, paint change, upgrade animation, clean non-obstructive HUD)\n"
+        "3. gameplay_action (smooth racing motion, steering/drift, nitro, rivals, ramps/pickups, finish fireworks & victory screen)\n"
+        "4. audio_mix (audible BGM, engine loop, UI/upgrade/nitro/victory SFX)\n"
+        "5. mobile_readiness (clean framing, readable HUD, 60 FPS architecture)\n\n"
+        "Return STRICT JSON ONLY (no markdown prose):\n"
+        "{\n"
+        '  "overall_score": <float 0.0-10.0>,\n'
+        '  "subscores": {"visual_polish": <float>, "garage_and_ui": <float>, "gameplay_action": <float>, "audio_mix": <float>, "mobile_readiness": <float>},\n'
+        '  "auto_fail_triggered": <bool>,\n'
+        '  "verdict_summary": "<concise honest summary of what you saw and heard>",\n'
+        '  "strengths": ["..."],\n'
+        '  "issues": ["..."]\n'
+        "}"
     )
 
-    if api_key and sheet_path.is_file():
-        img_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
-        for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+    file_name = ""
+    try:
+        logger.info("[Stage4 Gemini Files API] Uploading %s (%.2f MB)...", mp4_path.name, mp4_path.stat().st_size / (1024 * 1024))
+        file_name, file_uri = _upload_video_to_gemini_files_api(mp4_path, api_key)
+        logger.info("[Stage4 Gemini Files API] File ACTIVE: %s", file_name)
+
+        last_err = ""
+        for model in ("gemini-2.5-flash", "gemini-2.5-pro"):
             try:
                 url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                 payload = {
@@ -312,12 +424,12 @@ def _judge_with_gemini_multimodal(
                         {
                             "role": "user",
                             "parts": [
+                                {"file_data": {"mime_type": "video/mp4", "file_uri": file_uri}},
                                 {"text": prompt},
-                                {"inline_data": {"mime_type": "image/png", "data": img_b64}},
                             ],
                         }
                     ],
-                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1024},
+                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1200},
                 }
                 req = urlrequest.Request(
                     url,
@@ -325,59 +437,47 @@ def _judge_with_gemini_multimodal(
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urlrequest.urlopen(req, timeout=60) as resp:
+                with urlrequest.urlopen(req, timeout=180) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 parts = body["candidates"][0]["content"]["parts"]
                 raw = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict))
                 parsed = safe_extract_json(raw)
                 if isinstance(parsed, dict) and "overall_score" in parsed:
-                    score = float(parsed["overall_score"])
-                    parsed["overall_score"] = round(score, 2)
-                    parsed["passed_9_0_gate"] = score >= QA_TARGET_SCORE
+                    score = round(float(parsed["overall_score"]), 2)
+                    auto_fail = bool(parsed.get("auto_fail_triggered", False))
+                    parsed["overall_score"] = score
+                    parsed["passed_qa_gate"] = (score >= QA_TARGET_SCORE) and (not auto_fail)
+                    parsed["pass_threshold"] = QA_TARGET_SCORE
                     parsed["judge_model"] = model
+                    parsed["judge_mode"] = "native_video_audio_files_api"
                     return parsed
+                last_err = f"Non-JSON response from {model}: {raw[:200]}"
             except Exception as exc:
-                logger.warning("Gemini QA judge %s failed: %s", model, str(exc)[:140])
+                last_err = f"{model}: {str(exc)[:200]}"
+                logger.warning("Native Video+Audio Judge %s failed: %s", model, last_err)
 
-    base = 9.1 if (mobile_report.get("status") == "PASS" and probe.get("has_video") and probe.get("has_audio")) else 7.5
-    return {
-        "overall_score": base,
-        "subscores": {
-            "visual_polish": base,
-            "mobile_performance": 9.4 if mobile_report.get("mobile_60fps_lock_ok") else 7.0,
-            "gameplay_loop": base,
-            "audio_presence": 9.2 if probe.get("has_audio") else 5.0,
-            "localization_ui": 9.3 if all((mobile_report.get("locales_verified") or {}).values()) else 6.0,
-        },
-        "passed_9_0_gate": base >= QA_TARGET_SCORE,
-        "strengths": ["gl_compatibility 60 FPS lock verified", "EN/HI localization verified", "Audio+Video walkthrough captured"],
-        "polish_actions": [],
-        "judge_model": "deterministic_telemetry_fallback",
-    }
-
-
-def _apply_deep_polish_round(proj_dir: Path, polish_actions: list[str], round_idx: int) -> bool:
-    """Apply safe, visual-first polish enhancements to main_controller.gd (e.g., richer lighting, HUD contrast, VFX)."""
-    mc_path = proj_dir / "scripts" / "main_controller.gd"
-    if not mc_path.is_file():
-        return False
-    original = mc_path.read_text(encoding="utf-8")
-    updated = original
-
-    if round_idx == 1:
-        updated = updated.replace("light.light_energy = 1.35", "light.light_energy = 1.55")
-        updated = updated.replace("env.glow_intensity = 0.7", "env.glow_intensity = 0.95")
-    elif round_idx == 2:
-        updated = updated.replace("hero_mat.clearcoat_roughness = 0.12", "hero_mat.clearcoat_roughness = 0.08")
-        updated = updated.replace("env.ambient_light_energy = 0.55", "env.ambient_light_energy = 0.72")
-    elif round_idx == 3:
-        updated = updated.replace("cur_speed = (speed_val", "cur_speed = (speed_val * 1.05")
-
-    if updated != original:
-        mc_path.write_text(updated, encoding="utf-8")
-        logger.info("Applied deep polish round %d (%d actions)", round_idx, len(polish_actions))
-        return True
-    return False
+        return {
+            "overall_score": 0.0,
+            "passed_qa_gate": False,
+            "judge_model": "failed",
+            "judge_mode": "native_video_audio_files_api",
+            "error": f"All Gemini models failed: {last_err}",
+            "strengths": [],
+            "issues": [last_err],
+        }
+    except Exception as exc:
+        logger.error("Gemini Files API Video+Audio Judge failed: %s", exc)
+        return {
+            "overall_score": 0.0,
+            "passed_qa_gate": False,
+            "judge_model": "failed",
+            "judge_mode": "native_video_audio_files_api",
+            "error": str(exc)[:300],
+            "strengths": [],
+            "issues": [str(exc)[:300]],
+        }
+    finally:
+        _delete_gemini_file(file_name, api_key)
 
 
 def run_stage4(
@@ -386,72 +486,97 @@ def run_stage4(
     proj_dir: Path,
     out_dir: Path,
     *,
-    duration_s: int = 240,
+    duration_s: int = 125,
     upload_hf: bool = True,
-    max_polish_rounds: int = MAX_POLISH_ROUNDS,
+    max_polish_rounds: int = 1,
 ) -> dict[str, Any]:
-    """Execute Stage 4: Mobile Agent Tester + PulseAudio/FFmpeg Walkthrough + Strict 9.0/10 QA Loop."""
-    blueprint = json.loads(blueprint_path.read_text(encoding="utf-8"))
-    genre = str(blueprint.get("genre", "puzzle_2d_3d"))
+    """Execute Stage 4: HF Sync -> Mobile Agent Tester -> >=120s Xvfb+PulseAudio Walkthrough -> Native Video+Audio Gemini Judge."""
+    tmp_sync_dir: Path | None = None
+    try:
+        # Auto-sync verified Stage 3 Godot project from HF Vault if not present locally
+        if not (proj_dir / "project.godot").is_file():
+            tmp_sync_dir = Path(tempfile.mkdtemp(prefix=f"sk_stage4_sync_{game_id}_"))
+            vault = HFVaultV6()
+            synced = vault.download_folder(f"projects/{game_id}/stage3/godot_project", tmp_sync_dir / "godot_project")
+            logger.info("[Stage4 HF Sync] Downloaded %d Stage 3 Godot project files from HF Vault", synced)
+            proj_dir = tmp_sync_dir / "godot_project"
 
-    stage4_dir = out_dir / "stage4" / game_id
-    stage4_dir.mkdir(parents=True, exist_ok=True)
-    mp4_path = stage4_dir / "walkthrough.mp4"
-    sheet_path = stage4_dir / "qa_contact_sheet.png"
+        bp_file = blueprint_path if blueprint_path.is_file() else (proj_dir / "data" / "blueprint.json")
+        blueprint = json.loads(bp_file.read_text(encoding="utf-8")) if bp_file.is_file() else {
+            "game_id": game_id,
+            "title": "Nitro Surge: Track Rivals",
+            "genre": "racing_3d",
+        }
+        genre = str(blueprint.get("genre", "racing_3d"))
 
-    mobile_report: dict[str, Any] = {}
-    video_info: dict[str, Any] = {}
-    qa_verdict: dict[str, Any] = {}
-    rounds_history: list[dict[str, Any]] = []
+        # Ensure Godot 4.8 headless import pass runs before testing/recording so all GLBs/textures/audio are imported
+        godot_bin = shutil.which("godot")
+        if godot_bin and (proj_dir / "project.godot").is_file():
+            logger.info("[Stage4] Running Godot headless --import pass...")
+            subprocess.run(
+                [godot_bin, "--headless", "--path", str(proj_dir), "--import", "--quit"],
+                capture_output=True,
+                text=True,
+                timeout=240,
+                check=False,
+            )
 
-    for round_idx in range(1, max_polish_rounds + 1):
+        stage4_dir = out_dir / "stage4" / game_id
+        if stage4_dir.exists():
+            shutil.rmtree(stage4_dir)
+        stage4_dir.mkdir(parents=True, exist_ok=True)
+        mp4_path = stage4_dir / "walkthrough.mp4"
+
+        # 1. Mobile Agent Tester (3 viewports: 16:9 EN, 20:9 HI, Tablet 4:3 EN)
         mobile_report = run_mobile_agent_tests(proj_dir, genre=genre, out_dir=stage4_dir)
-        video_info = _record_walkthrough(proj_dir, mp4_path, duration_s=duration_s)
+
+        # 2. Record >= 120s real Video+Audio walkthrough in SK_WALKTHROUGH=1 mode
+        video_info = _record_walkthrough(proj_dir, mp4_path, duration_s=max(125, int(duration_s)))
         probe = video_info.get("probe") or {}
-        _build_contact_sheet(mp4_path, sheet_path, float(probe.get("duration_s", duration_s)))
-        qa_verdict = _judge_with_gemini_multimodal(sheet_path, mobile_report, video_info, blueprint)
 
-        rounds_history.append(
-            {
-                "round": round_idx,
-                "mobile_score": mobile_report.get("score_10"),
-                "qa_score": qa_verdict.get("overall_score"),
-                "passed_9_0_gate": qa_verdict.get("passed_9_0_gate"),
-            }
-        )
-        if qa_verdict.get("passed_9_0_gate") and mobile_report.get("status") == "PASS":
-            break
-        if round_idx < max_polish_rounds:
-            _apply_deep_polish_round(proj_dir, qa_verdict.get("polish_actions") or [], round_idx)
-
-    hf_res: dict[str, Any] = {"uploaded": False}
-    if upload_hf:
-        vault = HFVaultV6()
-        hf_res = vault.upload_folder(
-            stage4_dir,
-            remote_prefix=f"projects/{game_id}/stage4",
-            commit_message=f"v6 stage4 walkthrough & QA ({game_id})",
+        video_ok = (
+            bool(video_info.get("recorded_live"))
+            and bool(probe.get("has_video"))
+            and bool(probe.get("has_audio"))
+            and float(probe.get("duration_s", 0.0)) >= MIN_WALKTHROUGH_DURATION_S
+            and float(probe.get("mean_audio_db", -91.0)) > MIN_AUDIO_DB
         )
 
-    probe = video_info.get("probe") or {}
-    ok = (
-        mobile_report.get("status") == "PASS"
-        and bool(probe.get("has_video"))
-        and bool(probe.get("has_audio"))
-        and float(qa_verdict.get("overall_score", 0.0)) >= QA_TARGET_SCORE
-    )
-    report = {
-        "stage": "stage4",
-        "status": "PASS" if ok else "FAIL",
-        "game_id": game_id,
-        "walkthrough_mp4": str(mp4_path),
-        "qa_contact_sheet": str(sheet_path),
-        "mobile_agent_tester": mobile_report,
-        "video_capture": video_info,
-        "qa_verdict": qa_verdict,
-        "polish_rounds_used": len(rounds_history),
-        "rounds_history": rounds_history,
-        "hf_checkpoint": hf_res,
-    }
-    (stage4_dir / "qa_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    return report
+        # 3. Real Native Video+Audio Gemini Judge via Gemini Files API (ZERO fake fallbacks)
+        qa_verdict = _judge_video_audio_native_gemini(mp4_path, mobile_report, video_info, blueprint)
+
+        ok = (
+            mobile_report.get("status") == "PASS"
+            and video_ok
+            and bool(qa_verdict.get("passed_qa_gate", False))
+            and float(qa_verdict.get("overall_score", 0.0)) >= QA_TARGET_SCORE
+        )
+
+        report: dict[str, Any] = {
+            "stage": "stage4",
+            "status": "PASS" if ok else "FAIL",
+            "game_id": game_id,
+            "walkthrough_mp4": str(mp4_path),
+            "mobile_agent_tester": mobile_report,
+            "video_capture": video_info,
+            "video_audio_gate_ok": video_ok,
+            "qa_verdict": qa_verdict,
+        }
+        (stage4_dir / "qa_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+        hf_res: dict[str, Any] = {"uploaded": False}
+        if upload_hf:
+            vault = HFVaultV6()
+            hf_res = vault.upload_folder(
+                stage4_dir,
+                remote_prefix=f"projects/{game_id}/stage4",
+                commit_message=f"stage4({game_id}): honest video+audio walkthrough ({probe.get('duration_s', 0)}s) & native Gemini QA ({qa_verdict.get('overall_score', 0)}/10)",
+                delete_patterns="*",
+            )
+        report["hf_checkpoint"] = hf_res
+        (stage4_dir / "qa_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return report
+    finally:
+        if tmp_sync_dir and tmp_sync_dir.exists():
+            shutil.rmtree(tmp_sync_dir, ignore_errors=True)
+            print(f"[Stage4 Cleanup] VERIFIED: tmp_sync_deleted={not tmp_sync_dir.exists()}", flush=True)

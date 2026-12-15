@@ -268,6 +268,7 @@ def audit_mobile_lock(proj_dir: Path) -> dict[str, Any]:
         issues.append("MultiMeshInstance3D not found")
     return {
         "passed": len(issues) == 0,
+        "all_passed": len(issues) == 0,
         "gl_compatibility": bool(checks.get("gl_compatibility")),
         "no_heavy_postfx": bool(checks.get("no_ssao_ssr_sdfgi")),
         "no_runtime_queue_free": bool(checks.get("zero_runtime_queue_free")),

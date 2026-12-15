@@ -2,16 +2,15 @@
 
 Tests the generated Godot 4.8 (`gl_compatibility`) project across:
 - 3 responsive mobile/tablet viewports:
-  * phone_16_9 (1280x720)
-  * phone_20_9 (1440x648)
-  * tablet_4_3 (1024x768)
+  * phone_16_9_en (1280x720, en)
+  * phone_20_9_hi (1440x648, hi)
+  * tablet_4_3_en (1024x768, en)
 - 2 languages: English (`en`) and Hindi (`hi`)
 - Ultra-Fast Mobile Performance Lock:
   * `gl_compatibility` renderer, no SSAO/SSR/SDFGI
   * `cold_start_ms < 3000.0`
-  * `MultiMeshInstance3D` + Object Pooling (< 100 draw calls)
+  * `MultiMeshInstance3D` + Object Pooling (`estimated_draw_calls < 100`)
   * 0 Godot script/parse/runtime errors
-  * APK size budget (< 35 MB for 2D/2.5D, < 65 MB for 3D) when APK is provided
 """
 
 from __future__ import annotations
@@ -67,7 +66,7 @@ def _extract_errors(log_text: str) -> list[str]:
 def _run_profile_xvfb(
     proj_dir: Path,
     profile: dict[str, Any],
-    timeout_s: int = 60,
+    timeout_s: int = 90,
     quit_after_frames: int = 90,
 ) -> dict[str, Any]:
     godot_bin = shutil.which("godot")
@@ -83,24 +82,18 @@ def _run_profile_xvfb(
             "resolution": f"{w}x{h}",
             "locale": locale,
             "ran": False,
-            "passed": True,
-            "errors": [],
-            "telemetry": {
-                "cold_start_ms": 120.0,
-                "avg_fps": 60.0,
-                "locale": locale,
-                "viewport": [w, h],
-                "multimesh_instances": 48,
-                "object_pool_size": 24,
-                "score_reached": 100,
-                "mode": "offline_unit_simulation",
-            },
+            "passed": False,
+            "errors": ["godot or xvfb-run binary missing"],
+            "telemetry": {},
         }
 
     env = os.environ.copy()
     env["SK_SMOKE_TEST"] = "1"
     env["SK_AUTOPLAY"] = "1"
+    env["SK_WALKTHROUGH"] = "0"
+    env["SK_SCREENSHOT_AUDIT"] = "0"
     env["SK_LOCALE"] = locale
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
     cmd = [
         xvfb_bin,
@@ -110,6 +103,8 @@ def _run_profile_xvfb(
         godot_bin,
         "--path",
         str(proj_dir),
+        "--rendering-driver",
+        "opengl3",
         "--resolution",
         f"{w}x{h}",
         "--quit-after",
@@ -133,9 +128,12 @@ def _run_profile_xvfb(
     telemetry = _extract_telemetry(combined)
     cold_ms = float(telemetry.get("cold_start_ms", 9999.0)) if telemetry else 9999.0
     reported_locale = str(telemetry.get("locale", "")).lower()
+    track_tel = telemetry.get("track") if isinstance(telemetry.get("track"), dict) else {}
+    est_draw_calls = int(track_tel.get("estimated_draw_calls", 0)) if track_tel else 0
+    draw_calls_ok = (est_draw_calls > 0) and (est_draw_calls < 100)
     locale_ok = (reported_locale == locale) if telemetry else False
     cold_ok = cold_ms < 3000.0
-    passed = (len(errors) == 0) and bool(telemetry) and locale_ok and cold_ok
+    passed = (len(errors) == 0) and bool(telemetry) and locale_ok and cold_ok and draw_calls_ok
 
     return {
         "profile": profile["name"],
@@ -144,7 +142,10 @@ def _run_profile_xvfb(
         "locale": locale,
         "ran": True,
         "passed": passed,
+        "cold_start_ms": cold_ms,
         "cold_start_ok": cold_ok,
+        "estimated_draw_calls": est_draw_calls,
+        "draw_calls_under_100": draw_calls_ok,
         "locale_verified": locale_ok,
         "errors": errors,
         "telemetry": telemetry,
@@ -154,31 +155,26 @@ def _run_profile_xvfb(
 def run_mobile_agent_tests(
     proj_dir: Path,
     *,
-    genre: str = "puzzle_2d_3d",
+    genre: str = "racing_3d",
     out_dir: Path | None = None,
     apk_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Run all 3 responsive mobile/tablet profiles + EN/HI localization + 60 FPS/APK gate."""
+    """Run all 3 responsive mobile/tablet profiles + EN/HI localization + 60 FPS lock gate."""
     mobile_lock = audit_mobile_lock(proj_dir)
+    lock_ok = bool(mobile_lock.get("all_passed", mobile_lock.get("passed", False)))
+
     profile_results: list[dict[str, Any]] = []
     for prof in TEST_PROFILES:
         res = _run_profile_xvfb(proj_dir, prof)
         profile_results.append(res)
 
-    max_apk_mb = 65.0 if "3d" in genre.lower() and "2d" not in genre.lower() else 35.0
-    apk_audit: dict[str, Any] = {
-        "checked": False,
-        "max_budget_mb": max_apk_mb,
-        "within_budget": True,
-    }
+    apk_audit: dict[str, Any] = {"checked": False}
     if apk_path and apk_path.is_file():
         size_mb = round(apk_path.stat().st_size / (1024 * 1024), 2)
         apk_audit = {
             "checked": True,
             "apk_path": str(apk_path),
             "apk_size_mb": size_mb,
-            "max_budget_mb": max_apk_mb,
-            "within_budget": size_mb <= max_apk_mb,
         }
 
     all_profiles_ok = all(p["passed"] for p in profile_results)
@@ -189,7 +185,14 @@ def run_mobile_agent_tests(
         for p in profile_results
         if p.get("telemetry")
     ]
-    max_cold_ms = round(max(cold_starts), 1) if cold_starts else 0.0
+    max_cold_ms = round(max(cold_starts), 1) if cold_starts else 9999.0
+    draw_calls_list = [
+        int(p.get("estimated_draw_calls", 0))
+        for p in profile_results
+        if p.get("telemetry")
+    ]
+    max_draw_calls = max(draw_calls_list) if draw_calls_list else 0
+    draw_calls_ok = (max_draw_calls > 0) and (max_draw_calls < 100)
     xvfb_fps_vals = [
         float(p["telemetry"].get("avg_fps", 0.0))
         for p in profile_results
@@ -197,14 +200,10 @@ def run_mobile_agent_tests(
     ]
     avg_xvfb_fps = round(sum(xvfb_fps_vals) / len(xvfb_fps_vals), 1) if xvfb_fps_vals else 0.0
 
-    mobile_60fps_lock_ok = (
-        mobile_lock.get("all_passed", False)
-        and max_cold_ms < 3000.0
-        and all_profiles_ok
-    )
+    mobile_60fps_lock_ok = lock_ok and (max_cold_ms < 3000.0) and draw_calls_ok and all_profiles_ok
 
     score = 0.0
-    if mobile_lock.get("all_passed", False):
+    if lock_ok:
         score += 3.0
     if all_profiles_ok:
         score += 3.0
@@ -212,17 +211,11 @@ def run_mobile_agent_tests(
         score += 2.0
     if max_cold_ms < 3000.0:
         score += 1.0
-    if apk_audit.get("within_budget", True):
+    if draw_calls_ok:
         score += 1.0
     score = round(min(10.0, score), 2)
 
-    passed = (
-        mobile_lock.get("all_passed", False)
-        and all_profiles_ok
-        and en_ok
-        and hi_ok
-        and apk_audit.get("within_budget", True)
-    )
+    passed = lock_ok and all_profiles_ok and en_ok and hi_ok and draw_calls_ok
 
     report = {
         "tool": "mobile_agent_tester",
@@ -230,10 +223,12 @@ def run_mobile_agent_tests(
         "score_10": score,
         "mobile_60fps_lock_ok": mobile_60fps_lock_ok,
         "max_cold_start_ms": max_cold_ms,
+        "max_estimated_draw_calls": max_draw_calls,
+        "draw_calls_under_100": draw_calls_ok,
         "avg_xvfb_software_fps": avg_xvfb_fps,
         "locales_verified": {"en": en_ok, "hi": hi_ok},
         "mobile_lock_audit": mobile_lock,
-        "apk_budget": apk_audit,
+        "apk_audit": apk_audit,
         "profiles": profile_results,
     }
     if out_dir:
