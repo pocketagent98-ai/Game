@@ -295,9 +295,30 @@ def main() -> int:
         return 0 if rep_a.get("status") == "PASS" else 1
 
     if args.stage == "stage2":
-        rep_a = run_stage1_video_study(game_id=args.game_id, ref_package=args.ref_package, upload_hf=True)
-        if rep_a.get("status") != "PASS":
-            return 1
+        # Smart HF Resume: reuse verified Part A reference_video_study.json if already on HF Vault
+        import tempfile as _tf
+        from studio.hf_vault import HFVaultV6 as _HFV6
+        part_a_cached = False
+        _tmp_vs = Path(_tf.mkdtemp(prefix="part_a_chk_"))
+        try:
+            _vs_file = _tmp_vs / "reference_video_study.json"
+            if _HFV6().download_file(f"projects/{args.game_id}/stage1_video_study/reference_video_study.json", _vs_file) and _vs_file.is_file():
+                _vs_data = json.loads(_vs_file.read_text(encoding="utf-8"))
+                if _vs_data.get("duration_min", 0) >= 4.0 or _vs_data.get("status") == "PASS":
+                    print(
+                        f"[Part A CACHE HIT] Reusing verified HF Vault reference_video_study.json "
+                        f"(mode={_vs_data.get('capture_mode')}, duration_min={_vs_data.get('duration_min')})",
+                        flush=True,
+                    )
+                    part_a_cached = True
+        except Exception as _exc:
+            print(f"[Part A] Cache check skipped ({_exc})", flush=True)
+        finally:
+            shutil.rmtree(_tmp_vs, ignore_errors=True)
+        if not part_a_cached:
+            rep_a = run_stage1_video_study(game_id=args.game_id, ref_package=args.ref_package, upload_hf=True)
+            if rep_a.get("status") != "PASS":
+                return 1
         rep_b = run_stage2(game_id=args.game_id, genre=args.genre)
         return 0 if rep_b.get("status") == "PASS" else 1
 
