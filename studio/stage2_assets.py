@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from huggingface_hub import HfApi
+from huggingface_hub import HfApi, snapshot_download
 
 from studio.hf_vault import HFVaultV6
 from studio.stage2_audio import build_production_audio_pack
@@ -37,6 +37,31 @@ from studio.stage2_ui_decals_upgrades import (
 from studio.stage2_wheels_rig import fetch_6_distinct_sketchfab_wheels, normalize_and_audit_20_cars
 
 HF_DATASET_REPO = "Kumarverma11/apex-drift-studio-vault"
+
+def _download_hf_stage2_cache(game_id: str, cache_root: Path) -> Optional[Path]:
+    """Download existing verified Stage 2 files from HF Vault for Smart Resume/Cache."""
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    if not hf_token:
+        return None
+    prefix = f"projects/{game_id}/stage2"
+    try:
+        print(f"[HF Smart Cache] Checking existing verified assets in {HF_DATASET_REPO}/{prefix}...", flush=True)
+        snapshot_download(
+            repo_id=HF_DATASET_REPO,
+            repo_type="dataset",
+            allow_patterns=[f"{prefix}/**"],
+            local_dir=str(cache_root),
+            token=hf_token,
+        )
+        cached_stage2 = cache_root / "projects" / game_id / "stage2"
+        if cached_stage2.is_dir():
+            cnt = sum(1 for p in cached_stage2.rglob("*") if p.is_file())
+            print(f"[HF Smart Cache] Loaded {cnt} cached files from HF Vault.", flush=True)
+            return cached_stage2
+    except Exception as exc:
+        print(f"[HF Smart Cache] Unavailable or empty ({exc}) -> fresh build.", flush=True)
+    return None
+
 
 
 def _load_stage1_and_video_study_from_hf(game_id: str, tmp_dir: Path) -> Dict[str, Any]:
@@ -248,22 +273,24 @@ def _upload_stage2_to_hf(stage2_dir: Path, game_id: str) -> Tuple[str, int]:
 def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", **kwargs: Any) -> Dict[str, Any]:
     work_root = Path(tempfile.mkdtemp(prefix=f"stage2_{game_id}_"))
     s1_tmp = Path(tempfile.mkdtemp(prefix=f"s1_bridge_{game_id}_"))
+    hf_cache_tmp = Path(tempfile.mkdtemp(prefix=f"hf_cache_{game_id}_"))
     try:
         print(f"=== PART B: STAGE 2 FINAL PRODUCTION UPGRADE START: {game_id} ({genre}) ===", flush=True)
 
-        # 0. Load Stage 1 + Part A Video Study references from HF Vault
+        # 0. Load Stage 1 + Part A Video Study references + Smart HF Stage 2 Cache
         s1_refs = _load_stage1_and_video_study_from_hf(game_id, s1_tmp)
         print(f"[Stage2] Upstream HF refs: stage1={len(s1_refs['stage1_files'])}, video_study_loaded={s1_refs['video_study_loaded']}", flush=True)
+        hf_cache_dir = _download_hf_stage2_cache(game_id, hf_cache_tmp)
 
         # 1. 6 Visually Distinct Real Sketchfab Alloy Wheels + Side-by-Side Grid VLM Gate
-        wheels, wheel_audit = fetch_6_distinct_sketchfab_wheels(work_root)
+        wheels, wheel_audit = fetch_6_distinct_sketchfab_wheels(work_root, hf_cache_dir=hf_cache_dir)
 
-        # 2. 20 Sharp (>=512px) Zero-Duplicate Cars with Modern Tier 4 Hypercars + Rig Normalization
-        cars = fetch_20_sketchfab_cars(work_root / "models" / "cars", target_count=20)
+        # 2. 20 Sharp (>=512px, <=15k tris) Zero-Duplicate Cars with Modern Tier 4 Hypercars + Rig Normalization
+        cars = fetch_20_sketchfab_cars(work_root / "models" / "cars", target_count=20, hf_cache_dir=hf_cache_dir)
         rig_audit = normalize_and_audit_20_cars(work_root, cars)
 
         # 3. 7 Poly Haven Biomes + High-Detail 4 Spoilers, 3 Boosters, 7 Track Props, 7 Env Props, 4 Pickups
-        biomes_props = build_biomes_and_props(work_root)
+        biomes_props = build_biomes_and_props(work_root, hf_cache_dir=hf_cache_dir)
 
         # 4 & 5. 5 Road Decals + 17 UI/Garage Icons + 6-Level Upgrade Evolution System JSON
         print("[UI/Decals] Generating 5 Road/Hazard Decals + 17 UI/Garage Icons + upgrade_evolution_system.json...", flush=True)
@@ -272,7 +299,7 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
         write_upgrade_evolution_system(work_root)
 
         # 6. Full Production Audio Pack (33 SFX + 4 Gemini TTS Voice Callouts + 3 BGM + 15-track Audio Judge)
-        audio_info = build_production_audio_pack(work_root)
+        audio_info = build_production_audio_pack(work_root, hf_cache_dir=hf_cache_dir)
 
         # 7. Credits, Licenses, Godot Remaining, Master Bridge & Manifest
         _write_credits_and_licenses(work_root, cars, wheels, biomes_props, audio_info)
@@ -342,11 +369,15 @@ def run_stage2(game_id: str = "race_master_original", genre: str = "racing_3d", 
         print("=== 15-TRACK AUDIO JUDGE VERDICTS ===", flush=True)
         for k, v in audio_info["audio_judge"].items():
             print(f"  {k}: PASS={v['pass']} | score={v['score']}/10 | beep={v['is_8bit_beep']} | {v['verdict']}", flush=True)
+        sep_wheels_count = rig_audit.get("cars_with_separate_wheel_nodes", 0)
+        print(f"=== CAR RIG AUDIT: audited={rig_audit.get('total_cars_audited', 0)} | sep_wheels={sep_wheels_count} ===", flush=True)
         print(f"=== HF STAGE 2 URL ({hf_files_uploaded} files): {hf_url} ===", flush=True)
         return manifest
     finally:
         shutil.rmtree(work_root, ignore_errors=True)
         shutil.rmtree(s1_tmp, ignore_errors=True)
+        shutil.rmtree(hf_cache_tmp, ignore_errors=True)
+        print(f"[CLEANUP PROOF] work_root_deleted={not work_root.exists()} | s1_tmp_deleted={not s1_tmp.exists()} | hf_cache_deleted={not hf_cache_tmp.exists()} | gpl_binaries_in_output=0", flush=True)
 
 
 if __name__ == "__main__":

@@ -183,11 +183,23 @@ def _reencode_glb_textures(
     return new_json, bytes(new_bin)
 
 
-def _try_gltf_transform_simplify(in_path: Path, out_path: Path, ratio: float) -> bool:
+def _try_gltf_transform_weld(in_path: Path, out_path: Path) -> bool:
     if not shutil.which("npx"):
         return False
-    ratio_clamped = max(0.10, min(0.95, ratio))
-    err_tol = "0.02" if ratio_clamped < 0.35 else "0.008"
+    cmd = ["npx", "-y", "@gltf-transform/cli", "weld", str(in_path), str(out_path)]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        return res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 2048
+    except Exception:
+        return False
+
+
+def _try_gltf_transform_simplify(in_path: Path, out_path: Path, ratio: float, err_tol: str | None = None) -> bool:
+    if not shutil.which("npx"):
+        return False
+    ratio_clamped = max(0.05, min(0.95, ratio))
+    if err_tol is None:
+        err_tol = "0.025" if ratio_clamped < 0.35 else "0.012"
     cmd = [
         "npx", "-y", "@gltf-transform/cli", "simplify",
         str(in_path), str(out_path),
@@ -232,12 +244,20 @@ def optimize_glb_mobile(
 
         cur_info = inspect_glb(current)
         if cur_info["triangles"] > max_tris:
-            ratio = (max_tris * 0.90) / float(cur_info["triangles"])
-            simplified = work_dir / "simplified.glb"
-            if _try_gltf_transform_simplify(current, simplified, ratio):
-                simp_info = inspect_glb(simplified)
-                if simp_info["triangles"] > 0:
-                    current = simplified
+            welded = work_dir / "welded.glb"
+            if _try_gltf_transform_weld(current, welded):
+                current = welded
+                cur_info = inspect_glb(current)
+            for pass_idx, err_tol in enumerate(("0.015", "0.06", "0.22")):
+                if cur_info["triangles"] <= max_tris:
+                    break
+                ratio = (max_tris * 0.88) / float(cur_info["triangles"])
+                simplified = work_dir / f"simplified_{pass_idx}.glb"
+                if _try_gltf_transform_simplify(current, simplified, ratio, err_tol=err_tol):
+                    simp_info = inspect_glb(simplified)
+                    if 0 < simp_info["triangles"] < cur_info["triangles"]:
+                        current = simplified
+                        cur_info = simp_info
 
         gltf_json, bin_chunk = parse_glb(current)
         # Strict sharp-texture ladder: NEVER drops below 512px!
