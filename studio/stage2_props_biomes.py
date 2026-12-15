@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -28,7 +29,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import requests
 from PIL import Image, ImageDraw
@@ -300,38 +301,62 @@ function buildSpoilerLv3CarbonGT() {
 }
 
 function buildSpoilerLv4ActiveHyper() {
+  // Distinct gull-wing split-DRS active hypercar aero wing with central dorsal shark-fin & V-struts
   const g = new THREE.Group();
   const carbon = mat(0x12151c, 0.65, 0.22);
-  const cyan = mat(0x00e5ff, 0.3, 0.15, 0x00e5ff, 1.8);
+  const cyan = mat(0x00e5ff, 0.3, 0.15, 0x00e5ff, 1.9);
   const ti = mat(0x8899aa, 0.92, 0.20);
-  const main = new THREE.Mesh(airfoilExtrude(1.90, 0.38, 0.09, 0.012), carbon);
-  main.position.set(0, 0.46, 0);
-  main.rotation.x = 0.14;
-  g.add(main);
-  const drsFlap = new THREE.Mesh(airfoilExtrude(1.84, 0.18, 0.045, 0.008), carbon);
-  drsFlap.position.set(0, 0.57, 0.16);
-  drsFlap.rotation.x = 0.32;
-  g.add(drsFlap);
-  const ledBar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.82, 10), cyan);
-  ledBar.rotation.z = Math.PI / 2;
-  ledBar.position.set(0, 0.46, 0.19);
-  g.add(ledBar);
-  for (const sx of [-0.42, 0.42]) {
-    const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.46, 12), ti);
-    piston.position.set(sx, 0.23, 0.02);
-    g.add(piston);
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.08, 12), cyan);
-    collar.position.set(sx, 0.28, 0.02);
-    g.add(collar);
+
+  // Split swept gull-wing left & right main blades (angled upward at dihedral)
+  for (const side of [-1, 1]) {
+    const halfBlade = new THREE.Mesh(airfoilExtrude(0.92, 0.40, 0.085, 0.012), carbon);
+    halfBlade.position.set(side * 0.48, 0.50, 0.02);
+    halfBlade.rotation.z = side * 0.14;
+    halfBlade.rotation.y = side * -0.10;
+    halfBlade.rotation.x = 0.18;
+    g.add(halfBlade);
+
+    // Split active DRS upper winglet flap
+    const drsSplit = new THREE.Mesh(airfoilExtrude(0.84, 0.19, 0.042, 0.008), carbon);
+    drsSplit.position.set(side * 0.50, 0.63, 0.17);
+    drsSplit.rotation.z = side * 0.16;
+    drsSplit.rotation.x = 0.36;
+    g.add(drsSplit);
+
+    // Angled V-hydraulic actuator strut
+    const vStrut = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.036, 0.54, 10), ti);
+    vStrut.position.set(side * 0.28, 0.25, 0.0);
+    vStrut.rotation.z = side * -0.34;
+    g.add(vStrut);
+
+    // Curved arched hypercar winglet tip (Torus arc, NOT flat box!)
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(0.20, 0.032, 8, 16, Math.PI * 1.1), carbon);
+    arc.position.set(side * 0.96, 0.52, 0.06);
+    arc.rotation.y = Math.PI / 2;
+    arc.rotation.x = side * 0.18;
+    g.add(arc);
+
+    const tipGlow = new THREE.Mesh(new THREE.TorusGeometry(0.205, 0.014, 6, 14, Math.PI * 0.8), cyan);
+    tipGlow.position.set(side * 0.98, 0.52, 0.08);
+    tipGlow.rotation.y = Math.PI / 2;
+    g.add(tipGlow);
   }
-  for (const ex of [-0.96, 0.96]) {
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.36, 0.54), carbon);
-    fin.position.set(ex, 0.48, 0.05);
-    g.add(fin);
-    const glow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.28, 0.04), cyan);
-    glow.position.set(ex, 0.48, 0.30);
-    g.add(glow);
-  }
+
+  // Central dorsal LMP1-style shark-fin spine
+  const finShape = new THREE.Shape();
+  finShape.moveTo(-0.34, 0.0);
+  finShape.lineTo(0.26, 0.0);
+  finShape.lineTo(0.22, 0.60);
+  finShape.quadraticCurveTo(-0.08, 0.54, -0.34, 0.14);
+  finShape.closePath();
+  const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.04, bevelEnabled: true, bevelSize: 0.008, bevelThickness: 0.008, bevelSegments: 2 });
+  finGeo.translate(0, 0, -0.02);
+  finGeo.rotateY(Math.PI / 2);
+  g.add(new THREE.Mesh(finGeo, carbon));
+
+  const spineLed = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.36, 0.03), cyan);
+  spineLed.position.set(0, 0.38, 0.24);
+  g.add(spineLed);
   return g;
 }
 
@@ -339,32 +364,80 @@ function buildSpoilerLv4ActiveHyper() {
 function buildBooster(kind) {
   const g = new THREE.Group();
   const housingMat = mat(0x1b1f27, 0.65, 0.30);
-  const metalMat = kind === 'chrome'
-    ? mat(0xdce4ee, 0.96, 0.14)
-    : (kind === 'titanium' ? mat(0x7c8fa6, 0.92, 0.20) : mat(0x222836, 0.85, 0.22));
-  const glowColor = kind === 'chrome' ? 0xff6d00 : (kind === 'titanium' ? 0x2979ff : 0x00e5ff);
-  const glowMat = mat(glowColor, 0.2, 0.15, glowColor, 1.9);
 
-  const manifold = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.22, 0.36), housingMat);
-  manifold.position.set(0, 0.12, 0.06);
-  g.add(manifold);
+  if (kind === 'chrome') {
+    // 1. Classic Twin Round Chrome Exhaust Pipes with louvered heat-shield plate
+    const chrome = mat(0xdce4ee, 0.96, 0.14);
+    const orangeGlow = mat(0xff6d00, 0.2, 0.15, 0xff6d00, 1.9);
+    const shield = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.18, 0.34), housingMat);
+    shield.position.set(0, 0.11, 0.06);
+    g.add(shield);
+    for (const nx of [-0.24, 0.24]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.42, 20), chrome);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(nx, 0.12, -0.20);
+      g.add(pipe);
+      const lip = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.018, 8, 20), orangeGlow);
+      lip.position.set(nx, 0.12, -0.40);
+      g.add(lip);
+      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.055, 0.12, 14), orangeGlow);
+      core.rotation.x = Math.PI / 2;
+      core.position.set(nx, 0.12, -0.36);
+      g.add(core);
+    }
+    return g;
+  }
 
-  const offsets = kind === 'plasma' ? [-0.32, 0.0, 0.32] : [-0.25, 0.25];
-  for (const nx of offsets) {
-    const outer = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.135, 0.38, 18), metalMat);
-    outer.rotation.x = Math.PI / 2;
-    outer.position.set(nx, 0.12, -0.18);
-    g.add(outer);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.018, 8, 18), glowMat);
-    ring.position.set(nx, 0.12, -0.36);
-    g.add(ring);
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.06, 0.12, 14), glowMat);
-    core.rotation.x = Math.PI / 2;
-    core.position.set(nx, 0.12, -0.32);
-    g.add(core);
-    const clamp = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.015, 6, 16), housingMat);
-    clamp.position.set(nx, 0.12, -0.10);
-    g.add(clamp);
+  if (kind === 'titanium') {
+    // 2. Distinct Quad Stacked Hexagonal Titanium Turbo Array + Central 5-Fin Diffuser + Twin Snail Volutes
+    const ti = mat(0x7c8fa6, 0.92, 0.20);
+    const burntBlue = mat(0x2979ff, 0.35, 0.18, 0x2979ff, 1.8);
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.26, 0.40), housingMat);
+    diffuser.position.set(0, 0.14, 0.08);
+    g.add(diffuser);
+    // 5 vertical aero diffuser fins
+    for (let i = -2; i <= 2; i++) {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.28, 0.44), ti);
+      fin.position.set(i * 0.18, 0.12, 0.06);
+      g.add(fin);
+    }
+    // Quad staggered hexagonal titanium nozzles (6-sided faceted!)
+    for (const [nx, ny] of [[-0.36, 0.08], [-0.20, 0.20], [0.20, 0.20], [0.36, 0.08]]) {
+      const hex = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.092, 0.34, 6), ti);
+      hex.rotation.x = Math.PI / 2;
+      hex.position.set(nx, ny, -0.22);
+      g.add(hex);
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.05, 6), burntBlue);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(nx, ny, -0.39);
+      g.add(ring);
+    }
+    // Twin turbocharger snail volutes mounted atop the manifold
+    for (const tx of [-0.30, 0.30]) {
+      const volute = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.042, 10, 16), ti);
+      volute.position.set(tx, 0.30, 0.08);
+      g.add(volute);
+    }
+    return g;
+  }
+
+  // 3. Triple Plasma Overdrive Thruster Cones + Magnetic Containment Coils
+  const darkMetal = mat(0x222836, 0.85, 0.22);
+  const cyanGlow = mat(0x00e5ff, 0.2, 0.15, 0x00e5ff, 2.0);
+  const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.04, 12), housingMat);
+  pod.rotation.z = Math.PI / 2;
+  pod.position.set(0, 0.14, 0.06);
+  g.add(pod);
+  for (const nx of [-0.34, 0.0, 0.34]) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.135, 0.44, 16, 1, true), darkMetal);
+    cone.rotation.x = -Math.PI / 2;
+    cone.position.set(nx, 0.14, -0.22);
+    g.add(cone);
+    for (const cz of [-0.14, -0.28, -0.40]) {
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.016, 8, 18), cyanGlow);
+      coil.position.set(nx, 0.14, cz);
+      g.add(coil);
+    }
   }
   return g;
 }
@@ -915,6 +988,14 @@ def _run_sculta_parts_and_props(stage2_dir: Path) -> Dict[str, Any]:
         return out
 
     parts_list = _collect(stage2_dir / "models" / "parts", max_kb=245.0, max_tris=1800)
+    # Verify all 4 spoilers & 3 boosters have 100% distinct geometry hashes (ZERO duplicate meshes!)
+    part_hashes = {}
+    for item in parts_list:
+        h = hashlib.sha256((stage2_dir / item["file"]).read_bytes()).hexdigest()[:16]
+        item["sha256_16"] = h
+        if h in part_hashes:
+            raise RuntimeError(f"Duplicate mesh detected in models/parts: {item['name']} matches {part_hashes[h]}")
+        part_hashes[h] = item["name"]
     props_list = _collect(stage2_dir / "models" / "props", max_kb=245.0, max_tris=2000)
     env_props_list = _collect(stage2_dir / "models" / "props" / "env", max_kb=245.0, max_tris=2000)
     pickups_list = _collect(stage2_dir / "models" / "pickups", max_kb=195.0, max_tris=2000)
@@ -1007,13 +1088,40 @@ def write_graphics_presets(stage2_dir: Path) -> Path:
     return out_path
 
 
-def build_biomes_and_props(stage2_dir: Path) -> Dict[str, Any]:
-    print("[Biomes] Downloading 6 Racing Biomes + 1 Garage Showroom from Poly Haven CC0...", flush=True)
+def build_biomes_and_props(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Dict[str, Any]:
+    print("[Biomes] Loading/Downloading 6 Racing Biomes + 1 Garage Showroom (Poly Haven CC0)...", flush=True)
     biomes_info = []
+    cached_biomes_map = {}
+    if hf_cache_dir and (hf_cache_dir / "stage2_manifest.json").is_file():
+        try:
+            m = json.loads((hf_cache_dir / "stage2_manifest.json").read_text(encoding="utf-8"))
+            cached_biomes_map = {b["id"]: b for b in m.get("biomes", []) if isinstance(b, dict) and b.get("id")}
+        except Exception:
+            pass
     for spec in BIOME_SPECS:
-        b = _fetch_polyhaven_pack(spec, stage2_dir)
-        biomes_info.append(b)
-        print(f"  [Biome OK] {b['id']} -> {len(b['files'])} files", flush=True)
+        bid = spec["id"]
+        req_files = ("albedo.jpg", "normal.jpg", "roughness.jpg", "sky_1k.hdr")
+        c_dir = (hf_cache_dir / "textures" / "biomes" / bid) if hf_cache_dir else None
+        if c_dir and all((c_dir / rf).is_file() and (c_dir / rf).stat().st_size > 4000 for rf in req_files):
+            dst_dir = stage2_dir / "textures" / "biomes" / bid
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            for rf in req_files:
+                shutil.copy2(c_dir / rf, dst_dir / rf)
+            cm = cached_biomes_map.get(bid, {})
+            b = {
+                "id": bid,
+                "label": spec["label"],
+                "license": "CC0-1.0 (Poly Haven)",
+                "files": [f"textures/biomes/{bid}/{rf}" for rf in req_files],
+                "texture_source": cm.get("texture_source", f"https://polyhaven.com/a/{spec['texture_candidates'][0]}"),
+                "hdri_source": cm.get("hdri_source", f"https://polyhaven.com/a/{spec['hdri_candidates'][0]}"),
+            }
+            biomes_info.append(b)
+            print(f"  [Biome HF-RESUME] {b['id']} -> {len(b['files'])} files", flush=True)
+        else:
+            b = _fetch_polyhaven_pack(spec, stage2_dir)
+            biomes_info.append(b)
+            print(f"  [Biome OK] {b['id']} -> {len(b['files'])} files", flush=True)
 
     print("[Sculta] Generating 4 Spoilers + 3 Boosters + 7 Track Props + 7 Roadside Env Props + 4 Pickups in /tmp...", flush=True)
     sculta_info = _run_sculta_parts_and_props(stage2_dir)
