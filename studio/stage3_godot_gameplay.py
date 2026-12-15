@@ -34,6 +34,7 @@ var _wheel_pivots: Array[Node3D] = []
 var _front_steer_pivots: Array[Node3D] = []
 var _spoiler_node: Node3D = null
 var _body_meshes: Array[MeshInstance3D] = []
+var _orig_surface_mats: Dictionary = {}
 var _nitro_particles: CPUParticles3D
 var _pulse_time: float = 0.0
 
@@ -164,6 +165,7 @@ func assemble_car(car_id: String, wheel_lv: int = 1, spoiler_lv: int = 1, nitro_
 	_wheel_pivots.clear()
 	_front_steer_pivots.clear()
 	_body_meshes.clear()
+	_orig_surface_mats.clear()
 	_spoiler_node = null
 
 	var cars_map: Dictionary = _bridge_index.get("cars", {})
@@ -182,7 +184,17 @@ func assemble_car(car_id: String, wheel_lv: int = 1, spoiler_lv: int = 1, nitro_
 		_hide_original_wheels(car_inst, wnames)
 
 	_collect_meshes(car_inst, _body_meshes)
+	for mi in _body_meshes:
+		if mi != null and mi.mesh != null:
+			var arr_m: Array = []
+			for s in range(mi.mesh.get_surface_count()):
+				var m0: Material = mi.get_active_material(s)
+				if m0 == null:
+					m0 = mi.mesh.surface_get_material(s)
+				arr_m.append(m0)
+			_orig_surface_mats[mi.get_instance_id()] = arr_m
 
+	# Mount real Alloy Wheels (wheel_lv1..lv6) at exact rig coordinates
 	var wheel_spec: Dictionary = EconomyManager.get_upgrade_spec("wheels", clampi(wheel_lv, 1, 6))
 	var wheel_rel: String = str(wheel_spec.get("mesh", "models/wheels/wheel_lv1_matte_stock.glb"))
 	var wheel_scene: PackedScene = _load_glb_scene("res://assets/" + wheel_rel)
@@ -218,6 +230,7 @@ func assemble_car(car_id: String, wheel_lv: int = 1, spoiler_lv: int = 1, nitro_
 					w_inst.rotation_degrees.y = 180.0
 				spin_piv.add_child(w_inst)
 
+	# Mount Spoiler at spoiler_mount
 	var sp_spec: Dictionary = EconomyManager.get_upgrade_spec("aero_spoiler", clampi(spoiler_lv, 1, 6))
 	var sp_mesh_val: Variant = sp_spec.get("mesh", null)
 	if typeof(sp_mesh_val) == TYPE_STRING and str(sp_mesh_val) != "":
@@ -230,6 +243,7 @@ func assemble_car(car_id: String, wheel_lv: int = 1, spoiler_lv: int = 1, nitro_
 				_parts_root.add_child(sp_inst)
 				_spoiler_node = sp_inst
 
+	# Mount Nitro Booster at exhaust_mounts
 	var ni_spec: Dictionary = EconomyManager.get_upgrade_spec("nitro", clampi(nitro_lv, 1, 6))
 	var ni_mesh_val: Variant = ni_spec.get("mesh", null)
 	var ex_map: Dictionary = mp.get("exhaust_mounts", {"left": [-0.42, 0.25, 2.2], "right": [0.42, 0.25, 2.2]})
@@ -267,23 +281,39 @@ func apply_paint_preset(paint_id: String) -> void:
 	var em_e: float = float(preset.get("emission_energy", 0.0))
 
 	for mi in _body_meshes:
-		if mi == null or not mi.visible:
+		if mi == null or not mi.visible or mi.mesh == null:
 			continue
 		var nlow: String = mi.name.to_lower()
-		if "wheel" in nlow or "tire" in nlow or "glass" in nlow or "window" in nlow or "windshield" in nlow or "light" in nlow:
+		if "wheel" in nlow or "tire" in nlow or "tyre" in nlow or "glass" in nlow or "window" in nlow or "windshield" in nlow or "light" in nlow or "lamp" in nlow or "grille" in nlow or "grill" in nlow or "interior" in nlow or "brake" in nlow or "caliper" in nlow or "rim" in nlow:
 			continue
-		var mat: StandardMaterial3D = StandardMaterial3D.new()
-		mat.albedo_color = albedo_col
-		mat.metallic = met
-		mat.roughness = rgh
-		mat.clearcoat_enabled = allow_cc and (cc > 0.05)
-		mat.clearcoat = cc
-		mat.clearcoat_roughness = cc_rgh
-		if typeof(em_val) == TYPE_STRING and str(em_val) != "" and em_e > 0.0:
-			mat.emission_enabled = true
-			mat.emission = Color.html(str(em_val))
-			mat.emission_energy_multiplier = em_e
-		mi.material_override = mat
+		mi.material_override = null
+		var orig_arr: Array = _orig_surface_mats.get(mi.get_instance_id(), [])
+		var scount: int = mi.mesh.get_surface_count()
+		for s in range(scount):
+			var base_mat: Material = orig_arr[s] if s < orig_arr.size() else mi.get_active_material(s)
+			var mname: String = base_mat.resource_name.to_lower() if base_mat != null else ""
+			if "glass" in mname or "window" in mname or "windshield" in mname or "light" in mname or "lamp" in mname or "headlight" in mname or "taillight" in mname or "tire" in mname or "tyre" in mname or "rubber" in mname or "wheel" in mname or "rim" in mname or "chrome" in mname or "grille" in mname or "interior" in mname or "black" in mname or "plastic" in mname or "carbon" in mname:
+				continue
+			var dup_mat: StandardMaterial3D
+			if base_mat is StandardMaterial3D:
+				dup_mat = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+			else:
+				dup_mat = StandardMaterial3D.new()
+			if dup_mat.albedo_texture != null:
+				# Preserve original Sketchfab texture (headlights/grille/details) with clean body tint
+				dup_mat.albedo_color = Color.WHITE.lerp(albedo_col, 0.42)
+			else:
+				dup_mat.albedo_color = albedo_col
+			dup_mat.metallic = maxf(dup_mat.metallic, met)
+			dup_mat.roughness = clampf(rgh, 0.08, 0.85)
+			dup_mat.clearcoat_enabled = allow_cc and (cc > 0.05)
+			dup_mat.clearcoat = cc
+			dup_mat.clearcoat_roughness = cc_rgh
+			if typeof(em_val) == TYPE_STRING and str(em_val) != "" and em_e > 0.0:
+				dup_mat.emission_enabled = true
+				dup_mat.emission = Color.html(str(em_val))
+				dup_mat.emission_energy_multiplier = em_e * (0.55 if dup_mat.albedo_texture != null else 1.0)
+			mi.set_surface_override_material(s, dup_mat)
 
 	var ug_val: Variant = preset.get("underglow_hex", null)
 	if typeof(ug_val) == TYPE_STRING and str(ug_val) != "":
@@ -395,6 +425,7 @@ func _build_showroom_environment() -> void:
 	fill_spot.light_energy = 2.4
 	add_child(fill_spot)
 
+	# Showroom floor with garage_showroom PBR textures
 	var floor_mi: MeshInstance3D = MeshInstance3D.new()
 	var pmesh: PlaneMesh = PlaneMesh.new()
 	pmesh.size = Vector2(36.0, 36.0)
@@ -534,6 +565,7 @@ func play_upgrade_celebration(category: String, is_max_lv6: bool) -> void:
 	if _camera != null:
 		tw.tween_property(_camera, "fov", 44.5, 0.30)
 
+	# Car suspension bounce Tween (-0.09m drop -> +0.14m rebound -> 0.16m rest)
 	var bounce: Tween = create_tween()
 	bounce.tween_property(_car_assembler, "position:y", 0.07, 0.11).set_trans(Tween.TRANS_QUAD)
 	bounce.tween_property(_car_assembler, "position:y", 0.30, 0.15).set_trans(Tween.TRANS_BACK)
@@ -684,6 +716,7 @@ func _find_first_mesh(n: Node) -> MeshInstance3D:
 	return null
 
 func _init_pickup_pool() -> void:
+	# Pre-allocate real 3D GLB pickups (ZERO runtime instantiate / queue_free)
 	var kind_paths: Dictionary = {
 		"coin": "models/pickups/pickup_coin.glb",
 		"diamond": "models/pickups/pickup_diamond.glb",
@@ -737,6 +770,7 @@ func build_level(level_num: int, world_env: WorldEnvironment) -> Dictionary:
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = int(current_level_cfg.get("seed", 107919))
 
+	# 1. Apply Biome HDRI Sky
 	if world_env != null and world_env.environment != null:
 		var sky: Sky = Sky.new()
 		var hdr_p: String = "res://assets/textures/biomes/%s/sky_1k.hdr" % current_biome
@@ -751,6 +785,7 @@ func build_level(level_num: int, world_env: WorldEnvironment) -> Dictionary:
 		world_env.environment.ssr_enabled = false
 		world_env.environment.sdfgi_enabled = false
 
+	# 2. Build deterministic Path3D Spline
 	track_path = Path3D.new()
 	track_path.name = "RaceSpline"
 	var curve: Curve3D = Curve3D.new()
@@ -769,11 +804,18 @@ func build_level(level_num: int, world_env: WorldEnvironment) -> Dictionary:
 	track_path.curve = curve
 	_track_root.add_child(track_path)
 
+	# 3. Build smooth UV-mapped ArrayMesh Road Ribbon + Biome Side Terrain & Curbs
 	_build_road_ribbon(curve)
+	_build_side_terrain_and_curbs(curve)
 	_place_road_decals(curve, rng)
+
+	# 4. MultiMeshInstance3D Batched Roadside Props + Track Obstacles/Ramps (< 100 draw calls)
 	_build_multimesh_props(curve, rng)
+
+	# 5. Activate Pooled 3D Pickups (Coins, Rare Diamond, Nitro, Shield)
 	_place_pooled_pickups(curve, rng)
 
+	# 6. Finish Arch
 	finish_transform = sample_track_transform(track_length_m - 20.0, 0.0)
 	var arch_scn: PackedScene = _load_glb("models/props/prop_finish_arch.glb")
 	if arch_scn != null:
@@ -781,9 +823,10 @@ func build_level(level_num: int, world_env: WorldEnvironment) -> Dictionary:
 		if arch != null:
 			arch.transform = finish_transform
 			arch.scale = Vector3(1.85, 1.55, 1.4)
+			_apply_material_recursive(arch, _make_prop_material("models/props/prop_finish_arch.glb"))
 			_track_root.add_child(arch)
 
-	estimated_draw_calls = 14 + multimesh_batches_count * 2
+	estimated_draw_calls = 16 + multimesh_batches_count * 2
 	return current_level_cfg
 
 func sample_track_transform(dist_m: float, lateral_x: float) -> Transform3D:
@@ -857,6 +900,184 @@ func _build_road_ribbon(curve: Curve3D) -> void:
 	mi.material_override = mat
 	_track_root.add_child(mi)
 
+func _build_side_terrain_and_curbs(curve: Curve3D) -> void:
+	# Single ArrayMesh for biome-matched outer terrain shoulders + single ArrayMesh for raised curbs (only +2 draw calls)
+	var st_ground: SurfaceTool = SurfaceTool.new()
+	st_ground.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_curb: SurfaceTool = SurfaceTool.new()
+	st_curb.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var step: float = 6.0
+	var total_len: float = curve.get_baked_length()
+	var steps: int = int(total_len / step)
+	var curb_w: float = 0.85
+	var shoulder_w: float = 52.0
+
+	var p_li: Vector3 = Vector3.ZERO
+	var p_lc: Vector3 = Vector3.ZERO
+	var p_lo: Vector3 = Vector3.ZERO
+	var p_ri: Vector3 = Vector3.ZERO
+	var p_rc: Vector3 = Vector3.ZERO
+	var p_ro: Vector3 = Vector3.ZERO
+	var prev_v: float = 0.0
+
+	for i in range(steps + 1):
+		var d: float = minf(total_len, float(i) * step)
+		var xf: Transform3D = sample_track_transform(d, 0.0)
+		var li: Vector3 = xf.origin - xf.basis.x * ROAD_HALF_WIDTH + Vector3(0.0, 0.02, 0.0)
+		var lc: Vector3 = xf.origin - xf.basis.x * (ROAD_HALF_WIDTH + curb_w) + Vector3(0.0, 0.14, 0.0)
+		var lo: Vector3 = xf.origin - xf.basis.x * (ROAD_HALF_WIDTH + shoulder_w) + Vector3(0.0, -0.35, 0.0)
+		var ri: Vector3 = xf.origin + xf.basis.x * ROAD_HALF_WIDTH + Vector3(0.0, 0.02, 0.0)
+		var rc: Vector3 = xf.origin + xf.basis.x * (ROAD_HALF_WIDTH + curb_w) + Vector3(0.0, 0.14, 0.0)
+		var ro: Vector3 = xf.origin + xf.basis.x * (ROAD_HALF_WIDTH + shoulder_w) + Vector3(0.0, -0.35, 0.0)
+		var vc: float = d / 16.0
+		if i > 0:
+			_emit_quad(st_curb, p_lc, p_li, li, lc, prev_v, vc)
+			_emit_quad(st_curb, p_ri, p_rc, rc, ri, prev_v, vc)
+			_emit_quad(st_ground, p_lo, p_lc, lc, lo, prev_v, vc)
+			_emit_quad(st_ground, p_rc, p_ro, ro, rc, prev_v, vc)
+		p_li = li; p_lc = lc; p_lo = lo
+		p_ri = ri; p_rc = rc; p_ro = ro
+		prev_v = vc
+
+	var ground_colors: Dictionary = {
+		"city_asphalt": Color(0.10, 0.13, 0.20),
+		"desert_dirt": Color(0.66, 0.48, 0.30),
+		"sunset_highway": Color(0.32, 0.22, 0.26),
+		"snow_ice": Color(0.76, 0.84, 0.94),
+		"coastal_concrete": Color(0.58, 0.56, 0.46),
+		"industrial_metal": Color(0.16, 0.18, 0.22)
+	}
+	var curb_colors: Dictionary = {
+		"city_asphalt": Color(0.0, 0.88, 1.0),
+		"desert_dirt": Color(1.0, 0.52, 0.12),
+		"sunset_highway": Color(1.0, 0.32, 0.55),
+		"snow_ice": Color(0.28, 0.86, 1.0),
+		"coastal_concrete": Color(1.0, 0.82, 0.18),
+		"industrial_metal": Color(1.0, 0.58, 0.08)
+	}
+
+	var g_mi: MeshInstance3D = MeshInstance3D.new()
+	g_mi.name = "BiomeSideTerrain"
+	g_mi.mesh = st_ground.commit()
+	var g_mat: StandardMaterial3D = StandardMaterial3D.new()
+	g_mat.albedo_color = ground_colors.get(current_biome, Color(0.14, 0.17, 0.24))
+	var bdir: String = "res://assets/textures/biomes/%s/" % current_biome
+	if ResourceLoader.exists(bdir + "albedo.jpg"):
+		g_mat.albedo_texture = load(bdir + "albedo.jpg")
+		g_mat.uv1_scale = Vector3(8.0, 4.0, 1.0)
+	g_mat.roughness = 0.88
+	g_mat.metallic = 0.05
+	g_mi.material_override = g_mat
+	_track_root.add_child(g_mi)
+
+	var c_mi: MeshInstance3D = MeshInstance3D.new()
+	c_mi.name = "BiomeRoadCurbs"
+	c_mi.mesh = st_curb.commit()
+	var c_mat: StandardMaterial3D = StandardMaterial3D.new()
+	var c_col: Color = curb_colors.get(current_biome, Color(0.0, 0.88, 1.0))
+	c_mat.albedo_color = c_col
+	c_mat.roughness = 0.35
+	c_mat.metallic = 0.35
+	c_mat.emission_enabled = true
+	c_mat.emission = c_col
+	c_mat.emission_energy_multiplier = 0.85
+	c_mi.material_override = c_mat
+	_track_root.add_child(c_mi)
+
+func _emit_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, v0: float, v1: float) -> void:
+	st.set_normal(Vector3.UP)
+	st.set_uv(Vector2(0.0, v0)); st.add_vertex(a)
+	st.set_uv(Vector2(1.0, v0)); st.add_vertex(b)
+	st.set_uv(Vector2(1.0, v1)); st.add_vertex(c)
+	st.set_uv(Vector2(0.0, v0)); st.add_vertex(a)
+	st.set_uv(Vector2(1.0, v1)); st.add_vertex(c)
+	st.set_uv(Vector2(0.0, v1)); st.add_vertex(d)
+
+func _apply_material_recursive(node: Node, mat: Material) -> void:
+	if node is MeshInstance3D:
+		(node as MeshInstance3D).material_override = mat
+	for ch in node.get_children():
+		_apply_material_recursive(ch, mat)
+
+func _make_prop_material(rel_path: String) -> StandardMaterial3D:
+	var p: String = rel_path.to_lower()
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.metallic = 0.35
+	mat.roughness = 0.38
+	var biome_neon: Dictionary = {
+		"city_asphalt": Color(0.0, 0.90, 1.0),
+		"desert_dirt": Color(1.0, 0.54, 0.14),
+		"sunset_highway": Color(1.0, 0.25, 0.62),
+		"snow_ice": Color(0.32, 0.92, 1.0),
+		"coastal_concrete": Color(1.0, 0.84, 0.16),
+		"industrial_metal": Color(1.0, 0.46, 0.08)
+	}
+	var accent: Color = biome_neon.get(current_biome, Color(0.0, 0.90, 1.0))
+
+	if "streetlamp" in p:
+		mat.albedo_color = Color(0.18, 0.22, 0.30)
+		mat.metallic = 0.72
+		mat.roughness = 0.25
+		mat.emission_enabled = true
+		mat.emission = accent.lerp(Color(1.0, 0.92, 0.65), 0.45)
+		mat.emission_energy_multiplier = 1.9
+	elif "led_billboard" in p:
+		mat.albedo_color = Color(0.10, 0.14, 0.24)
+		mat.emission_enabled = true
+		mat.emission = accent
+		mat.emission_energy_multiplier = 2.4
+	elif "track_barrier" in p:
+		mat.albedo_color = Color(0.16, 0.20, 0.28)
+		mat.metallic = 0.55
+		mat.roughness = 0.32
+		mat.emission_enabled = true
+		mat.emission = accent
+		mat.emission_energy_multiplier = 1.15
+	elif "neon_tunnel" in p:
+		mat.albedo_color = Color(0.08, 0.10, 0.18)
+		mat.metallic = 0.65
+		mat.emission_enabled = true
+		mat.emission = accent
+		mat.emission_energy_multiplier = 2.6
+	elif "finish_arch" in p:
+		mat.albedo_color = Color(0.95, 0.78, 0.16)
+		mat.metallic = 0.75
+		mat.roughness = 0.22
+		mat.emission_enabled = true
+		mat.emission = Color(1.0, 0.82, 0.18)
+		mat.emission_energy_multiplier = 2.1
+	elif "jump_ramp" in p:
+		mat.albedo_color = Color(0.96, 0.44, 0.10)
+		mat.emission_enabled = true
+		mat.emission = Color(1.0, 0.58, 0.12)
+		mat.emission_energy_multiplier = 1.25
+	elif "boost_pad" in p:
+		mat.albedo_color = Color(0.05, 0.88, 1.0)
+		mat.emission_enabled = true
+		mat.emission = Color(0.0, 0.92, 1.0)
+		mat.emission_energy_multiplier = 2.4
+	elif "obstacle_cone" in p or "obstacle_spinner" in p:
+		mat.albedo_color = Color(0.95, 0.18, 0.14)
+		mat.emission_enabled = true
+		mat.emission = Color(1.0, 0.26, 0.12)
+		mat.emission_energy_multiplier = 1.35
+	elif "palm_tree" in p or "pine_tree" in p:
+		mat.albedo_color = Color(0.14, 0.48, 0.24) if "palm" in p else Color(0.12, 0.36, 0.22)
+		mat.metallic = 0.05
+		mat.roughness = 0.75
+	elif "canyon_rock" in p:
+		mat.albedo_color = Color(0.58, 0.36, 0.24) if current_biome != "snow_ice" else Color(0.68, 0.76, 0.86)
+		mat.metallic = 0.05
+		mat.roughness = 0.85
+	elif "shipping_crate" in p:
+		mat.albedo_color = Color(0.80, 0.34, 0.14)
+		mat.metallic = 0.45
+		mat.roughness = 0.48
+	else:
+		mat.albedo_color = accent.lerp(Color(0.25, 0.30, 0.40), 0.5)
+	return mat
+
 func _place_decal_strip(tex_rel: String, dist_m: float, lateral_x: float, size_xz: Vector2) -> void:
 	var full: String = "res://assets/" + tex_rel
 	if not ResourceLoader.exists(full):
@@ -875,6 +1096,7 @@ func _place_decal_strip(tex_rel: String, dist_m: float, lateral_x: float, size_x
 	_track_root.add_child(mi)
 
 func _place_road_decals(curve: Curve3D, rng: RandomNumberGenerator) -> void:
+	# Lane markings + finish checkered + hazards (oil slick / black ice)
 	var d: float = 20.0
 	while d < track_length_m - 30.0:
 		_place_decal_strip("textures/decals/road_lane_markings.png", d, 0.0, Vector2(ROAD_HALF_WIDTH * 1.85, 16.0))
@@ -906,13 +1128,17 @@ func _add_multimesh_batch(rel_path: String, transforms: Array[Transform3D], fall
 			t = Transform3D(t.basis.scaled(Vector3.ONE * fallback_scale), t.origin)
 		mm.set_instance_transform(i, t)
 	mmi.multimesh = mm
-	if info.get("mat", null) is Material:
-		mmi.material_override = info["mat"] as Material
+	var orig_m: Variant = info.get("mat", null)
+	if orig_m is StandardMaterial3D and (orig_m as StandardMaterial3D).albedo_texture != null:
+		mmi.material_override = orig_m as Material
+	else:
+		mmi.material_override = _make_prop_material(rel_path)
 	_track_root.add_child(mmi)
 	multimesh_batches_count += 1
 	multimesh_total_instances += transforms.size()
 
 func _build_multimesh_props(_curve: Curve3D, rng: RandomNumberGenerator) -> void:
+	# Biome-specific roadside scenery batched in MultiMeshInstance3D
 	var biome_props: Dictionary = {
 		"city_asphalt": ["models/props/env/prop_streetlamp.glb", "models/props/env/prop_led_billboard.glb"],
 		"desert_dirt": ["models/props/env/prop_canyon_rock.glb", "models/props/env/prop_led_billboard.glb"],
@@ -944,6 +1170,7 @@ func _build_multimesh_props(_curve: Curve3D, rng: RandomNumberGenerator) -> void
 	_add_multimesh_batch(str(env_pair[0]), prop_a_xfs, 1.25)
 	_add_multimesh_batch(str(env_pair[1]), prop_b_xfs, 1.2)
 
+	# Jump Ramps (31.3 deg), Boost Pads, Obstacles (Cones + Spinners)
 	var ramp_count: int = clampi(int(current_level_cfg.get("ramps", 3)), 2, 6)
 	var ramp_xfs: Array[Transform3D] = []
 	for i in range(ramp_count):
@@ -1040,6 +1267,7 @@ var elapsed_s: float = 0.0
 var _touch_dragging: bool = false
 var _last_touch_x: float = 0.0
 
+# Upgrade-driven stats
 var max_speed_mps: float = 54.0
 var accel_mps2: float = 24.0
 var grip_responsiveness: float = 9.5
@@ -1056,9 +1284,10 @@ var armor_lv: int = 1
 
 var _autoplay_enabled: bool = false
 var _autoplay_steer_t: float = 0.0
+var _btn_steer_dir: float = 0.0
 
 func _ready() -> void:
-	_autoplay_enabled = (OS.get_environment("SK_AUTOPLAY") == "1") or (OS.get_environment("SK_SMOKE_TEST") == "1")
+	_autoplay_enabled = (OS.get_environment("SK_AUTOPLAY") == "1") or (OS.get_environment("SK_SMOKE_TEST") == "1") or (OS.get_environment("SK_WALKTHROUGH") == "1")
 	_build_race_scene()
 	GraphicsManager.preset_changed.connect(_on_graphics_changed)
 
@@ -1147,6 +1376,7 @@ func start_race(level_num: int, mode_id: String = "career") -> void:
 	var pid: String = SaveManager.get_car_paint(cid)
 	_hero_car.assemble_car(cid, wheels_lv, spoiler_lv, nitro_lv, pid)
 
+	# Compute upgrade stats from upgrade_evolution_system.json
 	var e_spec: Dictionary = EconomyManager.get_upgrade_spec("engine", engine_lv)
 	var w_spec: Dictionary = EconomyManager.get_upgrade_spec("wheels", wheels_lv)
 	var n_spec: Dictionary = EconomyManager.get_upgrade_spec("nitro", nitro_lv)
@@ -1200,6 +1430,7 @@ func _spawn_fair_rivals() -> void:
 		add_child(rc)
 		var rcid: String = rival_ids[i % rival_ids.size()]
 		rc.assemble_car(rcid, mini(6, 1 + i), mini(6, 2 + i), mini(6, 1 + i), rival_paints[i % rival_paints.size()])
+		# Fair deterministic pace (zero cheating rubber-banding)
 		var base_spd: float = max_speed_mps * (0.86 + float(i) * 0.045)
 		var lane: float = -3.4 + float(i) * 3.4
 		_rivals.append({
@@ -1220,6 +1451,9 @@ func trigger_nitro() -> void:
 	AudioManager.play_sfx("nitro_ignite")
 	if nitro_lv >= 6:
 		AudioManager.play_voice("voice_nitro_surge")
+
+func set_button_steer(dir: float) -> void:
+	_btn_steer_dir = clampf(dir, -1.0, 1.0)
 
 func trigger_unstuck_flip() -> void:
 	if not active or paused:
@@ -1271,11 +1505,13 @@ func _process(delta: float) -> void:
 		return
 	elapsed_s += delta
 
-	var steer_in: float = 0.0
+	# Keyboard / Edge-Button / Autoplay steering
+	var steer_in: float = _btn_steer_dir
 	if Input.is_action_pressed("move_left"):
 		steer_in -= 1.0
 	if Input.is_action_pressed("move_right"):
 		steer_in += 1.0
+	steer_in = clampf(steer_in, -1.0, 1.0)
 	if Input.is_action_just_pressed("action_primary"):
 		trigger_nitro()
 	if Input.is_action_just_pressed("unstuck_car"):
@@ -1289,6 +1525,7 @@ func _process(delta: float) -> void:
 		if nitro_charge >= 0.85 and nitro_timer <= 0.0:
 			trigger_nitro()
 
+	# Speed & Nitro
 	if nitro_timer > 0.0:
 		nitro_timer = maxf(0.0, nitro_timer - delta)
 		if nitro_timer <= 0.0:
@@ -1311,6 +1548,7 @@ func _process(delta: float) -> void:
 	if _drift_smoke.emitting and int(elapsed_s * 10.0) % 9 == 0:
 		AudioManager.play_sfx("tire_drift", 1.0, 0.55)
 
+	# Ramp Jump + Aero Downforce Anti-Flip Physics
 	if hero_height_y > 0.0 or hero_vy != 0.0:
 		hero_vy -= (24.0 * aero_downforce) * delta
 		hero_height_y += hero_vy * delta
@@ -1324,6 +1562,7 @@ func _process(delta: float) -> void:
 	_sync_car_transforms(delta)
 	AudioManager.update_engine_loop(hero_speed_mps / maxf(1.0, max_speed_mps), true)
 
+	# Compute Race Position
 	var rank: int = 1
 	for r in _rivals:
 		if float(r["dist"]) > hero_dist:
@@ -1415,14 +1654,15 @@ func _sync_car_transforms(delta: float) -> void:
 	_hero_car.transform = Transform3D(rot_basis, car_pos)
 	_hero_car.spin_wheels(hero_speed_mps, steer_ang, delta)
 
+	# Dynamic Race Master Chase Camera (elevated & pulled back so hero car bumper stays 100% clear)
 	shake_trauma = maxf(0.0, shake_trauma - delta * 1.6)
-	var target_fov: float = 78.0 if nitro_timer > 0.0 else 65.0
+	var target_fov: float = 76.0 if nitro_timer > 0.0 else 64.0
 	_camera.fov = lerpf(_camera.fov, target_fov, minf(1.0, delta * 7.5))
-	var cam_back: Vector3 = xf.basis.z * (7.2 if nitro_timer > 0.0 else 6.4)
-	var cam_up: Vector3 = Vector3(0.0, 2.95 + hero_height_y * 0.45, 0.0)
-	var jitter: Vector3 = Vector3(randf_range(-0.18, 0.18), randf_range(-0.14, 0.14), 0.0) * shake_trauma
+	var cam_back: Vector3 = xf.basis.z * (8.6 if nitro_timer > 0.0 else 7.8)
+	var cam_up: Vector3 = Vector3(0.0, 3.65 + hero_height_y * 0.45, 0.0)
+	var jitter: Vector3 = Vector3(randf_range(-0.14, 0.14), randf_range(-0.11, 0.11), 0.0) * shake_trauma
 	_camera.position = car_pos + cam_back + cam_up + jitter
-	_camera.look_at(car_pos - xf.basis.z * 8.5 + Vector3(0.0, 1.0, 0.0), Vector3.UP)
+	_camera.look_at(car_pos - xf.basis.z * 11.0 + Vector3(0.0, 0.85, 0.0), Vector3.UP)
 
 func _complete_race(rank: int) -> void:
 	active = false
