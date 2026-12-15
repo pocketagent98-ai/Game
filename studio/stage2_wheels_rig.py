@@ -46,6 +46,7 @@ from studio.stage2_glb_opt import (
     render_4view_glb_png,
     write_glb,
 )
+from studio.stage2_multimodal import call_vision_json
 from studio.stage2_sketchfab import SKETCHFAB_API, _pick_thumbnail_url, _sf_get, download_sketchfab_model
 
 WHEEL_SLOTS = [
@@ -152,37 +153,19 @@ def _vlm_batch_wheels_gate(batch: List[Dict[str, Any]]) -> List[Tuple[bool, floa
         "REJECT (pass=false) if: full car, steering wheel, multiple wheels in a row, wooden/wagon wheel, toy/voxel/blocky, rusty/wrecked, or flat cylinder.\n"
         "APPROVE (pass=true, score>=8.0) ONLY if it is a single clean, detailed 3D car alloy wheel/rim (with or without tire)."
     )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-    }
-    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        for attempt in range(3):
-            try:
-                resp = requests.post(url, json=payload, timeout=45)
-                if resp.status_code == 429:
-                    print(f"  [WheelBatchVLM 429] {model_name} attempt {attempt + 1}", flush=True)
-                    time.sleep(5 * (attempt + 1))
+    parsed = call_vision_json(prompt, b64, tag="WheelBatchVLM")
+    if parsed is not None:
+        items = parsed.get("items", []) if isinstance(parsed, dict) else parsed
+        if isinstance(items, list):
+            for it in items:
+                if not isinstance(it, dict):
                     continue
-                if resp.status_code != 200:
-                    print(f"  [WheelBatchVLM HTTP {resp.status_code}] {model_name}: {resp.text[:140]}", flush=True)
-                    time.sleep(2.0)
-                    continue
-                raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(_strip_json_fences(raw_txt))
-                items = parsed.get("items", []) if isinstance(parsed, dict) else parsed
-                for it in items:
-                    slot = int(it.get("slot", 0)) - 1
-                    if 0 <= slot < len(valid_idx[:12]):
-                        orig_i = valid_idx[slot]
-                        sc = float(it.get("score", 0.0))
-                        ok = bool(it.get("pass", False)) and sc >= 8.0
-                        results[orig_i] = (ok, sc, str(it.get("style_tag", "sport")))
-                return results
-            except Exception as exc:
-                print(f"  [WheelBatchVLM EXC] {model_name}: {exc}", flush=True)
-                time.sleep(2.0)
+                slot = int(it.get("slot", 0)) - 1
+                if 0 <= slot < len(valid_idx[:12]):
+                    orig_i = valid_idx[slot]
+                    sc = float(it.get("score", 0.0))
+                    ok = bool(it.get("pass", False)) and sc >= 8.0
+                    results[orig_i] = (ok, sc, str(it.get("style_tag", "sport")))
     return results
 
 
@@ -223,44 +206,20 @@ def _vlm_6_wheels_uniqueness_gate(grid_png: Path) -> Dict[str, Any]:
         "Rules: PASS (pass=true, uniqueness_score>=8.5) ONLY if all 6 wheels look genuinely distinct from each other "
         "(no identical duplicate silhouettes) and none is a broken/empty/box mesh. If any slot (1..6) is duplicate or broken, list its 1-based index in weak_slots."
     )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-    }
-    last_err = "vlm_error"
-    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        for attempt in range(3):
-            try:
-                resp = requests.post(url, json=payload, timeout=55)
-                if resp.status_code == 429:
-                    last_err = f"{model_name}_429"
-                    print(f"  [WheelsGridVLM 429] {model_name} attempt {attempt + 1}", flush=True)
-                    time.sleep(8 * (attempt + 1))
-                    continue
-                if resp.status_code != 200:
-                    last_err = f"{model_name}_http_{resp.status_code}"
-                    print(f"  [WheelsGridVLM HTTP {resp.status_code}] {model_name}: {resp.text[:160]}", flush=True)
-                    time.sleep(2.5)
-                    continue
-                raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(_strip_json_fences(raw_txt))
-                score = float(parsed.get("uniqueness_score", 0.0))
-                dups = list(parsed.get("duplicates_found") or [])
-                weak = [int(x) for x in (parsed.get("weak_slots") or []) if str(x).isdigit()]
-                ok = bool(parsed.get("pass", False)) and score >= 8.5 and len(dups) == 0 and len(weak) == 0
-                return {
-                    "pass": ok,
-                    "uniqueness_score": round(score, 2),
-                    "duplicates_found": dups,
-                    "weak_slots": weak,
-                    "notes": str(parsed.get("notes", "")),
-                }
-            except Exception as exc:
-                last_err = f"{model_name}_exc:{exc}"
-                print(f"  [WheelsGridVLM EXC] {model_name}: {exc}", flush=True)
-                time.sleep(2.5)
-    return {"pass": False, "uniqueness_score": 0.0, "duplicates_found": [], "weak_slots": [], "notes": last_err}
+    parsed = call_vision_json(prompt, b64, tag="WheelsGridVLM")
+    if isinstance(parsed, dict):
+        score = float(parsed.get("uniqueness_score", 0.0))
+        dups = list(parsed.get("duplicates_found") or [])
+        weak = [int(x) for x in (parsed.get("weak_slots") or []) if str(x).isdigit()]
+        ok = bool(parsed.get("pass", False)) and score >= 8.5 and len(dups) == 0 and len(weak) == 0
+        return {
+            "pass": ok,
+            "uniqueness_score": round(score, 2),
+            "duplicates_found": dups,
+            "weak_slots": weak,
+            "notes": str(parsed.get("notes", "")),
+        }
+    return {"pass": False, "uniqueness_score": 0.0, "duplicates_found": [], "weak_slots": [], "notes": "all_vlm_providers_failed"}
 
 
 def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:

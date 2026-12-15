@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import requests
+from studio.stage2_multimodal import call_audio_json
 
 RAW_GH = "https://raw.githubusercontent.com"
 
@@ -497,18 +498,20 @@ def _parse_judge_item(parsed: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _prepare_wav_for_nvidia(audio_path: Path, tmp_dir: Path) -> Optional[str]:
+    """Encode a compact <=3.5s 16kHz mono WAV (<115 KB raw) for NVIDIA Phi-4 Multimodal failover."""
+    tmp_wav = tmp_dir / f"nv_{audio_path.stem}_{abs(hash(str(audio_path))) % 10000}.wav"
+    if _run_ffmpeg(["-i", str(audio_path), "-t", "3.5", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_wav)]):
+        if tmp_wav.exists() and 512 < tmp_wav.stat().st_size < 130_000:
+            return base64.b64encode(tmp_wav.read_bytes()).decode("ascii")
+    return None
+
+
 def _gemini_audio_judge_batch(
     items: List[tuple[str, Path, str, str]], tmp_dir: Path
 ) -> Dict[str, Dict[str, Any]]:
     """Judge a batch of up to 5 audio tracks in ONE real Gemini Multimodal API call."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY missing for Multimodal Audio Judge")
-
-    track_lines = []
-    parts: List[Dict[str, Any]] = []
-    for idx, (aid, audio_path, mime_type, desc) in enumerate(items, start=1):
-        track_lines.append(f'{idx}. "{aid}": {desc}')
+    track_lines = [f'{idx}. "{aid}": {desc}' for idx, (aid, _, _, desc) in enumerate(items, start=1)]
     header_prompt = (
         "You are a strict AAA Mobile Racing Game Audio Director. "
         "Listen carefully to EACH of the following numbered audio clips below and evaluate every single track independently.\n"
@@ -519,62 +522,30 @@ def _gemini_audio_judge_batch(
         "- FAIL (pass=false) if a clip sounds like a Nokia Snake 8-bit sine beep, telephone keypad tone, robotic buzzer, silence, or unshaped white noise.\n"
         "- PASS (pass=true, score>=7.0) if it sounds like genuine recorded/studio game audio suitable for a commercial racing game."
     )
-    parts.append({"text": header_prompt})
+    parts: List[Dict[str, Any]] = [{"text": header_prompt}]
     for idx, (aid, audio_path, mime_type, desc) in enumerate(items, start=1):
         send_bytes, send_mime = _prepare_audio_for_judge(audio_path, mime_type, tmp_dir)
         b64 = base64.b64encode(send_bytes).decode("ascii")
         parts.append({"text": f"--- Audio Clip {idx} (id={aid}, intended={desc}) ---"})
         parts.append({"inline_data": {"mime_type": send_mime, "data": b64}})
 
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-    }
-    models_order = [
-        ("gemini-2.5-flash-lite", 6),
-        ("gemini-2.0-flash", 10),
-        ("gemini-2.5-flash", 14),
-        ("gemini-2.5-flash-lite", 22),
-        ("gemini-2.0-flash", 30),
-    ]
-    ids_label = ",".join(aid for aid, _, _, _ in items)
-    for attempt, (model_name, wait_s) in enumerate(models_order, start=1):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            resp = requests.post(url, json=payload, timeout=75)
-            if resp.status_code == 429:
-                print(f"  [AudioBatchJudge 429] model={model_name} attempt={attempt} batch=[{ids_label}] -> sleep {wait_s}s", flush=True)
-                time.sleep(wait_s)
-                continue
-            if resp.status_code != 200:
-                err_snip = resp.text[:180].replace("\n", " ")
-                print(f"  [AudioBatchJudge HTTP {resp.status_code}] model={model_name} attempt={attempt}: {err_snip}", flush=True)
-                time.sleep(3.0)
-                continue
-            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            parsed_map = json.loads(_strip_json_fences(raw_text))
-            if isinstance(parsed_map, dict):
-                out: Dict[str, Dict[str, Any]] = {}
-                for aid, _, _, _ in items:
-                    entry = parsed_map.get(aid)
-                    if isinstance(entry, dict):
-                        out[aid] = _parse_judge_item(entry)
-                if len(out) == len(items):
-                    return out
-                print(f"  [AudioBatchJudge PARTIAL] model={model_name} returned {len(out)}/{len(items)} keys", flush=True)
-        except Exception as exc:
-            print(f"  [AudioBatchJudge EXC] model={model_name} attempt={attempt}: {str(exc)[:140]}", flush=True)
-            time.sleep(3.0)
+    parsed_map = call_audio_json(parts, tag="AudioBatchJudge")
+    if isinstance(parsed_map, dict):
+        out: Dict[str, Dict[str, Any]] = {}
+        for aid, _, _, _ in items:
+            entry = parsed_map.get(aid)
+            if isinstance(entry, dict):
+                out[aid] = _parse_judge_item(entry)
+        if out:
+            return out
     return {}
 
 
 def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str, tmp_dir: Optional[Path] = None) -> Dict[str, Any]:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY missing for Multimodal Audio Judge")
     work_tmp = tmp_dir or Path(tempfile.mkdtemp(prefix="judge_single_"))
     try:
         send_bytes, send_mime = _prepare_audio_for_judge(audio_path, mime_type, work_tmp)
+        nv_wav_b64 = _prepare_wav_for_nvidia(audio_path, work_tmp)
     finally:
         if tmp_dir is None:
             shutil.rmtree(work_tmp, ignore_errors=True)
@@ -587,35 +558,10 @@ def _gemini_audio_judge(audio_path: Path, mime_type: str, expected_desc: str, tm
         f"FAIL (pass=false) if it sounds like a Nokia Snake 8-bit sine beep, telephone keypad tone, robotic buzzer, or unshaped white noise.\n"
         f"PASS (pass=true, score>=7.0) if it sounds like genuine recorded/studio game audio suitable for a commercial racing game."
     )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": send_mime, "data": b64}}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-    }
-    models_order = [
-        ("gemini-2.5-flash-lite", 6),
-        ("gemini-2.0-flash", 10),
-        ("gemini-2.5-flash", 14),
-        ("gemini-2.5-flash-lite", 22),
-    ]
-    for attempt, (model_name, wait_s) in enumerate(models_order, start=1):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            resp = requests.post(url, json=payload, timeout=60)
-            if resp.status_code == 429:
-                print(f"  [AudioJudge 429] model={model_name} track={audio_path.stem} -> sleep {wait_s}s", flush=True)
-                time.sleep(wait_s)
-                continue
-            if resp.status_code != 200:
-                err_snip = resp.text[:160].replace("\n", " ")
-                print(f"  [AudioJudge HTTP {resp.status_code}] model={model_name} track={audio_path.stem}: {err_snip}", flush=True)
-                time.sleep(2.5)
-                continue
-            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            parsed = json.loads(_strip_json_fences(raw_text))
-            return _parse_judge_item(parsed)
-        except Exception as exc:
-            print(f"  [AudioJudge EXC] model={model_name} track={audio_path.stem}: {str(exc)[:140]}", flush=True)
-            time.sleep(2.5)
+    parts = [{"text": prompt}, {"inline_data": {"mime_type": send_mime, "data": b64}}]
+    parsed = call_audio_json(parts, tag=f"AudioJudge:{audio_path.stem}", fallback_prompt=prompt, fallback_wav_b64=nv_wav_b64)
+    if isinstance(parsed, dict):
+        return _parse_judge_item(parsed)
     return {"pass": False, "score": 0.0, "is_8bit_beep": False, "is_pure_noise": False, "verdict": "judge_error"}
 
 

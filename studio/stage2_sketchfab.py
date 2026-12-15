@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+from studio.stage2_multimodal import call_vision_json
 from PIL import Image, ImageDraw
 
 from studio.stage2_glb_opt import inspect_glb, optimize_glb_mobile, write_glb
@@ -272,49 +273,30 @@ def _gemini_vision_car_gate_batch(
         f"or missing wheels/unfinished grey clay mesh.\n"
         f"APPROVE (pass=true) ONLY if it is a single sleek, complete, aerodynamic car with clean paint/materials."
     )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-    }
-
     min_score = 8.8 if require_modern_hyper else 8.0
-    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        for attempt in range(3):
-            try:
-                resp = requests.post(url, json=payload, timeout=50)
-                if resp.status_code == 429:
-                    time.sleep(2.5 * (attempt + 1))
+    parsed = call_vision_json(prompt, b64, tag="CarBatchVLM")
+    if parsed is not None:
+        items = parsed.get("items") if isinstance(parsed, dict) else parsed
+        if isinstance(items, list):
+            out: Dict[int, Tuple[bool, float, str, bool]] = {}
+            for row in items:
+                if not isinstance(row, dict):
                     continue
-                if resp.status_code != 200:
-                    time.sleep(1.0)
-                    continue
-                data = resp.json()
-                parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
-                items = parsed.get("items") if isinstance(parsed, dict) else parsed
-                if not isinstance(items, list):
-                    continue
-                out: Dict[int, Tuple[bool, float, str, bool]] = {}
-                for row in items:
-                    if not isinstance(row, dict):
-                        continue
-                    slot_num = int(row.get("slot") or 0)
-                    if 1 <= slot_num <= len(valid_slots):
-                        orig_idx = valid_slots[slot_num - 1][0]
-                        score = float(row.get("score", 0.0))
-                        is_mod = bool(row.get("is_modern_hypercar", False))
-                        ok = bool(row.get("pass", False)) and score >= min_score
-                        if require_modern_hyper and not is_mod:
-                            ok = False
-                        tier = str(row.get("tier", "tier2_drift"))
-                        if tier not in {"tier1_street", "tier2_drift", "tier3_supercar", "tier4_hypercar"}:
-                            tier = "tier4_hypercar" if is_mod else "tier2_drift"
-                        if tier == "tier4_hypercar" and not is_mod:
-                            tier = "tier2_drift"
-                        out[orig_idx] = (ok, score, tier, is_mod)
-                return out
-            except Exception:
-                time.sleep(1.2)
+                slot_num = int(row.get("slot") or 0)
+                if 1 <= slot_num <= len(valid_slots):
+                    orig_idx = valid_slots[slot_num - 1][0]
+                    score = float(row.get("score", 0.0))
+                    is_mod = bool(row.get("is_modern_hypercar", False))
+                    ok = bool(row.get("pass", False)) and score >= min_score
+                    if require_modern_hyper and not is_mod:
+                        ok = False
+                    tier = str(row.get("tier", "tier2_drift"))
+                    if tier not in {"tier1_street", "tier2_drift", "tier3_supercar", "tier4_hypercar"}:
+                        tier = "tier4_hypercar" if is_mod else "tier2_drift"
+                    if tier == "tier4_hypercar" and not is_mod:
+                        tier = "tier2_drift"
+                    out[orig_idx] = (ok, score, tier, is_mod)
+            return out
     return {}
 
 
