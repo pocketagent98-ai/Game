@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import math
 import os
@@ -26,6 +27,7 @@ import re
 import shutil
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -92,45 +94,96 @@ def _is_clean_wheel_candidate(item: Dict[str, Any]) -> bool:
     return True
 
 
-def _vlm_single_wheel_gate(thumb_url: str, title: str) -> Tuple[bool, float, str]:
+def _strip_json_fences(raw: str) -> str:
+    txt = (raw or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt)
+        txt = re.sub(r"\s*```$", "", txt)
+    return txt.strip()
+
+
+def _vlm_batch_wheels_gate(batch: List[Dict[str, Any]]) -> List[Tuple[bool, float, str]]:
+    """Evaluate up to 12 Sketchfab wheel thumbnails in ONE Gemini Vision 4x3 contact-sheet call."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY missing for Wheel VLM Gate")
-    r = requests.get(thumb_url, timeout=25)
-    if r.status_code != 200 or len(r.content) < 800:
-        return False, 0.0, "thumb_fail"
-    b64 = base64.b64encode(r.content).decode("ascii")
-    mime = r.headers.get("Content-Type", "image/jpeg").split(";")[0]
+
+    def _fetch_thumb(item: Dict[str, Any]) -> Optional[Image.Image]:
+        try:
+            r = requests.get(item["thumb"], timeout=20)
+            if r.status_code == 200 and len(r.content) >= 600:
+                return Image.open(io.BytesIO(r.content)).convert("RGB")
+        except Exception:
+            pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        imgs = list(ex.map(_fetch_thumb, batch))
+
+    valid_idx = [i for i, im in enumerate(imgs) if im is not None]
+    results: List[Tuple[bool, float, str]] = [(False, 0.0, "thumb_fail")] * len(batch)
+    if not valid_idx:
+        return results
+
+    cols, rows = 4, 3
+    cw, ch = 300, 225
+    sheet = Image.new("RGB", (cols * cw, rows * ch), (18, 22, 30))
+    draw = ImageDraw.Draw(sheet)
+    slot_lines: List[str] = []
+    for pos, idx in enumerate(valid_idx[:12]):
+        c, r = pos % cols, pos // cols
+        im = imgs[idx].resize((cw - 4, ch - 26), Image.Resampling.LANCZOS)
+        sheet.paste(im, (c * cw + 2, r * ch + 24))
+        draw.rectangle([c * cw, r * ch, (c + 1) * cw - 1, (r + 1) * ch - 1], outline=(0, 200, 255), width=2)
+        draw.rectangle([c * cw + 2, r * ch + 2, (c + 1) * cw - 2, r * ch + 22], fill=(10, 14, 22))
+        title = batch[idx]["name"][:28]
+        draw.text((c * cw + 6, r * ch + 5), f"#{pos + 1}: {title}", fill=(255, 220, 80))
+        slot_lines.append(f"Slot {pos + 1}: {batch[idx]['name']}")
+
+    buf = io.BytesIO()
+    sheet.save(buf, format="JPEG", quality=85)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
     prompt = (
-        f"Evaluate this 3D car wheel/rim thumbnail (title: '{title}') for a mobile racing game garage.\n"
-        f"Return STRICT JSON ONLY:\n"
-        f'{{"pass": true/false, "score": 0.0-10.0, "style_tag": "5spoke|multispoke|deepdish|turbine|mesh|cyber|stock", "reason": "short"}}\n'
-        f"REJECT (pass=false) if: it is a full car, steering wheel, multiple wheels in a row, wooden/wagon wheel, "
-        f"toy/voxel/blocky, rusty/wrecked, or untextured flat cylinder.\n"
-        f"APPROVE (pass=true, score>=8.0) ONLY if it is a single clean, detailed 3D car alloy wheel/rim (with or without tire)."
+        "You are a Lead 3D Vehicle Artist evaluating a 4x3 contact sheet of numbered 3D car wheel/rim thumbnails.\n"
+        + "\n".join(slot_lines)
+        + "\nReturn STRICT JSON ONLY with key 'items' listing an object for each slot 1..N:\n"
+        '{"items": [{"slot": 1, "pass": true/false, "score": 0.0-10.0, "style_tag": "5spoke|multispoke|deepdish|turbine|mesh|cyber|stock"}]}\n'
+        "REJECT (pass=false) if: full car, steering wheel, multiple wheels in a row, wooden/wagon wheel, toy/voxel/blocky, rusty/wrecked, or flat cylinder.\n"
+        "APPROVE (pass=true, score>=8.0) ONLY if it is a single clean, detailed 3D car alloy wheel/rim (with or without tire)."
     )
     payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime, "data": b64}}]}],
+        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
-      url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-      for attempt in range(3):
-        try:
-            resp = requests.post(url, json=payload, timeout=35)
-            if resp.status_code == 429:
-                time.sleep(3 * (attempt + 1))
-                continue
-            if resp.status_code != 200:
-                time.sleep(1.5)
-                continue
-            parsed = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
-            score = float(parsed.get("score", 0.0))
-            ok = bool(parsed.get("pass", False)) and score >= 8.0
-            return ok, score, str(parsed.get("style_tag", "sport"))
-        except Exception:
-            time.sleep(1.5)
-    return False, 0.0, "error"
+    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=payload, timeout=45)
+                if resp.status_code == 429:
+                    print(f"  [WheelBatchVLM 429] {model_name} attempt {attempt + 1}", flush=True)
+                    time.sleep(5 * (attempt + 1))
+                    continue
+                if resp.status_code != 200:
+                    print(f"  [WheelBatchVLM HTTP {resp.status_code}] {model_name}: {resp.text[:140]}", flush=True)
+                    time.sleep(2.0)
+                    continue
+                raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(_strip_json_fences(raw_txt))
+                items = parsed.get("items", []) if isinstance(parsed, dict) else parsed
+                for it in items:
+                    slot = int(it.get("slot", 0)) - 1
+                    if 0 <= slot < len(valid_idx[:12]):
+                        orig_i = valid_idx[slot]
+                        sc = float(it.get("score", 0.0))
+                        ok = bool(it.get("pass", False)) and sc >= 8.0
+                        results[orig_i] = (ok, sc, str(it.get("style_tag", "sport")))
+                return results
+            except Exception as exc:
+                print(f"  [WheelBatchVLM EXC] {model_name}: {exc}", flush=True)
+                time.sleep(2.0)
+    return results
 
 
 def _stitch_6_wheels_grid(panel_paths: List[Tuple[str, Path]], out_grid: Path) -> Path:
@@ -156,7 +209,11 @@ def _vlm_6_wheels_uniqueness_gate(grid_png: Path) -> Dict[str, Any]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY missing for 6-Wheel Side-by-Side Uniqueness Gate")
-    b64 = base64.b64encode(grid_png.read_bytes()).decode("ascii")
+    with Image.open(grid_png) as im:
+        im_j = im.convert("RGB").resize((1200, 840), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im_j.save(buf, format="JPEG", quality=86)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     prompt = (
         "You are a Lead 3D Vehicle Artist auditing a 3x2 side-by-side 4-view render grid of 6 upgradeable Alloy Wheels (#1 to #6) "
         "for a mobile racing game garage.\n"
@@ -167,35 +224,43 @@ def _vlm_6_wheels_uniqueness_gate(grid_png: Path) -> Dict[str, Any]:
         "(no identical duplicate silhouettes) and none is a broken/empty/box mesh. If any slot (1..6) is duplicate or broken, list its 1-based index in weak_slots."
     )
     payload = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/png", "data": b64}}]}],
+        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
-    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
-      url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-      for attempt in range(3):
-        try:
-            resp = requests.post(url, json=payload, timeout=50)
-            if resp.status_code == 429:
-                time.sleep(3 * (attempt + 1))
-                continue
-            if resp.status_code != 200:
-                time.sleep(1.5)
-                continue
-            parsed = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
-            score = float(parsed.get("uniqueness_score", 0.0))
-            dups = list(parsed.get("duplicates_found") or [])
-            weak = [int(x) for x in (parsed.get("weak_slots") or []) if str(x).isdigit()]
-            ok = bool(parsed.get("pass", False)) and score >= 8.5 and len(dups) == 0 and len(weak) == 0
-            return {
-                "pass": ok,
-                "uniqueness_score": round(score, 2),
-                "duplicates_found": dups,
-                "weak_slots": weak,
-                "notes": str(parsed.get("notes", "")),
-            }
-        except Exception:
-            time.sleep(1.5)
-    return {"pass": False, "uniqueness_score": 0.0, "duplicates_found": [], "weak_slots": [], "notes": "vlm_error"}
+    last_err = "vlm_error"
+    for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=payload, timeout=55)
+                if resp.status_code == 429:
+                    last_err = f"{model_name}_429"
+                    print(f"  [WheelsGridVLM 429] {model_name} attempt {attempt + 1}", flush=True)
+                    time.sleep(8 * (attempt + 1))
+                    continue
+                if resp.status_code != 200:
+                    last_err = f"{model_name}_http_{resp.status_code}"
+                    print(f"  [WheelsGridVLM HTTP {resp.status_code}] {model_name}: {resp.text[:160]}", flush=True)
+                    time.sleep(2.5)
+                    continue
+                raw_txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(_strip_json_fences(raw_txt))
+                score = float(parsed.get("uniqueness_score", 0.0))
+                dups = list(parsed.get("duplicates_found") or [])
+                weak = [int(x) for x in (parsed.get("weak_slots") or []) if str(x).isdigit()]
+                ok = bool(parsed.get("pass", False)) and score >= 8.5 and len(dups) == 0 and len(weak) == 0
+                return {
+                    "pass": ok,
+                    "uniqueness_score": round(score, 2),
+                    "duplicates_found": dups,
+                    "weak_slots": weak,
+                    "notes": str(parsed.get("notes", "")),
+                }
+            except Exception as exc:
+                last_err = f"{model_name}_exc:{exc}"
+                print(f"  [WheelsGridVLM EXC] {model_name}: {exc}", flush=True)
+                time.sleep(2.5)
+    return {"pass": False, "uniqueness_score": 0.0, "duplicates_found": [], "weak_slots": [], "notes": last_err}
 
 
 def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path, hf_cache_dir: Optional[Path] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -279,35 +344,38 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path, hf_cache_dir: Optional[P
 
     approved_pool: List[Dict[str, Any]] = []
     seen_styles: Dict[str, int] = {}
-    for cand in candidates:
-        if len(approved_pool) >= 10:
+    for start in range(0, len(candidates), 12):
+        if len(approved_pool) >= 9:
             break
-        ok, score, style_tag = _vlm_single_wheel_gate(cand["thumb"], cand["name"])
-        time.sleep(0.35)
-        if not ok:
-            continue
-        # Encourage style diversity (max 2 per style_tag in pool)
-        if seen_styles.get(style_tag, 0) >= 2 and len(approved_pool) < 8:
-            continue
-        meta = _sf_get(f"{SKETCHFAB_API}/models/{cand['uid']}", headers)
-        time.sleep(0.3)
-        if not meta or not meta.get("isDownloadable"):
-            continue
-        lic_slug = ((meta.get("license") or {}).get("slug") or "").lower()
-        if lic_slug not in ("by", "cc0"):
-            continue
-        author = (meta.get("user") or {}).get("displayName") or (meta.get("user") or {}).get("username") or "Sketchfab Artist"
-        seen_styles[style_tag] = seen_styles.get(style_tag, 0) + 1
-        approved_pool.append({
-            "uid": cand["uid"],
-            "name": meta.get("name") or cand["name"],
-            "author": author,
-            "license": "CC0-1.0" if lic_slug == "cc0" else "CC-BY-4.0",
-            "viewer_url": meta.get("viewerUrl") or f"https://sketchfab.com/3d-models/{cand['uid']}",
-            "vlm_score": score,
-            "style_tag": style_tag,
-        })
-        print(f"  [WHEEL VLM PASS] {score:.1f}/10 ({style_tag}) | {meta.get('name')}", flush=True)
+        batch = candidates[start : start + 12]
+        verdicts = _vlm_batch_wheels_gate(batch)
+        for cand, (ok, score, style_tag) in zip(batch, verdicts):
+            if len(approved_pool) >= 9:
+                break
+            if not ok:
+                continue
+            if seen_styles.get(style_tag, 0) >= 2 and len(approved_pool) < 7:
+                continue
+            meta = _sf_get(f"{SKETCHFAB_API}/models/{cand['uid']}", headers)
+            time.sleep(0.25)
+            if not meta or not meta.get("isDownloadable"):
+                continue
+            lic_slug = ((meta.get("license") or {}).get("slug") or "").lower()
+            if lic_slug not in ("by", "cc0"):
+                continue
+            author = (meta.get("user") or {}).get("displayName") or (meta.get("user") or {}).get("username") or "Sketchfab Artist"
+            seen_styles[style_tag] = seen_styles.get(style_tag, 0) + 1
+            approved_pool.append({
+                "uid": cand["uid"],
+                "name": meta.get("name") or cand["name"],
+                "author": author,
+                "license": "CC0-1.0" if lic_slug == "cc0" else "CC-BY-4.0",
+                "viewer_url": meta.get("viewerUrl") or f"https://sketchfab.com/3d-models/{cand['uid']}",
+                "vlm_score": score,
+                "style_tag": style_tag,
+            })
+            print(f"  [WHEEL VLM PASS] {score:.1f}/10 ({style_tag}) | {meta.get('name')}", flush=True)
+        time.sleep(1.0)
 
     if len(approved_pool) < 6:
         raise RuntimeError(f"Only {len(approved_pool)}/6 real Sketchfab alloy wheels passed VLM (ZERO Sculta fallback).")
@@ -322,6 +390,8 @@ def fetch_6_distinct_sketchfab_wheels(stage2_dir: Path, hf_cache_dir: Optional[P
     downloaded_pool: List[Dict[str, Any]] = []
     try:
         for item in approved_pool:
+            if len(downloaded_pool) >= 8:
+                break
             raw_glb = tmp_dir / f"{item['uid']}_raw.glb"
             opt_glb = tmp_dir / f"{item['uid']}_opt.glb"
             if not download_sketchfab_model(item["uid"], headers, raw_glb):
