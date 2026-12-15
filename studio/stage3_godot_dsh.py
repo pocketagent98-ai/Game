@@ -184,7 +184,7 @@ def audit_stage3_anti_cheat(proj_dir: Path) -> dict[str, Any]:
     cars_glb = list((proj_dir / "assets" / "models" / "cars").rglob("*.glb"))
     wheels_glb = list((proj_dir / "assets" / "models" / "wheels").glob("*.glb"))
     parts_glb = list((proj_dir / "assets" / "models" / "parts").glob("*.glb"))
-    props_glb = list((proj_dir / "assets" / "models" / "props").glob("*.glb"))
+    props_glb = list((proj_dir / "assets" / "models" / "props").rglob("*.glb"))
     pickups_glb = list((proj_dir / "assets" / "models" / "pickups").glob("*.glb"))
     bgm_files = list((proj_dir / "assets" / "audio" / "bgm").glob("*.ogg"))
     sfx_files = list((proj_dir / "assets" / "audio" / "sfx").glob("*.wav"))
