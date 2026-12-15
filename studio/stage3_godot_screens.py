@@ -2,7 +2,7 @@
 
 Writes:
 - `scenes/Main.tscn`
-- `scripts/main_controller.gd` (Orchestrates all 8 screens: Splash, Loading, Home, GarageShop, Settings, GameplayHUD, PauseOverlay, ResultCelebration + SK_SCREENSHOT_AUDIT=1 capture of 4 real 1280x720 PNGs + SK_WALKTHROUGH=1 120s automated demo mode)
+- `scripts/main_controller.gd` (Orchestrates all 8 screens: Splash, Loading, Home, GarageShop, Settings, GameplayHUD, PauseOverlay, ResultCelebration + SK_SCREENSHOT_AUDIT=1 capture of 4 real 1280x720 PNGs + telemetry)
 """
 
 from __future__ import annotations
@@ -70,6 +70,9 @@ var lbl_speed: Label
 var lbl_rank: Label
 var lbl_hud_level: Label
 var lbl_hud_fps: Label
+var countdown_panel: PanelContainer
+var lbl_countdown: Label
+var _last_cd_display: String = ""
 var bar_progress: ProgressBar
 var bar_nitro: ProgressBar
 var btn_nitro: Button
@@ -103,7 +106,7 @@ func _ready() -> void:
 	_autoplay_mode = OS.get_environment("SK_AUTOPLAY") == "1"
 	_walkthrough_mode = OS.get_environment("SK_WALKTHROUGH") == "1"
 	if _walkthrough_mode:
-		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 	_load_car_display_names()
 
 	garage = GarageController.new()
@@ -203,6 +206,53 @@ func _style_panel(panel: PanelContainer, bg: Color, border: Color) -> void:
 	sb.content_margin_top = 10
 	sb.content_margin_bottom = 10
 	panel.add_theme_stylebox_override("panel", sb)
+
+func _wrap_in_pill(ctrl: Control, border_col: Color = Color(0.28, 0.72, 1.0, 0.65)) -> PanelContainer:
+	var pc: PanelContainer = PanelContainer.new()
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.07, 0.12, 0.78)
+	sb.border_color = border_col
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(12)
+	sb.content_margin_left = 14
+	sb.content_margin_right = 14
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	pc.add_theme_stylebox_override("panel", sb)
+	pc.add_child(ctrl)
+	return pc
+
+func _format_tier_name(tier_code: String) -> String:
+	var t: String = tier_code.to_lower()
+	match t:
+		"tier1_street":
+			return "Tier 1 • Street"
+		"tier2_drift":
+			return "Tier 2 • Drift"
+		"tier3_supercar":
+			return "Tier 3 • Supercar"
+		"tier4_hypercar":
+			return "Tier 4 • Hypercar"
+		_:
+			return tier_code.replace("_", " ").capitalize()
+
+func _format_biome_name(biome_code: String) -> String:
+	var b: String = biome_code.to_lower()
+	match b:
+		"city_asphalt":
+			return "City Asphalt"
+		"desert_dirt":
+			return "Desert Dirt"
+		"sunset_highway":
+			return "Sunset Highway"
+		"snow_ice":
+			return "Snow Ice"
+		"coastal_concrete":
+			return "Coastal Concrete"
+		"industrial_metal":
+			return "Industrial Metal"
+		_:
+			return biome_code.replace("_", " ").capitalize()
 
 func _make_icon_button(label_txt: String, icon_rel: String, min_sz: Vector2, accent: Color) -> Button:
 	var b: Button = Button.new()
@@ -353,7 +403,7 @@ func _build_home_ui(root: Control) -> void:
 	_build_top_currency_bar(vb)
 
 	var title_box: PanelContainer = PanelContainer.new()
-	_style_panel(title_box, Color(0.05, 0.08, 0.15, 0.72), Color(1.0, 0.72, 0.14, 0.85))
+	_style_panel(title_box, Color(0.05, 0.07, 0.12, 0.78), Color(1.0, 0.72, 0.14, 0.85))
 	title_box.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	vb.add_child(title_box)
 	var tv: VBoxContainer = VBoxContainer.new()
@@ -435,10 +485,11 @@ func _build_garage_ui(root: Control) -> void:
 	top.add_child(btn_prev)
 
 	lbl_car_name = Label.new()
-	lbl_car_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_car_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_car_name.add_theme_font_size_override("font_size", 22)
-	top.add_child(lbl_car_name)
+	lbl_car_name.add_theme_font_size_override("font_size", 20)
+	var car_pill: PanelContainer = _wrap_in_pill(lbl_car_name, Color(1.0, 0.72, 0.14, 0.78))
+	car_pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(car_pill)
 
 	var btn_next: Button = _make_icon_button("CAR >", "textures/ui/icon_wheel.png", Vector2(120, 48), Color(0.16, 0.30, 0.50))
 	btn_next.pressed.connect(func() -> void: _cycle_garage_car(1))
@@ -650,21 +701,23 @@ func _build_hud_ui(root: Control) -> void:
 	top.add_theme_constant_override("separation", 14)
 	vb.add_child(top)
 	lbl_rank = Label.new()
-	lbl_rank.add_theme_font_size_override("font_size", 28)
+	lbl_rank.add_theme_font_size_override("font_size", 24)
 	lbl_rank.text = "1st / 4"
-	top.add_child(lbl_rank)
+	top.add_child(_wrap_in_pill(lbl_rank, Color(1.0, 0.80, 0.18, 0.80)))
 
 	lbl_hud_level = Label.new()
-	lbl_hud_level.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_hud_level.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_hud_level.add_theme_font_size_override("font_size", 22)
-	top.add_child(lbl_hud_level)
+	lbl_hud_level.add_theme_font_size_override("font_size", 20)
+	var lvl_pill: PanelContainer = _wrap_in_pill(lbl_hud_level, Color(0.0, 0.85, 1.0, 0.75))
+	lvl_pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(lvl_pill)
 
 	lbl_hud_fps = Label.new()
-	lbl_hud_fps.add_theme_font_size_override("font_size", 18)
-	top.add_child(lbl_hud_fps)
+	lbl_hud_fps.add_theme_font_size_override("font_size", 17)
+	lbl_hud_fps.text = "60 FPS"
+	top.add_child(_wrap_in_pill(lbl_hud_fps, Color(0.20, 0.88, 0.45, 0.72)))
 
-	var pbtn: Button = _make_icon_button("PAUSE", "textures/ui/icon_settings.png", Vector2(110, 48), Color(0.18, 0.24, 0.36, 0.72))
+	var pbtn: Button = _make_icon_button("PAUSE", "textures/ui/icon_settings.png", Vector2(110, 48), Color(0.18, 0.24, 0.36))
 	pbtn.pressed.connect(func() -> void:
 		race.paused = true
 		_show_screen("PAUSE")
@@ -676,10 +729,19 @@ func _build_hud_ui(root: Control) -> void:
 	bar_progress.custom_minimum_size = Vector2(0, 14)
 	vb.add_child(bar_progress)
 
-	var sp: Control = Control.new()
-	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(sp)
+	var cd_center: CenterContainer = CenterContainer.new()
+	cd_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cd_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(cd_center)
+
+	lbl_countdown = Label.new()
+	lbl_countdown.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_countdown.add_theme_font_size_override("font_size", 76)
+	lbl_countdown.add_theme_color_override("font_color", Color(1.0, 0.88, 0.16))
+	countdown_panel = _wrap_in_pill(lbl_countdown, Color(1.0, 0.78, 0.14, 0.92))
+	countdown_panel.visible = false
+	countdown_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cd_center.add_child(countdown_panel)
 
 	# Bottom Edge Touch HUD (semi-transparent along screen edges; bottom-center behind car bumper 100% clear)
 	var bot: HBoxContainer = HBoxContainer.new()
@@ -941,9 +1003,9 @@ func _refresh_garage_ui() -> void:
 	if lbl_car_name == null:
 		return
 	var cid: String = _get_garage_car_id()
-	var tier: String = EconomyManager.get_car_tier(cid).to_upper()
+	var tier: String = _format_tier_name(EconomyManager.get_car_tier(cid))
 	var pr: int = EconomyManager.compute_car_pr(cid)
-	lbl_car_name.text = "%s  [%s]  PR %d" % [_get_car_display_name(cid), tier, pr]
+	lbl_car_name.text = "%s  •  %s  •  PR %d" % [_get_car_display_name(cid), tier, pr]
 	_animate_garage_stat_bars(cid)
 	if SaveManager.is_car_unlocked(cid):
 		btn_car_action.text = LocaleManager.tr_key("equipped" if SaveManager.get_selected_car() == cid else "equip")
@@ -1040,10 +1102,22 @@ func _on_hud_updated(info: Dictionary) -> void:
 		var suf: String = "st" if r == 1 else ("nd" if r == 2 else ("rd" if r == 3 else "th"))
 		lbl_rank.text = "%d%s / %d" % [r, suf, int(info.get("total_racers", 4))]
 	if lbl_hud_level != null:
-		var tag: String = " [BOSS]" if bool(info.get("is_boss", false)) else ""
-		lbl_hud_level.text = "LV %d — %s%s" % [int(info.get("level", 1)), str(info.get("biome", "")).to_upper(), tag]
+		var tag: String = " • BOSS" if bool(info.get("is_boss", false)) else ""
+		lbl_hud_level.text = "Lv %d — %s%s" % [int(info.get("level", 1)), _format_biome_name(str(info.get("biome", ""))), tag]
 	if lbl_hud_fps != null:
 		lbl_hud_fps.text = "%d FPS" % int(info.get("fps", 60))
+	if countdown_panel != null and lbl_countdown != null:
+		var cd_txt: String = str(info.get("countdown_text", ""))
+		countdown_panel.visible = (cd_txt != "")
+		if cd_txt != "" and cd_txt != _last_cd_display:
+			_last_cd_display = cd_txt
+			lbl_countdown.text = cd_txt
+			lbl_countdown.add_theme_color_override("font_color", Color(0.18, 1.0, 0.45) if cd_txt == "GO!" else Color(1.0, 0.88, 0.16))
+			countdown_panel.scale = Vector2(1.25, 1.25)
+			var tw_cd: Tween = create_tween()
+			tw_cd.tween_property(countdown_panel, "scale", Vector2.ONE, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		elif cd_txt == "":
+			_last_cd_display = ""
 	if bar_progress != null:
 		bar_progress.value = float(info.get("progress", 0.0)) * 100.0
 	if bar_nitro != null:
@@ -1134,6 +1208,7 @@ func _run_screenshot_audit_sequence() -> void:
 
 	# 3. Race Gameplay (PBR Track + Real 3D Car + Rivals + HUD Speedometer + Roadside Props)
 	_start_race_now()
+	race.skip_countdown_for_audit()
 	await _wait_frames(18)
 	race.trigger_nitro()
 	await _wait_frames(12)
