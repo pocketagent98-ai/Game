@@ -2,7 +2,7 @@
 
 Writes:
 - `scenes/Main.tscn`
-- `scripts/main_controller.gd` (Orchestrates all 8 screens: Splash, Loading, Home, GarageShop, Settings, GameplayHUD, PauseOverlay, ResultCelebration + SK_SCREENSHOT_AUDIT=1 capture of 4 real 1280x720 PNGs + telemetry)
+- `scripts/main_controller.gd` (Orchestrates all 8 screens: Splash, Loading, Home, GarageShop, Settings, GameplayHUD, PauseOverlay, ResultCelebration + SK_SCREENSHOT_AUDIT=1 capture of 4 real 1280x720 PNGs + SK_WALKTHROUGH=1 120s automated demo mode)
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ var hud_screen: Control
 var pause_overlay: Control
 var result_screen: Control
 
+# Top bar & Home widgets
 var lbl_coins: Label
 var lbl_diamonds: Label
 var lbl_pr: Label
@@ -48,17 +49,23 @@ var btn_garage: Button
 var btn_settings: Button
 var mode_buttons: Dictionary = {}
 
+# Garage widgets
 var lbl_car_name: Label
 var btn_car_action: Button
 var btn_free_test: Button
 var btn_discount_ad: Button
 var upgrade_cards: Dictionary = {}
+var stat_bars: Dictionary = {}
+var stat_val_labels: Dictionary = {}
+var car_display_names: Dictionary = {}
 var paint_grid: GridContainer
 var _garage_car_idx: int = 0
 
+# Settings widgets
 var preset_buttons: Dictionary = {}
 var credits_text: TextEdit
 
+# HUD widgets
 var lbl_speed: Label
 var lbl_rank: Label
 var lbl_hud_level: Label
@@ -68,6 +75,7 @@ var bar_nitro: ProgressBar
 var btn_nitro: Button
 var btn_unstuck: Button
 
+# Result widgets
 var lbl_res_title: Label
 var lbl_res_stars: Label
 var lbl_res_rewards: Label
@@ -75,6 +83,7 @@ var lbl_res_chest: Label
 var btn_double_coins: Button
 var _last_result: Dictionary = {}
 
+# Telemetry & Audit
 var cold_start_ms: float = 0.0
 var _fps_sum: float = 0.0
 var _fps_samples: int = 0
@@ -82,6 +91,9 @@ var _active_screen: String = "SPLASH"
 var _audit_mode: bool = false
 var _smoke_mode: bool = false
 var _autoplay_mode: bool = false
+var _walkthrough_mode: bool = false
+var _walkthrough_start_ms: int = 0
+var _walkthrough_race_phase: bool = false
 var _screenshots_captured: Array[String] = []
 
 func _ready() -> void:
@@ -89,6 +101,10 @@ func _ready() -> void:
 	_audit_mode = OS.get_environment("SK_SCREENSHOT_AUDIT") == "1"
 	_smoke_mode = OS.get_environment("SK_SMOKE_TEST") == "1"
 	_autoplay_mode = OS.get_environment("SK_AUTOPLAY") == "1"
+	_walkthrough_mode = OS.get_environment("SK_WALKTHROUGH") == "1"
+	if _walkthrough_mode:
+		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+	_load_car_display_names()
 
 	garage = GarageController.new()
 	garage.name = "GarageController"
@@ -115,6 +131,8 @@ func _ready() -> void:
 
 	if _audit_mode:
 		_run_screenshot_audit_sequence()
+	elif _walkthrough_mode:
+		_run_walkthrough_demo_sequence()
 	elif _smoke_mode or _autoplay_mode:
 		_show_screen("HOME")
 		_start_race_now()
@@ -127,6 +145,44 @@ func _boot_splash_to_home() -> void:
 	_show_screen("LOADING")
 	await get_tree().create_timer(0.35).timeout
 	_show_screen("HOME")
+
+func _load_car_display_names() -> void:
+	var curated: Dictionary = {
+		"car_street_01": "Apex Viper GT",
+		"car_street_02": "APX '70 Classic",
+		"car_street_03": "Phoenix 455 GT",
+		"car_street_04": "Fairheaven LT '80",
+		"car_street_05": "Muscle Interceptor",
+		"car_drift_01": "Kiri '86 Drift",
+		"car_drift_02": "Roadster '00 RS",
+		"car_drift_03": "Cheetah '84 Turbo",
+		"car_drift_04": "Black Sunshine",
+		"car_drift_05": "Exterminator '00",
+		"car_super_01": "Cyberpunk Phantom",
+		"car_super_02": "El Triello '70 GT",
+		"car_super_03": "Drako GTE",
+		"car_super_04": "Apex Sci-Fi Concept",
+		"car_super_05": "Saba V12 '95",
+		"car_hyper_01": "V12 Goblin",
+		"car_hyper_02": "Substance GT-X",
+		"car_hyper_03": "Deus Vayanne",
+		"car_hyper_04": "Ajlani Drakuma",
+		"car_hyper_05": "Prototype R205 GT"
+	}
+	car_display_names = curated.duplicate()
+	if FileAccess.file_exists("res://data/stage2_manifest.json"):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/stage2_manifest.json"))
+		if typeof(parsed) == TYPE_DICTIONARY and typeof(parsed.get("cars", null)) == TYPE_ARRAY:
+			for c in parsed["cars"]:
+				if typeof(c) == TYPE_DICTIONARY and c.has("id"):
+					var cid: String = str(c["id"])
+					if not car_display_names.has(cid):
+						var raw_n: String = str(c.get("name", cid)).split("|")[0].split("- Low poly")[0].strip_edges()
+						if raw_n != "":
+							car_display_names[cid] = raw_n
+
+func _get_car_display_name(cid: String) -> String:
+	return str(car_display_names.get(cid, cid.replace("_", " ").capitalize()))
 
 func _load_icon(rel_path: String) -> Texture2D:
 	var full: String = "res://assets/" + rel_path
@@ -171,6 +227,7 @@ func _build_all_8_screens() -> void:
 	ui_layer.name = "UILayer"
 	add_child(ui_layer)
 
+	# 1. SplashScreen
 	splash_screen = _make_fullscreen_overlay(Color(0.03, 0.05, 0.11, 0.98))
 	var sp_v: VBoxContainer = VBoxContainer.new()
 	sp_v.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -182,6 +239,7 @@ func _build_all_8_screens() -> void:
 	sp_lbl.add_theme_font_size_override("font_size", 42)
 	sp_v.add_child(sp_lbl)
 
+	# 2. LoadingScreen
 	loading_screen = _make_fullscreen_overlay(Color(0.04, 0.07, 0.14, 0.96))
 	var ld_v: VBoxContainer = VBoxContainer.new()
 	ld_v.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -198,28 +256,34 @@ func _build_all_8_screens() -> void:
 	ld_bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	ld_v.add_child(ld_bar)
 
+	# 3. HomeScreen
 	home_screen = Control.new()
 	home_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui_layer.add_child(home_screen)
 	_build_home_ui(home_screen)
 
+	# 4. GarageShopScreen
 	garage_screen = Control.new()
 	garage_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui_layer.add_child(garage_screen)
 	_build_garage_ui(garage_screen)
 
+	# 5. SettingsScreen
 	settings_screen = _make_fullscreen_overlay(Color(0.03, 0.05, 0.10, 0.88))
 	_build_settings_ui(settings_screen)
 
+	# 6. GameplayHUD
 	hud_screen = Control.new()
 	hud_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui_layer.add_child(hud_screen)
 	_build_hud_ui(hud_screen)
 
+	# 7. PauseOverlay
 	pause_overlay = _make_fullscreen_overlay(Color(0.02, 0.04, 0.08, 0.78))
 	_build_pause_ui(pause_overlay)
 
+	# 8. ResultCelebrationScreen
 	result_screen = Control.new()
 	result_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui_layer.add_child(result_screen)
@@ -307,20 +371,25 @@ func _build_home_ui(root: Control) -> void:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(spacer)
 
+	# Compact Mode Select Bar (Career + 3 Special Modes — keeps 3D turntable car unobstructed)
 	var mode_row: HBoxContainer = HBoxContainer.new()
-	mode_row.add_theme_constant_override("separation", 10)
+	mode_row.add_theme_constant_override("separation", 8)
+	mode_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_child(mode_row)
 	for mid in ["career", "mode_drift_challenge", "mode_boss_rush", "mode_night_neon_cup"]:
-		var mb: Button = _make_icon_button(LocaleManager.tr_key(mid), "textures/ui/icon_trophy.png", Vector2(180, 48), Color(0.14, 0.22, 0.38))
+		var mb: Button = _make_icon_button(LocaleManager.tr_key(mid), "textures/ui/icon_trophy.png", Vector2(142, 36), Color(0.10, 0.16, 0.28, 0.76))
+		mb.add_theme_font_size_override("font_size", 13)
 		mb.pressed.connect(func() -> void: _on_mode_selected(mid))
 		mode_row.add_child(mb)
 		mode_buttons[mid] = mb
 
+	# Compact Bottom Primary CTA Row
 	var bot: HBoxContainer = HBoxContainer.new()
-	bot.add_theme_constant_override("separation", 16)
+	bot.add_theme_constant_override("separation", 14)
 	vb.add_child(bot)
 
-	btn_garage = _make_icon_button("GARAGE", "textures/ui/icon_engine.png", Vector2(220, 64), Color(0.12, 0.45, 0.72))
+	btn_garage = _make_icon_button("GARAGE", "textures/ui/icon_engine.png", Vector2(185, 52), Color(0.12, 0.45, 0.72, 0.88))
+	btn_garage.add_theme_font_size_override("font_size", 20)
 	btn_garage.pressed.connect(func() -> void:
 		AudioManager.play_sfx("garage_select")
 		_show_screen("GARAGE")
@@ -329,10 +398,11 @@ func _build_home_ui(root: Control) -> void:
 
 	var sp2: Control = Control.new()
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bot.add_child(sp2)
 
-	btn_play = _make_icon_button("RACE NOW", "textures/ui/icon_nitro.png", Vector2(280, 68), Color(0.92, 0.30, 0.14))
-	btn_play.add_theme_font_size_override("font_size", 26)
+	btn_play = _make_icon_button("RACE NOW", "textures/ui/icon_nitro.png", Vector2(230, 56), Color(0.92, 0.30, 0.14, 0.92))
+	btn_play.add_theme_font_size_override("font_size", 23)
 	btn_play.pressed.connect(_start_race_now)
 	bot.add_child(btn_play)
 
@@ -349,6 +419,7 @@ func _build_garage_ui(root: Control) -> void:
 	vb.add_theme_constant_override("separation", 10)
 	mc.add_child(vb)
 
+	# Header
 	var top: HBoxContainer = HBoxContainer.new()
 	top.add_theme_constant_override("separation", 12)
 	vb.add_child(top)
@@ -377,9 +448,54 @@ func _build_garage_ui(root: Control) -> void:
 	btn_car_action.pressed.connect(_on_garage_car_action)
 	top.add_child(btn_car_action)
 
+	# Middle row: Left 4-Stat Panel + Center 3D Car + Right Paint Swatch Drawer
 	var mid: HBoxContainer = HBoxContainer.new()
 	mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vb.add_child(mid)
+
+	var stats_panel: PanelContainer = PanelContainer.new()
+	_style_panel(stats_panel, Color(0.05, 0.08, 0.14, 0.82), Color(0.16, 0.86, 0.44, 0.78))
+	stats_panel.custom_minimum_size = Vector2(235, 0)
+	stats_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mid.add_child(stats_panel)
+	var sv: VBoxContainer = VBoxContainer.new()
+	sv.add_theme_constant_override("separation", 8)
+	stats_panel.add_child(sv)
+	var st_hdr: Label = Label.new()
+	st_hdr.text = "PERFORMANCE SPECS"
+	st_hdr.add_theme_font_size_override("font_size", 15)
+	sv.add_child(st_hdr)
+
+	var green_fill: StyleBoxFlat = StyleBoxFlat.new()
+	green_fill.bg_color = Color(0.14, 0.86, 0.42, 0.95)
+	green_fill.set_corner_radius_all(5)
+	var bar_bg: StyleBoxFlat = StyleBoxFlat.new()
+	bar_bg.bg_color = Color(0.09, 0.13, 0.22, 0.90)
+	bar_bg.set_corner_radius_all(5)
+
+	for skey in ["TOP SPEED", "GRIP", "NITRO", "ARMOR"]:
+		var srow: HBoxContainer = HBoxContainer.new()
+		sv.add_child(srow)
+		var slbl: Label = Label.new()
+		slbl.text = skey
+		slbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slbl.add_theme_font_size_override("font_size", 13)
+		srow.add_child(slbl)
+		var svl: Label = Label.new()
+		svl.text = "60%"
+		svl.add_theme_font_size_override("font_size", 13)
+		srow.add_child(svl)
+		var sbar: ProgressBar = ProgressBar.new()
+		sbar.max_value = 100.0
+		sbar.value = 50.0
+		sbar.show_percentage = false
+		sbar.custom_minimum_size = Vector2(200, 13)
+		sbar.add_theme_stylebox_override("fill", green_fill)
+		sbar.add_theme_stylebox_override("background", bar_bg)
+		sv.add_child(sbar)
+		stat_bars[skey] = sbar
+		stat_val_labels[skey] = svl
+
 	var mid_sp: Control = Control.new()
 	mid_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mid_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -415,6 +531,7 @@ func _build_garage_ui(root: Control) -> void:
 	)
 	pv.add_child(btn_discount_ad)
 
+	# Bottom 5x6 Upgrade Cards Row
 	var up_row: HBoxContainer = HBoxContainer.new()
 	up_row.add_theme_constant_override("separation", 10)
 	vb.add_child(up_row)
@@ -469,6 +586,7 @@ func _build_settings_ui(root: Control) -> void:
 	h_lbl.add_theme_font_size_override("font_size", 22)
 	vb.add_child(h_lbl)
 
+	# 4 Graphics Presets
 	var prow: HBoxContainer = HBoxContainer.new()
 	prow.add_theme_constant_override("separation", 10)
 	vb.add_child(prow)
@@ -482,6 +600,7 @@ func _build_settings_ui(root: Control) -> void:
 		prow.add_child(pb)
 		preset_buttons[pname] = pb
 
+	# Audio + Language row
 	var arow: HBoxContainer = HBoxContainer.new()
 	arow.add_theme_constant_override("separation", 16)
 	vb.add_child(arow)
@@ -496,6 +615,7 @@ func _build_settings_ui(root: Control) -> void:
 	mute_btn.pressed.connect(func() -> void: AudioManager.toggle_mute())
 	arow.add_child(mute_btn)
 
+	# CREDITS.md Viewer
 	credits_text = TextEdit.new()
 	credits_text.editable = false
 	credits_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -544,7 +664,7 @@ func _build_hud_ui(root: Control) -> void:
 	lbl_hud_fps.add_theme_font_size_override("font_size", 18)
 	top.add_child(lbl_hud_fps)
 
-	var pbtn: Button = _make_icon_button("PAUSE", "textures/ui/icon_settings.png", Vector2(110, 48), Color(0.18, 0.24, 0.36))
+	var pbtn: Button = _make_icon_button("PAUSE", "textures/ui/icon_settings.png", Vector2(110, 48), Color(0.18, 0.24, 0.36, 0.72))
 	pbtn.pressed.connect(func() -> void:
 		race.paused = true
 		_show_screen("PAUSE")
@@ -561,44 +681,80 @@ func _build_hud_ui(root: Control) -> void:
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(sp)
 
+	# Bottom Edge Touch HUD (semi-transparent along screen edges; bottom-center behind car bumper 100% clear)
 	var bot: HBoxContainer = HBoxContainer.new()
-	bot.add_theme_constant_override("separation", 18)
+	bot.add_theme_constant_override("separation", 10)
+	bot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(bot)
 
-	btn_unstuck = _make_icon_button("FLIP", "textures/ui/icon_flip_car.png", Vector2(128, 62), Color(0.75, 0.42, 0.12))
+	# Left Edge Cluster: FLIP above < STEER
+	var left_col: VBoxContainer = VBoxContainer.new()
+	left_col.add_theme_constant_override("separation", 8)
+	left_col.alignment = BoxContainer.ALIGNMENT_END
+	bot.add_child(left_col)
+
+	btn_unstuck = _make_icon_button("FLIP", "textures/ui/icon_flip_car.png", Vector2(118, 42), Color(0.75, 0.42, 0.12, 0.62))
+	btn_unstuck.add_theme_font_size_override("font_size", 15)
 	btn_unstuck.pressed.connect(func() -> void: race.trigger_unstuck_flip())
-	bot.add_child(btn_unstuck)
+	left_col.add_child(btn_unstuck)
+
+	var btn_steer_l: Button = _make_icon_button("< STEER", "textures/ui/icon_wheel.png", Vector2(138, 56), Color(0.10, 0.24, 0.42, 0.62))
+	btn_steer_l.add_theme_font_size_override("font_size", 17)
+	btn_steer_l.button_down.connect(func() -> void: race.set_button_steer(-1.0))
+	btn_steer_l.button_up.connect(func() -> void: race.set_button_steer(0.0))
+	left_col.add_child(btn_steer_l)
 
 	var sp_mid: Control = Control.new()
 	sp_mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp_mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bot.add_child(sp_mid)
 
+	# Right Edge Cluster: Compact Speedometer above [NITRO | STEER >]
+	var right_col: VBoxContainer = VBoxContainer.new()
+	right_col.add_theme_constant_override("separation", 6)
+	right_col.alignment = BoxContainer.ALIGNMENT_END
+	bot.add_child(right_col)
+
 	var speed_panel: PanelContainer = PanelContainer.new()
-	_style_panel(speed_panel, Color(0.05, 0.08, 0.14, 0.82), Color(0.0, 0.85, 1.0, 0.8))
-	bot.add_child(speed_panel)
+	_style_panel(speed_panel, Color(0.05, 0.08, 0.14, 0.65), Color(0.0, 0.85, 1.0, 0.65))
+	speed_panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	right_col.add_child(speed_panel)
 	var shb: HBoxContainer = HBoxContainer.new()
+	shb.add_theme_constant_override("separation", 8)
 	speed_panel.add_child(shb)
 	var dial: TextureRect = TextureRect.new()
 	dial.texture = _load_icon("textures/ui/speedometer_dial.png")
-	dial.custom_minimum_size = Vector2(54, 54)
+	dial.custom_minimum_size = Vector2(36, 36)
 	dial.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	shb.add_child(dial)
 	lbl_speed = Label.new()
 	lbl_speed.text = "185 KM/H"
-	lbl_speed.add_theme_font_size_override("font_size", 28)
+	lbl_speed.add_theme_font_size_override("font_size", 22)
 	shb.add_child(lbl_speed)
 
+	var right_btns: HBoxContainer = HBoxContainer.new()
+	right_btns.add_theme_constant_override("separation", 8)
+	right_col.add_child(right_btns)
+
 	var nbox: VBoxContainer = VBoxContainer.new()
-	bot.add_child(nbox)
+	nbox.add_theme_constant_override("separation", 4)
+	right_btns.add_child(nbox)
 	bar_nitro = ProgressBar.new()
 	bar_nitro.max_value = 100.0
 	bar_nitro.value = 100.0
-	bar_nitro.custom_minimum_size = Vector2(160, 12)
+	bar_nitro.show_percentage = false
+	bar_nitro.custom_minimum_size = Vector2(122, 10)
 	nbox.add_child(bar_nitro)
-	btn_nitro = _make_icon_button("NITRO", "textures/ui/icon_nitro.png", Vector2(160, 56), Color(0.95, 0.34, 0.12))
+	btn_nitro = _make_icon_button("NITRO", "textures/ui/icon_nitro.png", Vector2(122, 46), Color(0.95, 0.34, 0.12, 0.68))
+	btn_nitro.add_theme_font_size_override("font_size", 16)
 	btn_nitro.pressed.connect(func() -> void: race.trigger_nitro())
 	nbox.add_child(btn_nitro)
+
+	var btn_steer_r: Button = _make_icon_button("STEER >", "textures/ui/icon_wheel.png", Vector2(138, 56), Color(0.10, 0.24, 0.42, 0.62))
+	btn_steer_r.add_theme_font_size_override("font_size", 17)
+	btn_steer_r.button_down.connect(func() -> void: race.set_button_steer(1.0))
+	btn_steer_r.button_up.connect(func() -> void: race.set_button_steer(0.0))
+	right_btns.add_child(btn_steer_r)
 
 func _build_pause_ui(root: Control) -> void:
 	var cc: CenterContainer = CenterContainer.new()
@@ -787,7 +943,8 @@ func _refresh_garage_ui() -> void:
 	var cid: String = _get_garage_car_id()
 	var tier: String = EconomyManager.get_car_tier(cid).to_upper()
 	var pr: int = EconomyManager.compute_car_pr(cid)
-	lbl_car_name.text = "%s  [%s]  PR %d" % [cid.to_upper(), tier, pr]
+	lbl_car_name.text = "%s  [%s]  PR %d" % [_get_car_display_name(cid), tier, pr]
+	_animate_garage_stat_bars(cid)
 	if SaveManager.is_car_unlocked(cid):
 		btn_car_action.text = LocaleManager.tr_key("equipped" if SaveManager.get_selected_car() == cid else "equip")
 	else:
@@ -809,6 +966,7 @@ func _refresh_garage_ui() -> void:
 		else:
 			btn.text = "LV.%d  %dC" % [int(nc["next_level"]), int(nc["coins"])]
 
+	# Populate 16 paint swatches once
 	if paint_grid != null and paint_grid.get_child_count() == 0:
 		for p in EconomyManager.get_paint_presets():
 			if typeof(p) != TYPE_DICTIONARY:
@@ -833,6 +991,33 @@ func _refresh_settings_ui() -> void:
 	for pname in preset_buttons.keys():
 		var b: Button = preset_buttons[pname] as Button
 		b.text = ("* " + pname) if GraphicsManager.current_preset == pname else pname
+
+func _animate_garage_stat_bars(cid: String) -> void:
+	if stat_bars.is_empty():
+		return
+	var tier_idx: int = clampi(EconomyManager.car_order.find(cid) / 5, 0, 3)
+	var base_bonus: float = float(tier_idx) * 14.0
+	var elv: int = SaveManager.get_upgrade_level(cid, "engine")
+	var wlv: int = SaveManager.get_upgrade_level(cid, "wheels")
+	var nlv: int = SaveManager.get_upgrade_level(cid, "nitro")
+	var slv: int = SaveManager.get_upgrade_level(cid, "aero_spoiler")
+	var alv: int = SaveManager.get_upgrade_level(cid, "chassis_armor")
+	var vals: Dictionary = {
+		"TOP SPEED": clampf(38.0 + base_bonus + float(elv) * 6.5, 10.0, 100.0),
+		"GRIP": clampf(36.0 + base_bonus + float(wlv) * 5.2 + float(slv) * 1.8, 10.0, 100.0),
+		"NITRO": clampf(34.0 + base_bonus + float(nlv) * 7.0, 10.0, 100.0),
+		"ARMOR": clampf(32.0 + base_bonus + float(alv) * 7.2, 10.0, 100.0)
+	}
+	var tw: Tween = create_tween()
+	tw.set_parallel(true)
+	for k in vals.keys():
+		var target_v: float = float(vals[k])
+		var bar: ProgressBar = stat_bars.get(k, null) as ProgressBar
+		if bar != null:
+			tw.tween_property(bar, "value", target_v, 0.38).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		var vl: Label = stat_val_labels.get(k, null) as Label
+		if vl != null:
+			vl.text = "%d%%" % int(round(target_v))
 
 func _on_mode_selected(mode_id: String) -> void:
 	if mode_id == "career" or SaveManager.is_mode_unlocked(mode_id) or EconomyManager.unlock_special_mode(mode_id):
@@ -875,6 +1060,10 @@ func _on_race_finished(result: Dictionary) -> void:
 	btn_double_coins.disabled = false
 	_show_screen("RESULT")
 	celebration.start_celebration(race.get_finish_transform(), bool(result.get("turbo_chest", false)), won)
+	if _walkthrough_mode and _walkthrough_race_phase:
+		var elapsed_wt: float = float(Time.get_ticks_msec() - _walkthrough_start_ms) / 1000.0
+		if elapsed_wt < 103.0:
+			_walkthrough_continue_next_race()
 
 func _capture_png(filename: String) -> void:
 	var out_dir: String = OS.get_environment("SK_SCREENSHOT_DIR").strip_edges()
@@ -893,23 +1082,64 @@ func _wait_frames(n: int) -> void:
 	for i in range(n):
 		await get_tree().process_frame
 
+func _walkthrough_continue_next_race() -> void:
+	await get_tree().create_timer(2.2).timeout
+	if not _walkthrough_race_phase:
+		return
+	celebration.stop_celebration()
+	_start_race_now()
+
+func _run_walkthrough_demo_sequence() -> void:
+	_walkthrough_start_ms = Time.get_ticks_msec()
+	# Phase 1: Home Showroom (6s)
+	_show_screen("HOME")
+	await get_tree().create_timer(6.0).timeout
+
+	# Phase 2: Garage Open + Paint Change + Upgrade Celebration Animation (12s)
+	_show_screen("GARAGE")
+	await get_tree().create_timer(2.2).timeout
+	EconomyManager.buy_or_equip_paint(SaveManager.get_selected_car(), "metallic_cobalt_surge")
+	garage.refresh_selected_car()
+	await get_tree().create_timer(2.0).timeout
+	_on_upgrade_pressed("wheels")
+	await get_tree().create_timer(3.8).timeout
+	_on_upgrade_pressed("engine")
+	await get_tree().create_timer(4.0).timeout
+
+	# Phase 3: Race Gameplay (90s — Level 1 + seamless multi-biome progression)
+	_walkthrough_race_phase = true
+	_start_race_now()
+	while float(Time.get_ticks_msec() - _walkthrough_start_ms) / 1000.0 < 108.0:
+		await get_tree().create_timer(0.5).timeout
+
+	# Phase 4: Finish Line Fireworks & Victory Screen (12s+)
+	_walkthrough_race_phase = false
+	if race.active:
+		race.force_finish_for_audit()
+	await get_tree().create_timer(16.0).timeout
+	_emit_telemetry()
+
 func _run_screenshot_audit_sequence() -> void:
+	# 1. Home Showroom (Real 3D car turntable + Home UI)
 	_show_screen("HOME")
 	await _wait_frames(12)
 	_capture_png("01_home_showroom.png")
 
+	# 2. Garage + 6-Level Upgrade UI + Coins/Diamonds + Upgrade Celebration
 	_show_screen("GARAGE")
 	await _wait_frames(8)
 	_on_upgrade_pressed("wheels")
 	await _wait_frames(10)
 	_capture_png("02_garage_upgrade.png")
 
+	# 3. Race Gameplay (PBR Track + Real 3D Car + Rivals + HUD Speedometer + Roadside Props)
 	_start_race_now()
 	await _wait_frames(18)
 	race.trigger_nitro()
 	await _wait_frames(12)
 	_capture_png("03_race_gameplay.png")
 
+	# 4. Finish Celebration (Fireworks + Confetti + Result Screen)
 	race.force_finish_for_audit()
 	await _wait_frames(14)
 	_capture_png("04_finish_celebration.png")
