@@ -20,19 +20,19 @@ NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
 GEMINI_VISION_MODELS = (
     "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
     "gemini-2.5-flash",
+    "gemini-3.1-flash-lite-preview",
     "gemini-2.5-flash-lite",
     "gemini-2.5-pro",
     "gemma-3-27b-it",
 )
 
 GEMINI_AUDIO_MODELS = (
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-3-flash-preview",
     "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite-preview",
 )
 
 NVIDIA_VISION_MODELS = (
