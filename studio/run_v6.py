@@ -102,7 +102,7 @@ def run_f6_3_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
     """Verify F6-3: Stage 1 Real Research & Cleanroom Blueprint + Stage 2 Sculta/Budget/4-View/Audio + HF Checkpoints."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=True, use_llm=True)
-    s2 = run_stage2(game_id=game_id, blueprint_path=Path(s1["blueprint_path"]), out_dir=OUT_DIR, upload_hf=True)
+    s2 = run_stage2(game_id=game_id, genre=genre)
 
     ok = (
         s1.get("status") == "PASS"
@@ -122,13 +122,11 @@ def run_f6_3_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
 
 
 def run_f6_4_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
-    """Verify F6-4: Stage 1 + Stage 2 + Stage 3 Godot 4.8 gl_compatibility Xvfb boot + dsh self-healing."""
+    """Verify F6-4: Stage 3 Godot 4.8 gl_compatibility Xvfb boot + dsh self-healing (pulling Stage 1/2 from HF Vault)."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=False, use_llm=True)
-    s2 = run_stage2(game_id=game_id, blueprint_path=Path(s1["blueprint_path"]), out_dir=OUT_DIR, upload_hf=False)
     s3 = run_stage3(
         game_id=game_id,
-        blueprint_path=Path(s1["blueprint_path"]),
+        blueprint_path=OUT_DIR / "stage1" / game_id / "blueprint.json",
         stage2_dir=OUT_DIR / "stage2" / game_id,
         out_dir=OUT_DIR,
         upload_hf=True,
@@ -148,9 +146,7 @@ def run_f6_4_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
 def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any]:
     """Verify F6-5: Mobile Agent Tester + PulseAudio/FFmpeg Walkthrough + 9.0/10 QA + Signed APK + Security Gate."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=False, use_llm=True)
-    bp = Path(s1["blueprint_path"])
-    s2 = run_stage2(game_id=game_id, blueprint_path=bp, out_dir=OUT_DIR, upload_hf=False)
+    bp = OUT_DIR / "stage1" / game_id / "blueprint.json"
     s3 = run_stage3(
         game_id=game_id,
         blueprint_path=bp,
@@ -162,7 +158,7 @@ def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
     proj_dir = Path(s3["project_dir"])
     s4 = run_stage4(
         game_id=game_id,
-        blueprint_path=bp,
+        blueprint_path=proj_dir / "data" / "blueprint.json",
         proj_dir=proj_dir,
         out_dir=OUT_DIR,
         duration_s=20,
@@ -171,7 +167,7 @@ def run_f6_5_verify(game_id: str, genre: str, ref_package: str) -> dict[str, Any
     )
     s5 = run_stage5(
         game_id=game_id,
-        blueprint_path=bp,
+        blueprint_path=proj_dir / "data" / "blueprint.json",
         proj_dir=proj_dir,
         stage4_dir=OUT_DIR / "stage4" / game_id,
         out_dir=OUT_DIR,
@@ -196,7 +192,7 @@ def run_all_end_to_end(game_id: str, genre: str, ref_package: str) -> dict[str, 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     s1 = run_stage1(game_id=game_id, genre=genre, out_dir=OUT_DIR, ref_package=ref_package, upload_hf=True, use_llm=True)
     bp = Path(s1["blueprint_path"])
-    s2 = run_stage2(game_id=game_id, blueprint_path=bp, out_dir=OUT_DIR, upload_hf=True)
+    s2 = run_stage2(game_id=game_id, genre=genre)
     s3 = run_stage3(
         game_id=game_id,
         blueprint_path=bp,
@@ -295,7 +291,6 @@ def main() -> int:
         return 0 if rep_a.get("status") == "PASS" else 1
 
     if args.stage == "stage2":
-        # Smart HF Resume: reuse verified Part A reference_video_study.json if already on HF Vault
         import tempfile as _tf
         from studio.hf_vault import HFVaultV6 as _HFV6
         part_a_cached = False
@@ -323,26 +318,23 @@ def main() -> int:
         return 0 if rep_b.get("status") == "PASS" else 1
 
     if args.stage == "stage3":
+        # Strictly run Stage 3 ONLY: pull Stage 1, Stage 1 Video Study & Stage 2 directly from HF Vault without touching Stage 1/2
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
         s2_dir = OUT_DIR / "stage2" / args.game_id
-        if not bp.is_file():
-            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, ref_package=args.ref_package, upload_hf=True, use_llm=True)
-            bp = Path(s1["blueprint_path"])
-        if not s2_dir.is_dir():
-            run_stage2(args.game_id, bp, OUT_DIR, upload_hf=True)
-        rep = run_stage3(args.game_id, bp, s2_dir, OUT_DIR, upload_hf=True, run_godot=True)
-        print(json.dumps(rep, indent=2))
+        rep = run_stage3(
+            game_id=args.game_id,
+            blueprint_path=bp,
+            stage2_dir=s2_dir,
+            out_dir=OUT_DIR,
+            upload_hf=True,
+            run_godot=True,
+        )
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "stage4":
         bp = OUT_DIR / "stage1" / args.game_id / "blueprint.json"
         proj_dir = OUT_DIR / "stage3" / args.game_id / "godot_project"
-        if not bp.is_file() or not proj_dir.is_dir():
-            s1 = run_stage1(args.game_id, args.genre, OUT_DIR, ref_package=args.ref_package, upload_hf=False, use_llm=True)
-            bp = Path(s1["blueprint_path"])
-            run_stage2(args.game_id, bp, OUT_DIR, upload_hf=False)
-            s3 = run_stage3(args.game_id, bp, OUT_DIR / "stage2" / args.game_id, OUT_DIR, upload_hf=False, run_godot=True)
-            proj_dir = Path(s3["project_dir"])
         rep = run_stage4(args.game_id, bp, proj_dir, OUT_DIR, duration_s=240, upload_hf=True)
         print(json.dumps(rep, indent=2))
         return 0 if rep["status"] == "PASS" else 1
