@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -133,6 +134,8 @@ class AgentToolBelt:
             raise PermissionError(f"Path escapes sandboxed project root: {rel_path}")
         return target
 
+    # ── 1. Filesystem Tools ──────────────────────────────────────────────────
+
     def list_files(self, rel_dir: str = ".", max_entries: int = 200) -> dict[str, Any]:
         base = self._safe_path(rel_dir)
         if not base.is_dir():
@@ -178,6 +181,11 @@ class AgentToolBelt:
                     "ok": False,
                     "error": "REJECTED: BoxMesh is forbidden in GDScript. Load real .glb models from res://assets/models/.",
                 }
+            if "queue_free(" in code_only:
+                return {
+                    "ok": False,
+                    "error": "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead.",
+                }
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return {
@@ -191,8 +199,11 @@ class AgentToolBelt:
         target = self._safe_path(rel_path)
         if not target.is_file():
             return {"ok": False, "error": f"File not found for patch: {rel_path}"}
-        if target.suffix.lower() == ".gd" and "BoxMesh" in new_text:
-            return {"ok": False, "error": "REJECTED: BoxMesh is forbidden in GDScript."}
+        if target.suffix.lower() == ".gd":
+            if "BoxMesh" in new_text:
+                return {"ok": False, "error": "REJECTED: BoxMesh is forbidden in GDScript."}
+            if "queue_free(" in new_text:
+                return {"ok": False, "error": "REJECTED: queue_free() is forbidden (mobile GC lock). Use object pooling instead."}
         current = target.read_text(encoding="utf-8")
         if old_text not in current:
             return {
@@ -208,12 +219,16 @@ class AgentToolBelt:
             "lines": len(updated.splitlines()),
         }
 
+    # ── 2. 3D GLB Bounds Inspector ───────────────────────────────────────────
+
     def inspect_glb_bounds(self, rel_path: str) -> dict[str, Any]:
         target = self._safe_path(rel_path)
         if not target.is_file():
             return {"ok": False, "error": f"GLB file not found: {rel_path}"}
         meta = _parse_glb_metadata(target)
         return {"ok": "error" not in meta, "path": rel_path, **meta}
+
+    # ── 3. Godot MCP (`hi-godot/godot-ai`) + Project Inspector Bridge ────────
 
     def godot_mcp_inspect(self, action: str = "project_info", rel_path: str = "") -> dict[str, Any]:
         """Inspect Godot project structure, autoloads, scenes, and hi-godot/godot-ai MCP availability."""
@@ -256,6 +271,8 @@ class AgentToolBelt:
             }
 
         return {"ok": False, "error": f"Unknown godot_mcp_inspect action: {action}"}
+
+    # ── 4. Real Godot 4.8 Import, Smoke & 4-Screenshot Visual Audit ──────────
 
     def run_godot_import(self, timeout_s: int = 240) -> dict[str, Any]:
         godot_bin = shutil.which("godot")
@@ -317,13 +334,7 @@ class AgentToolBelt:
         else:
             cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--quit-after", str(max(30, int(frames)))]
 
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False, env=env)
-            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-            rc = proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            combined = str(exc.stdout or "") + "\n" + str(exc.stderr or "") + f"\nTIMEOUT after {timeout_s}s"
-            rc = -1
+        rc, combined = self._run_with_killpg(cmd, env, timeout_s)
 
         errors: list[str] = []
         telemetry: dict[str, Any] = {}
@@ -344,7 +355,31 @@ class AgentToolBelt:
             "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
 
-    def capture_visual_audit(self, timeout_s: int = 180) -> dict[str, Any]:
+    @staticmethod
+    def _run_with_killpg(cmd: list[str], env: dict[str, str], timeout_s: int) -> tuple[int, str]:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=timeout_s)
+            return proc.returncode, (out or "") + "\n" + (err or "")
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                proc.kill()
+            try:
+                out, err = proc.communicate(timeout=5)
+            except Exception:
+                out, err = "", ""
+            return -1, (out or "") + "\n" + (err or "") + f"\nTIMEOUT after {timeout_s}s"
+
+    def capture_visual_audit(self, timeout_s: int = 75) -> dict[str, Any]:
         godot_bin = shutil.which("godot")
         if not godot_bin:
             return {"ok": False, "all_valid": False, "errors": ["godot binary missing"], "files": {}}
@@ -370,13 +405,7 @@ class AgentToolBelt:
         else:
             cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--quit-after", "180"]
 
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False, env=env)
-            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-            rc = proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            combined = str(exc.stdout or "") + "\n" + str(exc.stderr or "") + f"\nTIMEOUT after {timeout_s}s"
-            rc = -1
+        rc, combined = self._run_with_killpg(cmd, env, timeout_s)
 
         errors: list[str] = []
         telemetry: dict[str, Any] = {}
@@ -409,6 +438,8 @@ class AgentToolBelt:
             "telemetry": telemetry,
             "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
+
+    # ── Tool Dispatcher & Schema for OpenAI/NIM/Gemini Tool Calling ──────────
 
     def get_openai_tool_schemas(self) -> list[dict[str, Any]]:
         return [

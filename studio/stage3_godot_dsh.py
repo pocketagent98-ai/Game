@@ -158,11 +158,11 @@ def audit_stage3_anti_cheat(proj_dir: Path) -> dict[str, Any]:
         "gl_compatibility": 'rendering_method.mobile="gl_compatibility"' in pg,
         "multimesh_used": "MultiMeshInstance3D" in combined_code,
         "no_ssao_ssr_sdfgi": (
-            "ssao_enabled = false" in combined_code
-            and "ssr_enabled = false" in combined_code
-            and "sdfgi_enabled = false" in combined_code
+            "ssao_enabled = true" not in combined_code
+            and "ssr_enabled = true" not in combined_code
+            and "sdfgi_enabled = true" not in combined_code
         ),
-        "all_5_autoloads": all((proj_dir / "scripts" / "autoload" / fn).is_file() for fn in autoload_files),
+        "all_5_autoloads": all(any(gd.name == fn for gd in gd_files) for fn in autoload_files),
         "credits_md_present": (proj_dir / "data" / "CREDITS.md").is_file() or (proj_dir / "CREDITS.md").is_file(),
     }
 

@@ -4,7 +4,7 @@ Wires:
 1. Real `dsh` (`@deepseek-ai/dsh` / `deepseek-harness-sdk`) binary verification (`dsh --version`),
    `$DSH_HOME/cordis.patch.yml` NVIDIA NIM provider configuration, and `dsh --profile headless` invocation.
 2. Thread-safe OpenAI-compatible NVIDIA NIM multi-turn tool-calling loop with strict >= 2.05s (30 RPM) lock
-   + Gemini (`gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`) native function-calling fallback
+   + Gemini (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-flash`) native function-calling fallback
    with exact `thoughtSignature` preservation and batched `functionResponse` parts.
 3. Complete structured transcript capture for `agent_transcript.json` with ZERO secret/token leaks.
 """
@@ -39,9 +39,9 @@ NIM_AGENT_MODELS = [
 ]
 
 GEMINI_AGENT_MODELS = [
-    "gemini-2.5-flash",
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
 ]
 
 
@@ -105,6 +105,7 @@ class DSHRunnerV7:
     _nim_lock = threading.Lock()
     _last_nim_ts: float = 0.0
     _dead_providers: set[str] = set()
+    _cooldown_until: dict[str, float] = {}
 
     def __init__(self, router: StudioRouterV6 | None = None) -> None:
         self.router = router or StudioRouterV6()
@@ -164,7 +165,6 @@ class DSHRunnerV7:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
         self._wait_nim_gap()
-        # Strip internal fields (e.g. gemini_parts) before sending to OpenAI-compatible NIM endpoint
         clean_msgs: list[dict[str, Any]] = []
         for m in messages:
             cm = {k: v for k, v in m.items() if k != "gemini_parts"}
@@ -244,7 +244,6 @@ class DSHRunnerV7:
                         contents.append({"role": "model", "parts": parts})
                 i += 1
             elif role == "tool":
-                # Batch all consecutive tool responses into a single Gemini user turn
                 fr_parts: list[dict[str, Any]] = []
                 while i < len(messages) and messages[i].get("role") == "tool":
                     tm = messages[i]
@@ -366,6 +365,8 @@ class DSHRunnerV7:
                 prov_key = f"{kind}:{model}"
                 if prov_key in DSHRunnerV7._dead_providers:
                     continue
+                if DSHRunnerV7._cooldown_until.get(prov_key, 0.0) > time.monotonic():
+                    continue
                 try:
                     if kind == "nim":
                         msg = self._call_nim_chat_tools(model, messages, tools)
@@ -383,8 +384,11 @@ class DSHRunnerV7:
                     logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
                     if exc.code in (404, 410):
                         DSHRunnerV7._dead_providers.add(prov_key)
-                    elif exc.code in (429, 500, 502, 503, 504):
-                        time.sleep(3.0)
+                    elif exc.code == 429:
+                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 60.0
+                    elif exc.code in (500, 502, 503, 504):
+                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 15.0
+                        time.sleep(1.5)
                 except Exception as exc:
                     last_err = f"{prov_key} {exc}"
                     logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)

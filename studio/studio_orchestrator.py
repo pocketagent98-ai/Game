@@ -124,12 +124,15 @@ class StudioOrchestratorV7:
             "system_prompt": combined,
         }
 
+    # ── Phase A: Autonomous Producer / Game Director Planning ────────────────
+
     def _run_phase_a_planning(
         self,
         tool_belt: AgentToolBelt,
         stage_dir: Path,
         blueprint: dict[str, Any],
     ) -> dict[str, Any]:
+        """Producer + Creative Director reads Stage 1/2 data and emits genre-agnostic `production_plan.json`."""
         genre = str(blueprint.get("genre", "action_3d"))
         title = str(blueprint.get("title", blueprint.get("game_id", "Untitled Game")))
 
@@ -154,9 +157,8 @@ class StudioOrchestratorV7:
             f"=== Verified Assets Count: {assets_listing.get('count', 0)} ===\n"
             f"Sample paths: {json.dumps(assets_listing.get('files', [])[:35])}\n\n"
             "Design a clean, modular 4-module production plan so our specialist agents build the entire game cleanly:\n"
-            "1. Module 1 (`system_architect`): `project.godot`, `export_presets.cfg`, all 5 autoloads "
-            "(`save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`) "
-            "wired to `res://data/stage2_master_bridge.json` and `res://assets/audio/`.\n"
+            "1. Module 1 (`system_architect`): `project.godot` (MUST set `window/size/viewport_width=1280`, `window/size/viewport_height=720`, `window/stretch/mode=\"canvas_items\"`, `window/stretch/aspect=\"expand\"`, `renderer/rendering_method=\"gl_compatibility\"`, `renderer/rendering_method.mobile=\"gl_compatibility\"`), `export_presets.cfg`, all 5 autoloads "
+            "(`save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`) PLUS a dedicated `AuditRunner` autoload (`scripts/autoloads/audit_runner.gd`) that automatically reads `SK_SCREENSHOT_AUDIT=1` & `SK_SCREENSHOT_DIR` on startup, switches cleanly through all 4 game states (Home, Upgrade/Garage, Active Gameplay, Result/Finish), saves exact 1280x720 PNGs (`01_home_showroom.png`, `02_garage_upgrade.png`, `03_race_gameplay.png`, `04_finish_celebration.png`), prints `SK_TELEMETRY_JSON:{...}`, and calls `get_tree().quit(0)`!\n"
             "2. Module 2 (`tech_vfx_artist`): 3D asset loader/assembler using real `.glb` bounds via `inspect_glb_bounds`, "
             "environment/world generator with PBR textures + HDRI + `MultiMeshInstance3D` + celebration VFX.\n"
             "3. Module 3 (`gameplay_engineer`): Core gameplay controller, physics/controls, AI/opponents, object pooling, "
@@ -200,11 +202,14 @@ class StudioOrchestratorV7:
         logger.info("[Phase A] Saved production_plan.json (%d modules, model=%s)", len(plan_raw["modules"]), model_used)
         return plan_raw
 
+    # ── Phase B: Specialist Execution + Godot Import/Smoke Gate ──────────────
+
     def _run_phase_b_execution(
         self,
         tool_belt: AgentToolBelt,
         plan: dict[str, Any],
     ) -> dict[str, Any]:
+        """Execute every planned module via CCGS Specialist + Tool Belt, then verify Godot import & smoke."""
         genre = str(plan.get("genre", "action_3d"))
         title = str(plan.get("game_title", "Untitled Game"))
         module_results: list[dict[str, Any]] = []
@@ -246,7 +251,7 @@ class StudioOrchestratorV7:
                 system_prompt=spec["system_prompt"],
                 task_prompt=task_prompt,
                 tool_belt=tool_belt,
-                max_turns=14,
+                max_turns=20,
                 prefer_nim=True,
             )
             module_results.append({
@@ -260,6 +265,7 @@ class StudioOrchestratorV7:
                 "turns": len(sess.get("turns", [])),
             })
 
+        # Post-build Godot 4.8 Headless Import + Smoke Test + Self-Healing Loop (0 errors)
         import_res = tool_belt.run_godot_import()
         smoke_res = tool_belt.run_godot_smoke(frames=120) if import_res.get("ok") else {
             "ok": False,
@@ -309,12 +315,15 @@ class StudioOrchestratorV7:
             "telemetry": smoke_res.get("telemetry", {}),
         }
 
+    # ── Phase C: Gemini Multimodal Visual Critic + Self-Healing Loop ─────────
+
     def _judge_4_screenshots_multimodal(
         self,
         screenshots_dir: Path,
         plan: dict[str, Any],
         round_idx: int,
     ) -> dict[str, Any]:
+        """Send all 4 rendered 1280x720 PNGs to Gemini Vision Critic (ZERO fake fallback score)."""
         api_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not api_key:
             return {
@@ -393,7 +402,7 @@ class StudioOrchestratorV7:
         parts.append({"text": prompt})
 
         last_err = ""
-        for model in ("gemini-2.5-flash", "gemini-2.5-pro"):
+        for model in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"):
             try:
                 url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                 payload = {
@@ -439,6 +448,7 @@ class StudioOrchestratorV7:
         plan: dict[str, Any],
         max_rounds: int = MAX_VISUAL_HEAL_ROUNDS,
     ) -> dict[str, Any]:
+        """Capture 4 PNGs -> Gemini Multimodal Vision Critic -> route bug tickets -> patch -> re-verify (up to 5 rounds)."""
         genre = str(plan.get("genre", "action_3d"))
         history: list[dict[str, Any]] = []
         last_audit: dict[str, Any] = {}
@@ -491,11 +501,15 @@ class StudioOrchestratorV7:
                     "Fix visual QA bug tickets in Godot 4.8: " + "; ".join(str(t.get("issue", "")) for t in spec_tickets[:3]),
                     genre,
                 )
+                proj_info = tool_belt.godot_mcp_inspect("project_info")
                 fix_prompt = (
                     f"Visual QA Round {rnd} scored {score}/10 (target >= {VISUAL_QA_TARGET_SCORE}, 0 critical bugs).\n"
+                    f"Current project info: main_scene={proj_info.get('main_scene')} | autoloads={json.dumps(proj_info.get('autoloads', {}))}\n"
+                    f"Godot capture log tail:\n{last_audit.get('log_tail', '')[-900:]}\n\n"
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
-                    "Read the target files with `read_file`, apply surgical fixes with `patch_file` or `write_file` "
-                    "(use `inspect_glb_bounds` if geometry alignment is involved; ZERO BoxMesh), then run `run_godot_smoke` to verify 0 errors."
+                    "Read the existing files (`project.godot`, autoloads, main scene) with `read_file`, apply surgical fixes with `patch_file` or `write_file` "
+                    "(if screenshots are missing, ensure `AuditRunner` autoload in `project.godot` saves all 4 1280x720 PNGs into `OS.get_environment(\"SK_SCREENSHOT_DIR\")` when `SK_SCREENSHOT_AUDIT=1` and calls `get_tree().quit(0)`; ZERO BoxMesh, ZERO queue_free()), "
+                    "then call `run_godot_smoke` to verify 0 errors."
                 )
                 self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
@@ -522,6 +536,8 @@ class StudioOrchestratorV7:
             "history": history,
         }
 
+    # ── Top-Level Autonomous Build Entrypoint ────────────────────────────────
+
     def run(
         self,
         *,
@@ -531,6 +547,7 @@ class StudioOrchestratorV7:
         blueprint: dict[str, Any],
         max_visual_rounds: int = MAX_VISUAL_HEAL_ROUNDS,
     ) -> dict[str, Any]:
+        """Run complete autonomous Phase A -> Phase B -> Phase C game creation & self-healing."""
         tool_belt = AgentToolBelt(proj_dir, screenshots_dir)
 
         plan = self._run_phase_a_planning(tool_belt, stage_dir, blueprint)
