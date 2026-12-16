@@ -1,10 +1,12 @@
-"""SK Game Studio v7.0 — `dsh` (DeepSeek Harness) & Multi-Provider Agent Runner (`studio/dsh_runner.py`).
+"""SK Game Studio v7.0 — Real DeepSeek Harness (`dsh`) & Multi-Turn Tool-Calling Runner (`studio/dsh_runner.py`).
 
-Uses real `dsh` CLI when available or executes structured multi-turn tool-calling loops
-backed by NVIDIA NIM (30 RPM hard-cap, live catalog discovery with broad coding/chat
-matching & non-embedded fallback selection, instant skip on non-tool HTTP 400/403/422)
-and Gemini API (reserved primarily for Vision Critic / decision routing to protect free quota).
-Zero hardcoded game GDScript/scene code lives in this module.
+Wires:
+1. Real `dsh` (`@deepseek-ai/dsh` / `deepseek-harness-sdk`) binary verification (`dsh --version`),
+   `$DSH_HOME/cordis.patch.yml` NVIDIA NIM provider configuration, and `dsh --profile headless` invocation.
+2. Thread-safe OpenAI-compatible NVIDIA NIM multi-turn tool-calling loop with strict >= 2.05s (30 RPM) lock
+   + Gemini (`gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`) native function-calling fallback
+   with exact `thoughtSignature` preservation and batched `functionResponse` parts.
+3. Complete structured transcript capture for `agent_transcript.json` with ZERO secret/token leaks.
 """
 
 from __future__ import annotations
@@ -12,149 +14,229 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from studio.agent_tools import AgentToolBelt
-from studio.router import GEMINI_API_BASE, NIM_ENDPOINT, safe_extract_json
+from studio.router import GEMINI_API_BASE, NIM_ENDPOINT, NIM_MIN_GAP_SECONDS, StudioRouterV6
 
 logger = logging.getLogger("studio.dsh_runner")
 
-NIM_MIN_GAP_SECONDS = 2.05
+CACHE_ROOT = Path.home() / ".cache" / "sk_studio_v6"
+DSH_HOME_DIR = CACHE_ROOT / "dsh_home"
 
-# Curated broad NIM fallback list if live /v1/models discovery returns empty or fails
-FALLBACK_NIM_MODELS = [
+NIM_AGENT_MODELS = [
     "deepseek-ai/deepseek-v3.2",
-    "qwen/qwen3-coder-480b-a35b-instruct",
-    "meta/llama-3.3-70b-instruct",
-    "mistralai/mistral-large-2-instruct",
-    "qwen/qwen2.5-coder-32b-instruct",
+    "deepseek-ai/deepseek-r1",
+    "qwen/qwen3-235b-a22b",
 ]
 
-GEMINI_VISION_MODELS = [
-    "gemini-2.5-flash",
+GEMINI_AGENT_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
 ]
 
-TOOL_DECLARATIONS_TEXT = """
-Available sandbox tools (return valid JSON tool_calls to execute):
-1. list_files(path=".")
-2. read_file(path, max_chars=24000)
-3. write_file(path, content)
-4. write_files_batch(files=[{"path": "...", "content": "..."}])
-5. patch_file(path, old_text, new_text)
-6. inspect_glb(path)
-7. run_godot_import(timeout_s=90)
-8. run_godot_smoke(frames=120, width=1280, height=720, timeout_s=60)
-9. capture_visual_audit()
-"""
+
+def find_dsh_binary() -> str | None:
+    """Locate installed real `dsh` CLI binary."""
+    candidates = [
+        CACHE_ROOT / "bin" / "dsh",
+        CACHE_ROOT / "dsh" / "node_modules" / ".bin" / "dsh",
+        Path.home() / ".local" / "bin" / "dsh",
+    ]
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    return shutil.which("dsh")
 
 
-class DshAgentRunner:
-    """Executes specialist CCGS agents with `dsh` / NIM / Gemini tool-calling loops."""
+def ensure_dsh_provider_config(dsh_home: Path | None = None) -> Path:
+    """Write `$DSH_HOME/cordis.patch.yml` configuring OpenAI-compatible NVIDIA NIM (uses env var only, never writes raw key)."""
+    home = dsh_home or DSH_HOME_DIR
+    home.mkdir(parents=True, exist_ok=True)
+    patch_path = home / "cordis.patch.yml"
+    yaml_content = (
+        "- id: llm-pi-ai\n"
+        "  config:\n"
+        "    providers:\n"
+        "      nvidia-nim:\n"
+        "        apiKeyEnv: NVIDIA_API_KEY\n"
+        "        api: openai-completions\n"
+        "        baseURL: https://integrate.api.nvidia.com/v1\n"
+        "        models:\n"
+        "          - id: deepseek-ai/deepseek-v3.1\n"
+        "            name: DeepSeek V3.1 (NVIDIA NIM)\n"
+        "          - id: meta/llama-3.3-70b-instruct\n"
+        "            name: Llama 3.3 70B Instruct (NVIDIA NIM)\n"
+    )
+    patch_path.write_text(yaml_content, encoding="utf-8")
+    return patch_path
+
+
+def get_dsh_version() -> dict[str, Any]:
+    """Check real `dsh` CLI presence and return `dsh --version` output."""
+    dsh_bin = find_dsh_binary()
+    if not dsh_bin:
+        return {"installed": False, "binary": "", "version": "missing"}
+    try:
+        proc = subprocess.run([dsh_bin, "--version"], capture_output=True, text=True, timeout=20, check=False)
+        out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip().splitlines()
+        ver = out[0][:120] if out else f"rc={proc.returncode}"
+        return {"installed": proc.returncode == 0, "binary": dsh_bin, "version": ver}
+    except Exception as exc:
+        return {"installed": False, "binary": dsh_bin, "version": f"error: {exc}"}
+
+
+def _ts_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class DSHRunnerV7:
+    """Executes CCGS specialist tasks via real `dsh` CLI and/or NVIDIA NIM + Gemini multi-turn tool loops."""
 
     _nim_lock = threading.Lock()
     _last_nim_ts: float = 0.0
+    _gemini_lock = threading.Lock()
+    _last_gemini_ts: float = 0.0
+    _dead_providers: set[str] = set()
+    _cooldown_until: dict[str, float] = {}
     _discovered_nim_models: list[str] | None = None
-    _bad_tool_models: set[str] = set()
 
-    def __init__(self, tool_belt: AgentToolBelt) -> None:
-        self.tools = tool_belt
+    def __init__(self, router: StudioRouterV6 | None = None) -> None:
+        self.router = router or StudioRouterV6()
         self.nvidia_api_key = os.environ.get("NVIDIA_API_KEY", "").strip()
         self.gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        self.dsh_bin = shutil.which("dsh")
+        self.dsh_patch_path = ensure_dsh_provider_config()
+        self.transcript: list[dict[str, Any]] = []
 
-    def _pace_nim(self) -> None:
+    def _wait_nim_gap(self) -> None:
         with self._nim_lock:
             now = time.monotonic()
-            gap = now - DshAgentRunner._last_nim_ts
-            if gap < NIM_MIN_GAP_SECONDS:
-                time.sleep(NIM_MIN_GAP_SECONDS - gap)
-            DshAgentRunner._last_nim_ts = time.monotonic()
+            elapsed = now - DSHRunnerV7._last_nim_ts
+            if elapsed < NIM_MIN_GAP_SECONDS:
+                time.sleep(NIM_MIN_GAP_SECONDS - elapsed)
+            DSHRunnerV7._last_nim_ts = time.monotonic()
 
-    def discover_nim_models(self) -> list[str]:
-        """Discover all models from NIM /v1/models, log count, and rank coding/chat models."""
-        if DshAgentRunner._discovered_nim_models is not None:
-            return list(DshAgentRunner._discovered_nim_models)
+    def _wait_gemini_gap(self) -> None:
+        with self._gemini_lock:
+            now = time.monotonic()
+            elapsed = now - DSHRunnerV7._last_gemini_ts
+            if elapsed < 2.2:
+                time.sleep(2.2 - elapsed)
+            DSHRunnerV7._last_gemini_ts = time.monotonic()
 
-        catalog_ids: list[str] = []
-        if self.nvidia_api_key:
-            try:
-                req = urlrequest.Request(
-                    "https://integrate.api.nvidia.com/v1/models",
-                    headers={"Authorization": f"Bearer {self.nvidia_api_key}"},
-                    method="GET",
-                )
-                with urlrequest.urlopen(req, timeout=20) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                data = body.get("data") if isinstance(body, dict) else []
-                if isinstance(data, list):
-                    for item in data:
-                        if isinstance(item, dict) and item.get("id"):
-                            catalog_ids.append(str(item["id"]).strip())
-            except Exception as exc:
-                logger.warning("NIM model discovery failed (%s); using curated fallback list", str(exc)[:140])
+    def _get_live_nim_models(self) -> list[str]:
+        if DSHRunnerV7._discovered_nim_models is not None:
+            return DSHRunnerV7._discovered_nim_models
+        if not self.nvidia_api_key:
+            DSHRunnerV7._discovered_nim_models = []
+            return []
+        try:
+            req = urlrequest.Request(
+                "https://integrate.api.nvidia.com/v1/models",
+                headers={"Authorization": f"Bearer {self.nvidia_api_key}"},
+                method="GET",
+            )
+            with urlrequest.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            all_ids = [str(x.get("id", "")) for x in (data.get("data") or []) if isinstance(x, dict)]
+            logger.info("[dsh_runner] NIM full catalog (%d): %s", len(all_ids), all_ids)
+            picks: list[str] = []
+            skip_words = (
+                "embed", "rerank", "guard", "reward", "parse", "ocr", "vision", "clip",
+                "flux", "sdxl", "audio", "whisper", "retriever", "bge", "e5", "nv-embed",
+                "streampetr", "cosmos", "vila", "deplot", "paligemma", "tts", "asr",
+                "riva", "parakeet", "canary", "diffusion", "stable-", "sd3",
+            )
+            priority_kws = (
+                "deepseek-v3", "deepseek", "qwen3-coder", "qwen3", "qwen2.5-coder", "qwen",
+                "kimi", "glm", "minimax", "llama-4", "llama-3.3", "llama-3.1", "llama",
+                "nemotron", "mistral", "gemma", "gpt-oss", "phi", "granite", "step", "command",
+            )
+            for kw in priority_kws:
+                for mid in all_ids:
+                    low = mid.lower()
+                    if kw in low and not any(sw in low for sw in skip_words) and mid not in picks:
+                        picks.append(mid)
+                        break
+            if len(picks) < 5:
+                for mid in all_ids:
+                    low = mid.lower()
+                    if not any(sw in low for sw in skip_words) and mid not in picks:
+                        picks.append(mid)
+                    if len(picks) >= 6:
+                        break
+            DSHRunnerV7._discovered_nim_models = picks[:6]
+            logger.info("[dsh_runner] Discovered live NIM models (%d total catalog): %s", len(all_ids), DSHRunnerV7._discovered_nim_models)
+        except Exception as exc:
+            logger.warning("[dsh_runner] NIM model discovery skipped: %s", exc)
+            DSHRunnerV7._discovered_nim_models = []
+        return DSHRunnerV7._discovered_nim_models
 
-        logger.info("NIM catalog models discovered: %d", len(catalog_ids))
+    def run_dsh_headless_probe(self, prompt: str, cwd: Path, timeout_s: int = 60) -> dict[str, Any]:
+        """Run a real one-shot `dsh --profile headless` invocation in `cwd` (respecting NIM rate lock)."""
+        dsh_bin = find_dsh_binary()
+        if not dsh_bin:
+            return {"ok": False, "engine": "dsh_cli", "error": "dsh binary not found"}
+        self._wait_nim_gap()
+        env = os.environ.copy()
+        env["DSH_HOME"] = str(DSH_HOME_DIR)
+        env["DSH_TELEMETRY_DISABLED"] = "1"
+        env["DSH_PERMISSION_MODE"] = "danger-full-access"
+        try:
+            proc = subprocess.run(
+                [dsh_bin, "--profile", "headless", prompt],
+                cwd=str(cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            return {
+                "ok": proc.returncode == 0 and bool(out),
+                "engine": "dsh_cli",
+                "returncode": proc.returncode,
+                "stdout": out[:1500],
+                "stderr": err[:600],
+            }
+        except Exception as exc:
+            return {"ok": False, "engine": "dsh_cli", "error": str(exc)[:300]}
 
-        if not catalog_ids:
-            ranked = list(FALLBACK_NIM_MODELS)
-        else:
-            preferred_kw = ("deepseek", "coder", "qwen", "llama", "mistral", "nemotron", "gemma", "instruct", "chat")
-            exclude_kw = ("embed", "rerank", "guard", "safety", "audio", "whisper", "tts", "clip", "sdxl", "flux")
-            matched: list[str] = []
-            others: list[str] = []
-            for mid in catalog_ids:
-                low = mid.lower()
-                if any(ex in low for ex in exclude_kw):
-                    continue
-                if any(kw in low for kw in preferred_kw):
-                    matched.append(mid)
-                else:
-                    others.append(mid)
-            # Prioritize deepseek / coder / qwen / llama first
-            priority_order = ("deepseek", "coder", "qwen3", "qwen2.5", "qwen", "llama-3.3", "llama", "mistral")
-
-            def _prio(m: str) -> tuple[int, str]:
-                ml = m.lower()
-                for idx, tok in enumerate(priority_order):
-                    if tok in ml:
-                        return (idx, m)
-                return (len(priority_order), m)
-
-            matched.sort(key=_prio)
-            ranked = matched + others[:12]
-
-        for fb in FALLBACK_NIM_MODELS:
-            if fb not in ranked:
-                ranked.append(fb)
-
-        DshAgentRunner._discovered_nim_models = ranked
-        return list(ranked)
-
-    def _call_nim_chat(
+    def _call_nim_chat_tools(
         self,
         model: str,
-        messages: list[dict[str, str]],
-        *,
-        max_tokens: int = 4096,
-        temperature: float = 0.2,
-        timeout_s: float = 75.0,
-    ) -> str:
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 8192,
+        timeout_s: float = 120.0,
+    ) -> dict[str, Any]:
         if not self.nvidia_api_key:
-            raise RuntimeError("NVIDIA_API_KEY missing")
-        self._pace_nim()
-        payload = {
+            raise RuntimeError("NVIDIA_API_KEY not configured")
+        self._wait_nim_gap()
+        # Strip internal fields (e.g. gemini_parts) before sending to OpenAI-compatible NIM endpoint
+        clean_msgs: list[dict[str, Any]] = []
+        for m in messages:
+            cm = {k: v for k, v in m.items() if k not in ("gemini_parts", "gemini_model")}
+            clean_msgs.append(cm)
+        payload: dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": clean_msgs,
+            "tools": tools,
+            "tool_choice": "auto",
             "max_tokens": max_tokens,
-            "temperature": temperature,
+            "temperature": 0.18,
         }
         req = urlrequest.Request(
             NIM_ENDPOINT,
@@ -169,44 +251,94 @@ class DshAgentRunner:
             body = json.loads(resp.read().decode("utf-8"))
         choices = body.get("choices") or []
         if not choices:
-            raise RuntimeError(f"NIM {model} returned empty choices")
-        msg = choices[0].get("message") or {}
-        content = (msg.get("content") or msg.get("reasoning_content") or "").strip()
-        if not content:
-            raise RuntimeError(f"NIM {model} returned empty content")
-        return content
+            raise RuntimeError(f"NIM {model} returned no choices")
+        return choices[0].get("message") or {}
 
-    def _call_gemini_chat(
+    def _call_gemini_tool_turn(
         self,
         model: str,
-        prompt: str,
-        *,
-        system_instruction: str = "",
-        image_paths: list[str] | None = None,
-        max_tokens: int = 4096,
-        temperature: float = 0.2,
-        timeout_s: float = 75.0,
-    ) -> str:
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 8192,
+        timeout_s: float = 120.0,
+    ) -> dict[str, Any]:
+        """Convert OpenAI-style messages+tools into Gemini function-calling REST payload."""
         if not self.gemini_api_key:
-            raise RuntimeError("GEMINI_API_KEY missing")
-        parts: list[dict[str, Any]] = [{"text": prompt}]
-        if image_paths:
-            import base64
-            from pathlib import Path
+            raise RuntimeError("GEMINI_API_KEY not configured")
+        self._wait_gemini_gap()
 
-            for ip in image_paths[:4]:
-                p = Path(ip)
-                if p.is_file():
-                    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-                    parts.append({"inline_data": {"mime_type": "image/png", "data": b64}})
+        func_decls = []
+        for t in tools:
+            fn = t.get("function") or {}
+            func_decls.append({
+                "name": fn.get("name"),
+                "description": fn.get("description", ""),
+                "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
+            })
+
+        contents: list[dict[str, Any]] = []
+        i = 0
+        while i < len(messages):
+            m = messages[i]
+            role = m.get("role")
+            if role == "system":
+                i += 1
+                continue
+            if role == "user":
+                contents.append({"role": "user", "parts": [{"text": str(m.get("content", ""))}]})
+                i += 1
+            elif role == "assistant":
+                if m.get("gemini_parts") and m.get("gemini_model") == model:
+                    contents.append({"role": "model", "parts": m["gemini_parts"]})
+                else:
+                    parts: list[dict[str, Any]] = []
+                    if m.get("content"):
+                        parts.append({"text": str(m["content"])})
+                    for tc in m.get("tool_calls") or []:
+                        fn = tc.get("function") or {}
+                        try:
+                            args_obj = json.loads(fn.get("arguments") or "{}")
+                        except Exception:
+                            args_obj = {}
+                        parts.append({
+                            "functionCall": {"name": fn.get("name"), "args": args_obj},
+                            "thoughtSignature": "skip_thought_signature_validator",
+                        })
+                    if parts:
+                        contents.append({"role": "model", "parts": parts})
+                i += 1
+            elif role == "tool":
+                # Batch all consecutive tool responses into a single Gemini user turn
+                fr_parts: list[dict[str, Any]] = []
+                while i < len(messages) and messages[i].get("role") == "tool":
+                    tm = messages[i]
+                    try:
+                        resp_obj = json.loads(str(tm.get("content") or "{}"))
+                    except Exception:
+                        resp_obj = {"result": str(tm.get("content") or "")}
+                    if not isinstance(resp_obj, dict):
+                        resp_obj = {"result": resp_obj}
+                    fr_parts.append({
+                        "functionResponse": {
+                            "name": str(tm.get("name", "tool")),
+                            "response": resp_obj,
+                        }
+                    })
+                    i += 1
+                if fr_parts:
+                    contents.append({"role": "user", "parts": fr_parts})
+            else:
+                i += 1
 
         url = f"{GEMINI_API_BASE}/{model}:generateContent?key={self.gemini_api_key}"
         payload: dict[str, Any] = {
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+            "contents": contents,
+            "tools": [{"functionDeclarations": func_decls}],
+            "generationConfig": {"temperature": 0.18, "maxOutputTokens": max_tokens},
         }
-        if system_instruction:
-            payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        if system_prompt:
+            payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
         req = urlrequest.Request(
             url,
@@ -216,230 +348,241 @@ class DshAgentRunner:
         )
         with urlrequest.urlopen(req, timeout=timeout_s) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        candidates = body.get("candidates") or []
-        if not candidates:
+        cands = body.get("candidates") or []
+        if not cands:
             raise RuntimeError(f"Gemini {model} returned no candidates")
-        cparts = (candidates[0].get("content") or {}).get("parts") or []
-        out_txt = "".join(str(p.get("text", "")) for p in cparts if isinstance(p, dict) and p.get("text")).strip()
-        if not out_txt:
-            raise RuntimeError(f"Gemini {model} returned empty text")
-        return out_txt
+        resp_parts = cands[0].get("content", {}).get("parts") or []
 
-    def _parse_tool_calls(self, raw_text: str) -> list[dict[str, Any]]:
-        """Extract `tool_calls` array from JSON or markdown blocks safely."""
-        try:
-            obj = safe_extract_json(raw_text)
-        except Exception:
-            return []
-        if isinstance(obj, dict):
-            tcs = obj.get("tool_calls") or obj.get("calls") or obj.get("actions")
-            if isinstance(tcs, list):
-                return [c for c in tcs if isinstance(c, dict)]
-            if "tool" in obj or "name" in obj or "function" in obj:
-                return [obj]
-        elif isinstance(obj, list):
-            return [c for c in obj if isinstance(c, dict)]
-        return []
-
-    def probe_dsh_and_providers(self) -> dict[str, Any]:
-        """Verify `dsh` CLI presence, NIM catalog discovery, and Gemini availability."""
-        nim_models = self.discover_nim_models()
-        dsh_info: dict[str, Any] = {"available": bool(self.dsh_bin), "path": self.dsh_bin or ""}
-        if self.dsh_bin:
-            try:
-                p = subprocess.run([self.dsh_bin, "--version"], capture_output=True, text=True, timeout=15, check=False)
-                dsh_info["version_output"] = ((p.stdout or "") + " " + (p.stderr or "")).strip()[:160]
-            except Exception as exc:
-                dsh_info["version_error"] = str(exc)[:120]
-
+        text_chunks: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for idx, p in enumerate(resp_parts):
+            if not isinstance(p, dict):
+                continue
+            if p.get("thought"):
+                continue
+            if "text" in p and p["text"]:
+                text_chunks.append(str(p["text"]))
+            if "functionCall" in p:
+                fc = p["functionCall"]
+                tool_calls.append({
+                    "id": f"gem_tc_{idx}_{int(time.time() * 1000)}",
+                    "type": "function",
+                    "function": {
+                        "name": fc.get("name", ""),
+                        "arguments": json.dumps(fc.get("args") or {}),
+                    },
+                })
         return {
-            "dsh": dsh_info,
-            "nim_configured": bool(self.nvidia_api_key),
-            "nim_models_count": len(nim_models),
-            "nim_top_models": nim_models[:6],
-            "gemini_configured": bool(self.gemini_api_key),
-            "gemini_vision_models": GEMINI_VISION_MODELS,
+            "role": "assistant",
+            "content": "\n".join(text_chunks).strip(),
+            "tool_calls": tool_calls,
+            "gemini_parts": resp_parts,
+            "gemini_model": model,
         }
 
-    def run_agent_task(
+    def run_agent_session(
         self,
         *,
-        role_name: str,
+        session_name: str,
+        specialist_label: str,
         system_prompt: str,
         task_prompt: str,
-        max_turns: int = 8,
-        allow_gemini_fallback: bool = False,
-        image_paths: list[str] | None = None,
+        tool_belt: AgentToolBelt,
+        max_turns: int = 16,
+        prefer_nim: bool = True,
     ) -> dict[str, Any]:
-        """Run a specialist agent in a multi-turn tool loop until completion or `max_turns`."""
-        transcript: list[dict[str, Any]] = []
-        final_text = ""
-        model_used = "none"
-
-        # Vision tasks with images use Gemini Vision directly
-        if image_paths:
-            for gmodel in GEMINI_VISION_MODELS:
-                try:
-                    out = self._call_gemini_chat(
-                        gmodel,
-                        task_prompt,
-                        system_instruction=system_prompt[:6000],
-                        image_paths=image_paths,
-                        max_tokens=2048,
-                        temperature=0.15,
-                    )
-                    return {
-                        "ok": True,
-                        "role": role_name,
-                        "model_used": f"gemini:{gmodel}",
-                        "turns_used": 1,
-                        "tool_calls_count": 0,
-                        "final_response": out,
-                        "transcript": [{"turn": 1, "provider": f"gemini:{gmodel}", "reply_preview": out[:400]}],
-                    }
-                except Exception as exc:
-                    logger.warning("Vision critic %s failed: %s", gmodel, str(exc)[:140])
-            return {
-                "ok": False,
-                "role": role_name,
-                "model_used": "gemini_vision_failed",
-                "turns_used": 1,
-                "tool_calls_count": 0,
-                "final_response": "",
-                "transcript": [],
-            }
-
-        nim_candidates = [m for m in self.discover_nim_models() if m not in DshAgentRunner._bad_tool_models]
-        if not nim_candidates:
-            nim_candidates = list(FALLBACK_NIM_MODELS)
-
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    f"{system_prompt[:5500]}\n\n"
-                    "You are operating inside SK Game Studio v7.0 (`dsh` agent harness).\n"
-                    "Respond ONLY with JSON containing `tool_calls` (list of {\"tool\": \"...\", \"args\": {...}}) "
-                    "and optional `done`: true + `summary`: \"...\" when your task is complete.\n"
-                    f"{TOOL_DECLARATIONS_TEXT}"
-                ),
-            },
+        """Run an autonomous multi-turn specialist session using the Tool Belt until DONE or max_turns."""
+        tools = tool_belt.get_openai_tool_schemas()
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": task_prompt},
         ]
 
-        total_tool_calls = 0
-        active_nim_idx = 0
-
-        for turn in range(1, max_turns + 1):
-            reply = ""
-            chosen_provider = ""
-
-            while active_nim_idx < len(nim_candidates):
-                cand = nim_candidates[active_nim_idx]
-                if cand in DshAgentRunner._bad_tool_models:
-                    active_nim_idx += 1
-                    continue
-                try:
-                    reply = self._call_nim_chat(cand, messages, max_tokens=4096, temperature=0.2)
-                    chosen_provider = f"nim:{cand}"
-                    model_used = chosen_provider
-                    break
-                except urlerror.HTTPError as exc:
-                    code = exc.code
-                    err_body = ""
-                    try:
-                        err_body = exc.read().decode("utf-8", errors="ignore")[:180]
-                    except Exception:
-                        pass
-                    if code in (400, 403, 404, 422):
-                        logger.info("NIM model %s returned HTTP %d (%s); switching immediately", cand, code, err_body)
-                        DshAgentRunner._bad_tool_models.add(cand)
-                        active_nim_idx += 1
-                        continue
-                    if code == 429:
-                        logger.warning("NIM model %s hit HTTP 429; cooling 8s then switching", cand)
-                        time.sleep(8.0)
-                        active_nim_idx += 1
-                        continue
-                    logger.warning("NIM model %s HTTP %d: %s", cand, code, err_body)
-                    active_nim_idx += 1
-                except Exception as exc:
-                    logger.warning("NIM model %s error: %s", cand, str(exc)[:140])
-                    active_nim_idx += 1
-
-            if not reply and allow_gemini_fallback and self.gemini_api_key:
-                for gmodel in ("gemini-2.5-flash-lite", "gemini-2.5-flash"):
-                    try:
-                        reply = self._call_gemini_chat(
-                            gmodel,
-                            "\n\n".join(f"[{m['role'].upper()}]: {m['content'][:6000]}" for m in messages[-4:]),
-                            system_instruction="Return valid JSON with `tool_calls` and `done`.",
-                            max_tokens=4096,
-                            temperature=0.2,
-                        )
-                        chosen_provider = f"gemini:{gmodel}"
-                        model_used = chosen_provider
-                        break
-                    except Exception as exc:
-                        logger.warning("Gemini fallback %s failed: %s", gmodel, str(exc)[:140])
-
-            if not reply:
-                transcript.append({"turn": turn, "error": "All models exhausted or rate-limited"})
-                break
-
-            final_text = reply
-            calls = self._parse_tool_calls(reply)
-            done_flag = False
-            try:
-                parsed_obj = safe_extract_json(reply)
-                if isinstance(parsed_obj, dict) and bool(parsed_obj.get("done")):
-                    done_flag = True
-                    if parsed_obj.get("summary"):
-                        final_text = str(parsed_obj["summary"])
-            except Exception:
-                pass
-
-            if not calls:
-                transcript.append({"turn": turn, "provider": chosen_provider, "done": True, "reply_preview": reply[:350]})
-                break
-
-            messages.append({"role": "assistant", "content": reply[:8000]})
-            tool_results: list[dict[str, Any]] = []
-            for tc in calls[:8]:
-                tname = str(tc.get("tool") or tc.get("name") or tc.get("function") or "")
-                targs = tc.get("args") or tc.get("arguments") or tc.get("parameters") or {}
-                if not isinstance(targs, dict):
-                    targs = {}
-                res = self.tools.execute_tool(tname, targs)
-                total_tool_calls += 1
-                compact_res = dict(res)
-                if "content" in compact_res and isinstance(compact_res["content"], str) and len(compact_res["content"]) > 600:
-                    compact_res["content"] = compact_res["content"][:600] + "...(truncated)"
-                tool_results.append({"tool": tname, "result": compact_res})
-
-            transcript.append(
-                {
-                    "turn": turn,
-                    "provider": chosen_provider,
-                    "tool_calls": [r["tool"] for r in tool_results],
-                    "done": done_flag,
-                }
-            )
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "TOOL_RESULTS:\n" + json.dumps(tool_results, ensure_ascii=False)[:9000],
-                }
-            )
-            if done_flag:
-                break
-
-        return {
-            "ok": bool(final_text),
-            "role": role_name,
-            "model_used": model_used,
-            "turns_used": len(transcript),
-            "tool_calls_count": total_tool_calls,
-            "final_response": final_text,
-            "transcript": transcript,
+        session_log: dict[str, Any] = {
+            "session_name": session_name,
+            "specialist": specialist_label,
+            "started_at": _ts_now(),
+            "turns": [],
+            "files_written": [],
+            "models_used": [],
+            "status": "RUNNING",
         }
+
+        live_nim = self._get_live_nim_models()
+        providers: list[tuple[str, str]] = []
+        if prefer_nim and live_nim:
+            providers.extend(("nim", m) for m in live_nim)
+        if self.gemini_api_key:
+            providers.extend(("gemini", m) for m in GEMINI_AGENT_MODELS)
+        if not prefer_nim and live_nim:
+            providers.extend(("nim", m) for m in live_nim)
+
+        if not providers:
+            session_log["status"] = "FAIL"
+            session_log["error"] = "Neither NVIDIA_API_KEY nor GEMINI_API_KEY is configured."
+            self.transcript.append(session_log)
+            return session_log
+
+        final_text = ""
+        for turn_idx in range(1, max_turns + 1):
+            msg: dict[str, Any] | None = None
+            model_used = ""
+            last_err = ""
+
+            for _attempt in range(3):
+                now_mono = time.monotonic()
+                alive = [(k, m) for (k, m) in providers if f"{k}:{m}" not in DSHRunnerV7._dead_providers]
+                if not alive:
+                    break
+                ready = [(k, m) for (k, m) in alive if DSHRunnerV7._cooldown_until.get(f"{k}:{m}", 0.0) <= now_mono]
+                if not ready:
+                    soonest = min(DSHRunnerV7._cooldown_until.get(f"{k}:{m}", now_mono) for (k, m) in alive)
+                    wait_s = max(2.0, min(65.0, soonest - now_mono + 1.5))
+                    logger.info("[%s turn %d] All providers cooling down; waiting %.1fs...", session_name, turn_idx, wait_s)
+                    time.sleep(wait_s)
+                    ready = alive
+
+                for kind, model in ready:
+                    prov_key = f"{kind}:{model}"
+                    try:
+                        if kind == "nim":
+                            msg = self._call_nim_chat_tools(model, messages, tools)
+                        else:
+                            msg = self._call_gemini_tool_turn(model, system_prompt, messages, tools)
+                        model_used = prov_key
+                        break
+                    except urlerror.HTTPError as exc:
+                        err_body = ""
+                        try:
+                            err_body = exc.read().decode("utf-8", errors="replace")[:200]
+                        except Exception:
+                            pass
+                        last_err = f"{prov_key} HTTP {exc.code} {err_body}".strip()
+                        logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
+                        if exc.code in (404, 410) or (kind == "nim" and exc.code in (400, 403, 422)):
+                            DSHRunnerV7._dead_providers.add(prov_key)
+                        elif exc.code == 429:
+                            cooldown = 120.0 if (kind == "gemini" and "quota" in err_body.lower()) else 55.0
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + cooldown
+                        elif exc.code in (500, 502, 503, 504):
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 15.0
+                            time.sleep(1.5)
+                    except Exception as exc:
+                        last_err = f"{prov_key} {exc}"
+                        logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
+                if msg is not None:
+                    break
+
+            if msg is None:
+                session_log["status"] = "FAIL"
+                session_log["error"] = f"All providers failed on turn {turn_idx}: {last_err}"
+                break
+
+            if model_used not in session_log["models_used"]:
+                session_log["models_used"].append(model_used)
+
+            content = str(msg.get("content") or "").strip()
+            tool_calls = msg.get("tool_calls") or []
+            assistant_entry: dict[str, Any] = {"role": "assistant", "content": content}
+            if tool_calls:
+                assistant_entry["tool_calls"] = tool_calls
+            if msg.get("gemini_parts"):
+                assistant_entry["gemini_parts"] = msg["gemini_parts"]
+            if msg.get("gemini_model"):
+                assistant_entry["gemini_model"] = msg["gemini_model"]
+            messages.append(assistant_entry)
+
+            turn_record: dict[str, Any] = {
+                "turn": turn_idx,
+                "model": model_used,
+                "assistant_summary": content[:400],
+                "tool_calls": [],
+            }
+
+            if not tool_calls:
+                final_text = content
+                session_log["turns"].append(turn_record)
+                session_log["status"] = "DONE"
+                break
+
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except Exception:
+                    args = {}
+
+                result = tool_belt.execute_tool(fn_name, args)
+                if result.get("ok") and result.get("path") and ("write" in fn_name.lower() or fn_name == "patch_file"):
+                    fpath = str(result.get("path", ""))
+                    if fpath and fpath not in session_log["files_written"]:
+                        session_log["files_written"].append(fpath)
+                elif result.get("written") and isinstance(result.get("written"), list):
+                    for fpath in result.get("written", []):
+                        if fpath and fpath not in session_log["files_written"]:
+                            session_log["files_written"].append(fpath)
+
+                result_str = json.dumps(result, ensure_ascii=False)
+                if len(result_str) > 12000:
+                    result_str = result_str[:12000] + '...[truncated]"}'
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.get("id", f"tc_{turn_idx}"),
+                    "name": fn_name,
+                    "content": result_str,
+                })
+                turn_record["tool_calls"].append({
+                    "tool": fn_name,
+                    "args_keys": sorted(args.keys()),
+                    "path": args.get("rel_path") or args.get("rel_dir") or "",
+                    "ok": bool(result.get("ok", False)),
+                })
+
+            session_log["turns"].append(turn_record)
+        else:
+            session_log["status"] = "MAX_TURNS_REACHED"
+
+        session_log["finished_at"] = _ts_now()
+        session_log["final_text"] = final_text[:1000]
+        self.transcript.append(session_log)
+        return session_log
+
+    def self_test(self) -> dict[str, Any]:
+        """Verify real `dsh` CLI + `$DSH_HOME/cordis.patch.yml` + live multi-turn tool-calling roundtrip."""
+        dsh_info = get_dsh_version()
+        tmp = Path(f"/tmp/sk_v7_dsh_selftest_{int(time.time())}")
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            belt = AgentToolBelt(tmp / "godot_project", tmp / "screenshots")
+            belt.write_file("data/hello.txt", "SK Game Studio v7.0 live tool-call test")
+            session = self.run_agent_session(
+                session_name="f7_live_tool_call_test",
+                specialist_label="technical-director.md",
+                system_prompt="You are a technical verification agent. Call read_file on data/hello.txt, then reply with DONE.",
+                task_prompt="Call read_file(rel_path='data/hello.txt') and confirm what it says, then stop.",
+                tool_belt=belt,
+                max_turns=4,
+                prefer_nim=True,
+            )
+            tool_called = any(
+                tc.get("tool") == "read_file" and tc.get("ok")
+                for t in session.get("turns", [])
+                for tc in t.get("tool_calls", [])
+            )
+            session_done = session.get("status") == "DONE"
+            ok = dsh_info.get("installed", False) and self.dsh_patch_path.is_file() and tool_called and session_done
+            return {
+                "component": "dsh_runner",
+                "status": "PASS" if ok else "FAIL",
+                "dsh_cli": dsh_info,
+                "cordis_patch_yml": str(self.dsh_patch_path),
+                "live_tool_call_ok": tool_called,
+                "session_status": session.get("status"),
+                "models_used": session.get("models_used", []),
+                "turns_executed": len(session.get("turns", [])),
+            }
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -1,8 +1,10 @@
-"""SK Game Studio v7.0 — Agent Tool Belt (`studio/agent_tools.py`).
+"""SK Game Studio v7.0 — Autonomous Agent Tool Belt & Godot MCP Bridge (`studio/agent_tools.py`).
 
-Provides sandboxed file I/O, GLB geometry inspection, Godot 4.8 headless import & Xvfb
-runtime smoke execution, and visual screenshot capture for `dsh` / CCGS agents.
-Zero hardcoded game GDScript/scene code lives in this module.
+Provides sandboxed, genre-agnostic filesystem, 3D GLB geometry inspection, Godot MCP
+(`hi-godot/godot-ai` + headless scene/project inspector), Godot 4.8 import/smoke execution,
+and 4-screenshot Xvfb visual audit tools for autonomous specialist agents.
+
+All file operations are strictly confined to `proj_dir` (`godot_project/`).
 """
 
 from __future__ import annotations
@@ -12,9 +14,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
-import time
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -28,396 +31,642 @@ GODOT_ERROR_PATTERNS = (
     "Failed to load script",
     "Invalid get index",
     "Invalid call.",
-    "Nonexistent function",
-    "Could not resolve class",
-    "Identifier not found",
+    "Invalid access to property",
+    "Cannot find member",
 )
 
+REQUIRED_AUDIT_SCREENSHOTS = (
+    "01_home_showroom.png",
+    "02_garage_upgrade.png",
+    "03_race_gameplay.png",
+    "04_finish_celebration.png",
+)
 
-def _safe_resolve(root: Path, rel_path: str) -> Path:
-    """Resolve `rel_path` strictly inside `root` (prevents path traversal)."""
-    cleaned = str(rel_path or "").strip().lstrip("/")
-    if not cleaned:
-        cleaned = "."
-    target = (root / cleaned).resolve()
-    root_res = root.resolve()
-    if target != root_res and root_res not in target.parents:
-        raise ValueError(f"Path escapes sandbox root: {rel_path}")
-    return target
+GODOT_AI_MCP_CACHE = Path.home() / ".cache" / "sk_studio_v6" / "mcp" / "godot-ai"
 
 
-def inspect_glb_bounds(glb_path: Path) -> dict[str, Any]:
-    """Inspect binary glTF 2.0 (.glb) bounding box, dimensions, triangle count, and node names."""
-    if not glb_path.is_file():
-        return {"exists": False, "error": f"GLB not found: {glb_path}"}
+def _png_dimensions(path: Path) -> tuple[int, int]:
+    if not path.is_file():
+        return (0, 0)
+    raw = path.read_bytes()
+    if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return (0, 0)
+    w, h = struct.unpack(">II", raw[16:24])
+    return (int(w), int(h))
 
+
+def _parse_glb_metadata(glb_path: Path) -> dict[str, Any]:
+    """Read GLB binary header + JSON chunk to extract exact AABB bounds, nodes, meshes, and materials."""
     raw = glb_path.read_bytes()
+    size_kb = round(len(raw) / 1024.0, 2)
     if len(raw) < 20 or raw[:4] != b"glTF":
-        return {"exists": True, "valid_glb": False, "bytes": len(raw)}
+        return {"error": f"Not a valid GLB file: {glb_path.name}", "size_kb": size_kb}
 
-    version, total_len = struct.unpack_from("<II", raw, 4)
-    chunk_len, chunk_type = struct.unpack_from("<II", raw, 12)
-    if chunk_type != 0x4E4F534A or 20 + chunk_len > len(raw):
-        return {"exists": True, "valid_glb": False, "bytes": len(raw)}
+    chunk_len, chunk_type = struct.unpack("<II", raw[12:20])
+    if chunk_type != 0x4E4F534A:  # 'JSON'
+        return {"error": f"Missing JSON chunk in GLB: {glb_path.name}", "size_kb": size_kb}
 
-    gltf = json.loads(raw[20 : 20 + chunk_len].decode("utf-8", errors="ignore"))
+    gltf = json.loads(raw[20 : 20 + chunk_len].decode("utf-8", errors="replace"))
     accessors = gltf.get("accessors") or []
     meshes = gltf.get("meshes") or []
     nodes = gltf.get("nodes") or []
+    materials = gltf.get("materials") or []
 
-    triangles = 0
-    vertices = 0
-    min_pt = [float("inf"), float("inf"), float("inf")]
-    max_pt = [float("-inf"), float("-inf"), float("-inf")]
+    min_v = [float("inf"), float("inf"), float("inf")]
+    max_v = [float("-inf"), float("-inf"), float("-inf")]
+    found_bounds = False
 
     for mesh in meshes:
         for prim in mesh.get("primitives") or []:
-            attrs = prim.get("attributes") or {}
-            pos_idx = attrs.get("POSITION")
-            if isinstance(pos_idx, int) and 0 <= pos_idx < len(accessors):
+            pos_idx = (prim.get("attributes") or {}).get("POSITION")
+            if pos_idx is not None and 0 <= pos_idx < len(accessors):
                 acc = accessors[pos_idx]
-                vcount = int(acc.get("count", 0))
-                vertices += vcount
-                bmin = acc.get("min")
-                bmax = acc.get("max")
-                if isinstance(bmin, list) and len(bmin) >= 3:
+                a_min = acc.get("min")
+                a_max = acc.get("max")
+                if isinstance(a_min, list) and len(a_min) == 3 and isinstance(a_max, list) and len(a_max) == 3:
+                    found_bounds = True
                     for i in range(3):
-                        min_pt[i] = min(min_pt[i], float(bmin[i]))
-                if isinstance(bmax, list) and len(bmax) >= 3:
-                    for i in range(3):
-                        max_pt[i] = max(max_pt[i], float(bmax[i]))
-                idx_acc = prim.get("indices")
-                if isinstance(idx_acc, int) and 0 <= idx_acc < len(accessors):
-                    triangles += int(accessors[idx_acc].get("count", 0)) // 3
-                else:
-                    triangles += vcount // 3
+                        min_v[i] = min(min_v[i], float(a_min[i]))
+                        max_v[i] = max(max_v[i], float(a_max[i]))
 
-    has_bounds = all(abs(x) != float("inf") for x in min_pt + max_pt)
-    if has_bounds:
-        dims = [round(max_pt[i] - min_pt[i], 4) for i in range(3)]
-        bmin_out = [round(x, 4) for x in min_pt]
-        bmax_out = [round(x, 4) for x in max_pt]
+    if found_bounds:
+        size = [round(max_v[i] - min_v[i], 4) for i in range(3)]
+        center = [round((max_v[i] + min_v[i]) * 0.5, 4) for i in range(3)]
+        aabb = {
+            "min": [round(v, 4) for v in min_v],
+            "max": [round(v, 4) for v in max_v],
+            "size_xyz": size,
+            "width_x": size[0],
+            "height_y": size[1],
+            "length_z": size[2],
+            "center": center,
+        }
     else:
-        dims = [0.0, 0.0, 0.0]
-        bmin_out = [0.0, 0.0, 0.0]
-        bmax_out = [0.0, 0.0, 0.0]
+        aabb = {"note": "POSITION accessor min/max not present in GLB JSON"}
 
-    node_names = [str(n.get("name", "")) for n in nodes if isinstance(n, dict) and n.get("name")][:25]
+    node_names = [str(n.get("name") or f"node_{i}") for i, n in enumerate(nodes)][:40]
     return {
-        "exists": True,
-        "valid_glb": True,
-        "gltf_version": version,
-        "bytes": len(raw),
-        "kb": round(len(raw) / 1024.0, 2),
-        "vertices": vertices,
-        "triangles": triangles,
-        "bbox_min": bmin_out,
-        "bbox_max": bmax_out,
-        "size_xyz": dims,
+        "file": glb_path.name,
+        "size_kb": size_kb,
+        "mesh_count": len(meshes),
+        "node_count": len(nodes),
+        "material_count": len(materials),
         "node_names": node_names,
+        "aabb": aabb,
     }
 
 
 class AgentToolBelt:
-    """Tool executor bound to a Godot project directory + linked Stage 2 asset library."""
+    """Sandboxed Godot project Tool Belt + Godot MCP bridge exposed to autonomous v7.0 agents."""
 
-    def __init__(self, proj_dir: Path, stage2_root: Path | None = None) -> None:
+    def __init__(self, proj_dir: Path, screenshots_dir: Path | None = None) -> None:
         self.proj_dir = proj_dir.resolve()
         self.proj_dir.mkdir(parents=True, exist_ok=True)
-        self.stage2_root = stage2_root.resolve() if stage2_root and stage2_root.is_dir() else None
-        self.last_runtime_log: str = ""
-        self.last_errors: list[str] = []
+        self.screenshots_dir = (screenshots_dir or (self.proj_dir.parent / "screenshots")).resolve()
+        self.screenshots_dir.mkdir(parents=True, exist_ok=True)
 
-    def list_files(self, rel_path: str = ".") -> dict[str, Any]:
-        target = _safe_resolve(self.proj_dir, rel_path)
-        if not target.exists():
-            return {"ok": False, "error": f"Path does not exist: {rel_path}"}
-        if target.is_file():
-            return {"ok": True, "entries": [str(target.relative_to(self.proj_dir))]}
+    def _safe_path(self, rel_path: str) -> Path:
+        clean = (rel_path or ".").strip().lstrip("/")
+        if clean.startswith("res://"):
+            clean = clean[len("res://") :]
+        target = (self.proj_dir / clean).resolve()
+        if target != self.proj_dir and self.proj_dir not in target.parents:
+            raise PermissionError(f"Path escapes sandboxed project root: {rel_path}")
+        return target
+
+    # ── 1. Filesystem Tools ──────────────────────────────────────────────────
+
+    def list_files(self, rel_dir: str = ".", max_entries: int = 200) -> dict[str, Any]:
+        base = self._safe_path(rel_dir)
+        if not base.is_dir():
+            return {"ok": False, "error": f"Directory not found: {rel_dir}"}
         entries: list[str] = []
-        for p in sorted(target.rglob("*")):
+        for p in sorted(base.rglob("*")):
+            rel = p.relative_to(self.proj_dir).as_posix()
+            if rel.startswith(".godot/") or rel == ".godot":
+                continue
             if p.is_file():
-                rel = str(p.relative_to(self.proj_dir))
-                if ".godot/" in rel or rel.startswith(".godot"):
-                    continue
                 entries.append(rel)
-                if len(entries) >= 200:
-                    break
-        return {"ok": True, "path": rel_path, "count": len(entries), "files": entries}
+            if len(entries) >= max_entries:
+                break
+        return {"ok": True, "dir": rel_dir, "count": len(entries), "files": entries}
 
-    def read_file(self, rel_path: str, max_chars: int = 24000) -> dict[str, Any]:
-        target = _safe_resolve(self.proj_dir, rel_path)
+    def read_file(self, rel_path: str, start_line: int = 1, max_lines: int = 250) -> dict[str, Any]:
+        target = self._safe_path(rel_path)
         if not target.is_file():
             return {"ok": False, "error": f"File not found: {rel_path}"}
-        text = target.read_text(encoding="utf-8", errors="replace")
-        truncated = len(text) > max_chars
+        if target.suffix.lower() in {".glb", ".png", ".jpg", ".jpeg", ".hdr", ".wav", ".ogg", ".mp3", ".mp4"}:
+            return {
+                "ok": False,
+                "error": f"Binary file '{rel_path}' cannot be read as text; use inspect_glb_bounds for .glb files.",
+            }
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        s = max(1, int(start_line))
+        e = min(len(lines), s + max(1, int(max_lines)) - 1)
+        numbered = [f"{i}: {lines[i - 1]}" for i in range(s, e + 1)]
         return {
             "ok": True,
             "path": rel_path,
-            "bytes": target.stat().st_size,
-            "truncated": truncated,
-            "content": text[:max_chars],
+            "total_lines": len(lines),
+            "shown_range": f"{s}-{e}",
+            "content": "\n".join(numbered),
         }
 
     def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
-        target = _safe_resolve(self.proj_dir, rel_path)
+        target = self._safe_path(rel_path)
+        if target.suffix.lower() == ".gd":
+            code_only = "\n".join(ln for ln in content.splitlines() if not ln.lstrip().startswith("#"))
+            if "BoxMesh" in code_only:
+                return {
+                    "ok": False,
+                    "error": "REJECTED: BoxMesh is forbidden in GDScript. Load real .glb models from res://assets/models/.",
+                }
+            if "queue_free(" in code_only:
+                return {
+                    "ok": False,
+                    "error": "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead.",
+                }
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(str(content), encoding="utf-8")
+        target.write_text(content, encoding="utf-8")
         return {
             "ok": True,
-            "path": rel_path,
-            "bytes_written": target.stat().st_size,
-            "lines": str(content).count("\n") + 1,
-        }
-
-    def write_files_batch(self, files: list[dict[str, Any]]) -> dict[str, Any]:
-        """Write multiple files in one call (`[{"path": ..., "content": ...}, ...]`)."""
-        if not isinstance(files, list):
-            return {"ok": False, "error": "files must be a list of {path, content} objects"}
-        written: list[dict[str, Any]] = []
-        errors: list[str] = []
-        for item in files:
-            if not isinstance(item, dict):
-                errors.append("Invalid batch item (not an object)")
-                continue
-            p = item.get("path") or item.get("file_path") or item.get("rel_path")
-            c = item.get("content")
-            if not p or c is None:
-                errors.append(f"Missing path or content in batch item: {list(item.keys())}")
-                continue
-            try:
-                res = self.write_file(str(p), str(c))
-                written.append(res)
-            except Exception as exc:
-                errors.append(f"{p}: {exc}")
-        return {
-            "ok": len(errors) == 0 and len(written) > 0,
-            "written_count": len(written),
-            "written": written,
-            "errors": errors,
+            "path": target.relative_to(self.proj_dir).as_posix(),
+            "bytes": len(content.encode("utf-8")),
+            "lines": len(content.splitlines()),
         }
 
     def patch_file(self, rel_path: str, old_text: str, new_text: str) -> dict[str, Any]:
-        target = _safe_resolve(self.proj_dir, rel_path)
+        target = self._safe_path(rel_path)
         if not target.is_file():
-            return {"ok": False, "error": f"File not found: {rel_path}"}
-        current = target.read_text(encoding="utf-8", errors="replace")
+            return {"ok": False, "error": f"File not found for patch: {rel_path}"}
+        if target.suffix.lower() == ".gd":
+            if "BoxMesh" in new_text:
+                return {"ok": False, "error": "REJECTED: BoxMesh is forbidden in GDScript."}
+            if "queue_free(" in new_text:
+                return {"ok": False, "error": "REJECTED: queue_free() is forbidden (mobile GC lock). Use object pooling instead."}
+        current = target.read_text(encoding="utf-8")
         if old_text not in current:
-            return {"ok": False, "error": f"old_text snippet not found in {rel_path}"}
+            return {
+                "ok": False,
+                "error": f"old_text not found in {rel_path}; call read_file first to get exact lines.",
+            }
         updated = current.replace(old_text, new_text, 1)
         target.write_text(updated, encoding="utf-8")
-        return {"ok": True, "path": rel_path, "bytes": target.stat().st_size}
+        return {
+            "ok": True,
+            "path": target.relative_to(self.proj_dir).as_posix(),
+            "bytes": len(updated.encode("utf-8")),
+            "lines": len(updated.splitlines()),
+        }
 
-    def inspect_glb(self, rel_path: str) -> dict[str, Any]:
-        """Inspect GLB in `godot_project/` or fallback to `stage2_root/`."""
-        target = _safe_resolve(self.proj_dir, rel_path)
-        if target.is_file():
-            info = inspect_glb_bounds(target)
-            info["ok"] = bool(info.get("valid_glb"))
-            info["resolved_from"] = f"project:{rel_path}"
-            return info
-        if self.stage2_root:
-            alt = _safe_resolve(self.stage2_root, rel_path)
-            if alt.is_file():
-                info = inspect_glb_bounds(alt)
-                info["ok"] = bool(info.get("valid_glb"))
-                info["resolved_from"] = f"stage2:{rel_path}"
-                return info
-        return {"ok": False, "error": f"GLB not found in project or stage2: {rel_path}"}
+    # ── 2. 3D GLB Bounds Inspector ───────────────────────────────────────────
 
-    def run_godot_import(self, timeout_s: int = 90) -> dict[str, Any]:
+    def inspect_glb_bounds(self, rel_path: str) -> dict[str, Any]:
+        target = self._safe_path(rel_path)
+        if not target.is_file():
+            return {"ok": False, "error": f"GLB file not found: {rel_path}"}
+        meta = _parse_glb_metadata(target)
+        return {"ok": "error" not in meta, "path": rel_path, **meta}
+
+    # ── 3. Godot MCP (`hi-godot/godot-ai`) + Project Inspector Bridge ────────
+
+    def godot_mcp_inspect(self, action: str = "project_info", rel_path: str = "") -> dict[str, Any]:
+        """Inspect Godot project structure, autoloads, scenes, and hi-godot/godot-ai MCP availability."""
+        mcp_cloned = GODOT_AI_MCP_CACHE.is_dir()
+        mcp_files = sorted(p.name for p in GODOT_AI_MCP_CACHE.iterdir())[:12] if mcp_cloned else []
+
+        if action == "project_info":
+            pg = self.proj_dir / "project.godot"
+            pg_txt = pg.read_text(encoding="utf-8", errors="replace") if pg.is_file() else ""
+            autoloads = re.findall(r'^([A-Za-z0-9_]+)="\*?(res://[^"]+)"', pg_txt, flags=re.MULTILINE)
+            main_scene_m = re.search(r'run/main_scene="([^"]+)"', pg_txt)
+            gd_files = [p.relative_to(self.proj_dir).as_posix() for p in sorted(self.proj_dir.rglob("*.gd"))]
+            tscn_files = [p.relative_to(self.proj_dir).as_posix() for p in sorted(self.proj_dir.rglob("*.tscn"))]
+            return {
+                "ok": True,
+                "mcp_repo": "hi-godot/godot-ai",
+                "mcp_cached": mcp_cloned,
+                "mcp_entries": mcp_files,
+                "project_godot_exists": pg.is_file(),
+                "main_scene": main_scene_m.group(1) if main_scene_m else "",
+                "gl_compatibility": 'rendering_method.mobile="gl_compatibility"' in pg_txt,
+                "autoloads": dict(autoloads),
+                "gd_scripts_count": len(gd_files),
+                "gd_scripts": gd_files[:60],
+                "tscn_scenes": tscn_files[:30],
+            }
+
+        if action == "scene_tree":
+            target = self._safe_path(rel_path)
+            if not target.is_file():
+                return {"ok": False, "error": f"Scene file not found: {rel_path}"}
+            txt = target.read_text(encoding="utf-8", errors="replace")
+            nodes = re.findall(r'^\[node\s+([^\]]+)\]', txt, flags=re.MULTILINE)
+            ext_res = re.findall(r'^\[ext_resource\s+([^\]]+)\]', txt, flags=re.MULTILINE)
+            return {
+                "ok": True,
+                "path": rel_path,
+                "ext_resources_count": len(ext_res),
+                "nodes": nodes[:80],
+            }
+
+        return {"ok": False, "error": f"Unknown godot_mcp_inspect action: {action}"}
+
+    # ── 4. Real Godot 4.8 Import, Smoke & 4-Screenshot Visual Audit ──────────
+
+    def run_godot_import(self, timeout_s: int = 240) -> dict[str, Any]:
         godot_bin = shutil.which("godot")
         if not godot_bin:
             return {"ok": False, "error": "godot binary not found in PATH", "errors": ["godot missing"]}
-        cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--import", "--quit"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
-        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-        self.last_runtime_log = combined[-6000:]
-        errs = [
-            ln.strip()[:260]
+        if not (self.proj_dir / "project.godot").is_file():
+            return {"ok": False, "error": "project.godot does not exist yet", "errors": ["project.godot missing"]}
+
+        env = os.environ.copy()
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        proc = subprocess.run(
+            [godot_bin, "--headless", "--path", str(self.proj_dir), "--import", "--quit"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+            env=env,
+        )
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        errors = [
+            ln.strip()[:220]
             for ln in combined.splitlines()
             if any(pat in ln for pat in GODOT_ERROR_PATTERNS)
         ]
-        self.last_errors = errs[:20]
         return {
-            "ok": proc.returncode == 0 and len(errs) == 0,
+            "ok": proc.returncode == 0 and len(errors) == 0,
             "returncode": proc.returncode,
-            "errors": errs[:20],
-            "log_tail": combined[-2500:],
+            "errors": errors[:20],
+            "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
 
-    def run_godot_smoke(
-        self,
-        *,
-        frames: int = 120,
-        width: int = 1280,
-        height: int = 720,
-        timeout_s: int = 60,
-        env_extra: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
+    def run_godot_smoke(self, frames: int = 120, timeout_s: int = 120) -> dict[str, Any]:
         godot_bin = shutil.which("godot")
         if not godot_bin:
             return {"ok": False, "error": "godot binary not found in PATH", "errors": ["godot missing"]}
+        if not (self.proj_dir / "project.godot").is_file():
+            return {"ok": False, "error": "project.godot does not exist yet", "errors": ["project.godot missing"]}
 
         xvfb = shutil.which("xvfb-run")
         env = os.environ.copy()
         env["SK_SMOKE_TEST"] = "1"
         env["SK_AUTOPLAY"] = "1"
-        if env_extra:
-            env.update(env_extra)
+        env["SK_SCREENSHOT_AUDIT"] = "0"
+        env["SK_WALKTHROUGH"] = "0"
+        env["SK_LOCALE"] = "en"
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
-        base_cmd = [godot_bin, "--path", str(self.proj_dir), "--quit-after", str(max(10, int(frames)))]
-        if xvfb:
-            cmd = [xvfb, "-a", "-s", f"-screen 0 {width}x{height}x24"] + base_cmd
-        else:
-            cmd = [godot_bin, "--headless"] + base_cmd[1:]
-
-        t0 = time.monotonic()
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False, env=env)
-            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-            rc = proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            out_s = exc.stdout.decode("utf-8", errors="ignore") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            err_s = exc.stderr.decode("utf-8", errors="ignore") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            combined = (out_s + "\n" + err_s + f"\nTIMEOUT after {timeout_s}s").strip()
-            rc = -9
-
-        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        self.last_runtime_log = combined[-6000:]
-        errs = [
-            ln.strip()[:260]
-            for ln in combined.splitlines()
-            if any(pat in ln for pat in GODOT_ERROR_PATTERNS)
+        cmd = [
+            godot_bin,
+            "--path",
+            str(self.proj_dir),
+            "--rendering-driver",
+            "opengl3",
+            "--quit-after",
+            str(max(30, int(frames))),
         ]
-        self.last_errors = errs[:20]
+        if xvfb:
+            cmd = [xvfb, "-a", "-s", "-screen 0 1280x720x24"] + cmd
+        else:
+            cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--quit-after", str(max(30, int(frames)))]
 
+        rc, combined = self._run_with_killpg(cmd, env, timeout_s)
+
+        errors: list[str] = []
         telemetry: dict[str, Any] = {}
-        for ln in reversed(combined.splitlines()):
+        for ln in combined.splitlines():
+            if any(pat in ln for pat in GODOT_ERROR_PATTERNS):
+                errors.append(ln.strip()[:220])
             if "SK_TELEMETRY_JSON:" in ln:
-                raw_json = ln.split("SK_TELEMETRY_JSON:", 1)[1].strip()
                 try:
-                    parsed = json.loads(raw_json)
-                    if isinstance(parsed, dict):
-                        telemetry = parsed
-                        break
+                    telemetry = json.loads(ln.split("SK_TELEMETRY_JSON:", 1)[1].strip())
                 except Exception:
                     pass
 
         return {
-            "ok": rc == 0 and len(errs) == 0,
+            "ok": rc == 0 and len(errors) == 0,
             "returncode": rc,
-            "elapsed_ms": elapsed_ms,
-            "errors": errs[:20],
+            "errors": errors[:20],
             "telemetry": telemetry,
-            "log_tail": combined[-2500:],
+            "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
 
-    def capture_visual_audit(self, out_shots_dir: Path, timeout_s: int = 90) -> dict[str, Any]:
-        """Run Godot under Xvfb with `SK_SCREENSHOT_AUDIT=1` to capture 4 key 1280x720 screenshots."""
-        out_shots_dir.mkdir(parents=True, exist_ok=True)
-        godot_bin = shutil.which("godot")
-        xvfb = shutil.which("xvfb-run")
-        if not godot_bin:
-            return {"ok": False, "error": "godot binary not found", "screenshots": []}
+    @staticmethod
+    def _run_with_killpg(cmd: list[str], env: dict[str, str], timeout_s: int) -> tuple[int, str]:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=timeout_s)
+            return proc.returncode, (out or "") + "\n" + (err or "")
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                proc.kill()
+            try:
+                out, err = proc.communicate(timeout=5)
+            except Exception:
+                out, err = "", ""
+            return -1, (out or "") + "\n" + (err or "") + f"\nTIMEOUT after {timeout_s}s"
 
+    def capture_visual_audit(self, timeout_s: int = 75) -> dict[str, Any]:
+        godot_bin = shutil.which("godot")
+        if not godot_bin:
+            return {"ok": False, "all_valid": False, "errors": ["godot binary missing"], "files": {}}
+
+        self.screenshots_dir.mkdir(parents=True, exist_ok=True)
+        for fn in REQUIRED_AUDIT_SCREENSHOTS:
+            fp = self.screenshots_dir / fn
+            if fp.exists():
+                fp.unlink(missing_ok=True)
+
+        xvfb = shutil.which("xvfb-run")
         env = os.environ.copy()
         env["SK_SCREENSHOT_AUDIT"] = "1"
         env["SK_AUTOPLAY"] = "1"
-        env["SK_SHOT_OUT_DIR"] = str(out_shots_dir.resolve())
+        env["SK_SMOKE_TEST"] = "0"
+        env["SK_WALKTHROUGH"] = "0"
+        env["SK_SCREENSHOT_DIR"] = str(self.screenshots_dir)
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
-        base_cmd = [godot_bin, "--path", str(self.proj_dir), "--quit-after", "240"]
+        cmd = [godot_bin, "--path", str(self.proj_dir), "--rendering-driver", "opengl3", "--resolution", "1280x720"]
         if xvfb:
-            cmd = [xvfb, "-a", "-s", "-screen 0 1280x720x24"] + base_cmd
+            cmd = [xvfb, "-a", "-s", "-screen 0 1280x720x24"] + cmd
         else:
-            cmd = [godot_bin, "--headless"] + base_cmd[1:]
+            cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--quit-after", "180"]
 
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False, env=env)
-            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-        except subprocess.TimeoutExpired as exc:
-            out_s = exc.stdout.decode("utf-8", errors="ignore") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            err_s = exc.stderr.decode("utf-8", errors="ignore") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            combined = (out_s + "\n" + err_s + "\nTIMEOUT during visual audit").strip()
+        rc, combined = self._run_with_killpg(cmd, env, timeout_s)
 
-        shots = sorted(str(p.resolve()) for p in out_shots_dir.glob("*.png") if p.is_file() and p.stat().st_size > 512)
-        errs = [
-            ln.strip()[:260]
-            for ln in combined.splitlines()
-            if any(pat in ln for pat in GODOT_ERROR_PATTERNS)
-        ]
+        errors: list[str] = []
+        telemetry: dict[str, Any] = {}
+        for ln in combined.splitlines():
+            if any(pat in ln for pat in GODOT_ERROR_PATTERNS):
+                errors.append(ln.strip()[:220])
+            if "SK_TELEMETRY_JSON:" in ln:
+                try:
+                    telemetry = json.loads(ln.split("SK_TELEMETRY_JSON:", 1)[1].strip())
+                except Exception:
+                    pass
+
+        files_info: dict[str, Any] = {}
+        all_valid = True
+        for fn in REQUIRED_AUDIT_SCREENSHOTS:
+            fp = self.screenshots_dir / fn
+            w, h = _png_dimensions(fp)
+            kb = round(fp.stat().st_size / 1024.0, 1) if fp.is_file() else 0.0
+            valid = fp.is_file() and w == 1280 and h == 720 and kb >= 8.0
+            if not valid:
+                all_valid = False
+            files_info[fn] = {"exists": fp.is_file(), "width": w, "height": h, "size_kb": kb, "valid": valid}
+
         return {
-            "ok": len(shots) >= 1 and len(errs) == 0,
-            "screenshots_count": len(shots),
-            "screenshots": shots,
-            "errors": errs[:20],
-            "log_tail": combined[-2000:],
+            "ok": rc == 0 and len(errors) == 0 and all_valid,
+            "all_valid": all_valid,
+            "returncode": rc,
+            "files": files_info,
+            "errors": errors[:20],
+            "telemetry": telemetry,
+            "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
 
-    def execute_tool(self, tool_name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Dispatch a tool call with alias normalization for minor LLM naming slips."""
-        raw_name = str(tool_name or "").strip()
-        # Normalize CamelCase / snake_case / batch slips cleanly
-        norm = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw_name).lower().replace("-", "_")
-        alias_map = {
-            "write_files_batch_files": "write_files_batch",
-            "write_file_batch": "write_files_batch",
-            "batch_write_files": "write_files_batch",
-            "write_files": "write_files_batch",
-            "create_file": "write_file",
-            "save_file": "write_file",
-            "edit_file": "patch_file",
-            "str_replace": "patch_file",
-            "replace_in_file": "patch_file",
-            "view_file": "read_file",
-            "get_file": "read_file",
-            "list_dir": "list_files",
-            "ls": "list_files",
-            "inspect_glb_bounds": "inspect_glb",
-            "godot_import": "run_godot_import",
-            "import_project": "run_godot_import",
-            "godot_smoke": "run_godot_smoke",
-            "run_godot": "run_godot_smoke",
-            "visual_audit": "capture_visual_audit",
-            "screenshot_audit": "capture_visual_audit",
-        }
-        canonical = alias_map.get(norm, norm)
-        a = args if isinstance(args, dict) else {}
+    # ── Tool Dispatcher & Schema for OpenAI/NIM/Gemini Tool Calling ──────────
 
+    def get_openai_tool_schemas(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_files",
+                    "description": "List files inside the sandboxed godot_project/ directory.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "rel_dir": {"type": "string", "description": "Relative directory path (default '.')"},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read lines from a text/JSON/GDScript/TSCN file inside godot_project/.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "rel_path": {"type": "string"},
+                            "start_line": {"type": "integer", "default": 1},
+                            "max_lines": {"type": "integer", "default": 250},
+                        },
+                        "required": ["rel_path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "description": "Create or overwrite a file inside godot_project/ (BoxMesh is strictly forbidden).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "rel_path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["rel_path", "content"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_files_batch",
+                    "description": "Create or overwrite multiple files in godot_project/ in ONE turn to save API calls (BoxMesh & gameplay queue_free forbidden).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "rel_path": {"type": "string"},
+                                        "content": {"type": "string"},
+                                    },
+                                    "required": ["rel_path", "content"],
+                                },
+                            },
+                        },
+                        "required": ["files"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "patch_file",
+                    "description": "Replace an exact substring inside an existing file in godot_project/.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "rel_path": {"type": "string"},
+                            "old_text": {"type": "string"},
+                            "new_text": {"type": "string"},
+                        },
+                        "required": ["rel_path", "old_text", "new_text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_glb_bounds",
+                    "description": "Inspect a .glb 3D model's exact AABB bounds (width_x, height_y, length_z), center, and node names.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "rel_path": {"type": "string"},
+                        },
+                        "required": ["rel_path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "godot_mcp_inspect",
+                    "description": "Inspect Godot project structure, autoloads, scripts, or .tscn scene tree via Godot MCP bridge.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string", "enum": ["project_info", "scene_tree"]},
+                            "rel_path": {"type": "string", "default": ""},
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_godot_import",
+                    "description": "Run `godot --headless --import --quit` to verify resources and parse scripts.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_godot_smoke",
+                    "description": "Run Godot under Xvfb in smoke-test mode for N frames and return errors + telemetry.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "frames": {"type": "integer", "default": 120},
+                        },
+                    },
+                },
+            },
+        ]
+
+    def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
-            if canonical == "list_files":
-                return self.list_files(str(a.get("path") or a.get("rel_path") or "."))
-            if canonical == "read_file":
-                p = a.get("path") or a.get("rel_path") or a.get("file_path") or ""
-                return self.read_file(str(p), int(a.get("max_chars") or 24000))
-            if canonical == "write_file":
-                p = a.get("path") or a.get("rel_path") or a.get("file_path") or ""
-                c = a.get("content") if "content" in a else a.get("text", "")
-                return self.write_file(str(p), str(c))
-            if canonical == "write_files_batch":
-                files_arg = a.get("files") or a.get("items") or a.get("batch") or []
-                return self.write_files_batch(files_arg)
-            if canonical == "patch_file":
-                p = a.get("path") or a.get("rel_path") or a.get("file_path") or ""
-                old_s = a.get("old_text") if "old_text" in a else a.get("old_str", "")
-                new_s = a.get("new_text") if "new_text" in a else a.get("new_str", "")
-                return self.patch_file(str(p), str(old_s), str(new_s))
-            if canonical == "inspect_glb":
-                p = a.get("path") or a.get("rel_path") or a.get("glb_path") or ""
-                return self.inspect_glb(str(p))
-            if canonical == "run_godot_import":
-                return self.run_godot_import(int(a.get("timeout_s") or 90))
-            if canonical == "run_godot_smoke":
-                return self.run_godot_smoke(
-                    frames=int(a.get("frames") or 120),
-                    width=int(a.get("width") or 1280),
-                    height=int(a.get("height") or 720),
-                    timeout_s=int(a.get("timeout_s") or 60),
+            if name == "list_files":
+                return self.list_files(str(arguments.get("rel_dir", ".")))
+            if name == "read_file":
+                return self.read_file(
+                    str(arguments["rel_path"]),
+                    int(arguments.get("start_line", 1)),
+                    int(arguments.get("max_lines", 250)),
                 )
-            if canonical == "capture_visual_audit":
-                shots_dir = Path(str(a.get("out_dir") or (self.proj_dir.parent / "screenshots")))
-                return self.capture_visual_audit(shots_dir, timeout_s=int(a.get("timeout_s") or 90))
-            return {"ok": False, "error": f"Unknown tool: {raw_name} (canonical={canonical})"}
+            if name == "write_file":
+                return self.write_file(str(arguments["rel_path"]), str(arguments["content"]))
+            if name == "write_files_batch":
+                entries = arguments.get("files") or []
+                results = []
+                written = []
+                all_ok = True
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    r = self.write_file(str(item.get("rel_path", "")), str(item.get("content", "")))
+                    results.append(r)
+                    if r.get("ok"):
+                        written.append(str(r.get("path", "")))
+                    else:
+                        all_ok = False
+                return {"ok": all_ok, "written": written, "count": len(written), "results": results}
+            if name == "patch_file":
+                return self.patch_file(
+                    str(arguments["rel_path"]),
+                    str(arguments["old_text"]),
+                    str(arguments["new_text"]),
+                )
+            if name == "inspect_glb_bounds":
+                return self.inspect_glb_bounds(str(arguments["rel_path"]))
+            if name == "godot_mcp_inspect":
+                return self.godot_mcp_inspect(
+                    str(arguments.get("action", "project_info")),
+                    str(arguments.get("rel_path", "")),
+                )
+            if name == "run_godot_import":
+                return self.run_godot_import()
+            if name == "run_godot_smoke":
+                return self.run_godot_smoke(int(arguments.get("frames", 120)))
+            # Graceful alias for minor LLM tool-name slips (e.g. WriteFilesBatchFiles)
+            if "write" in name.lower():
+                if isinstance(arguments.get("files"), list):
+                    return self.execute_tool("write_files_batch", arguments)
+                if "rel_path" in arguments and "content" in arguments:
+                    return self.write_file(str(arguments["rel_path"]), str(arguments["content"]))
+            return {"ok": False, "error": f"Unknown tool: {name}"}
         except Exception as exc:
-            logger.warning("Tool '%s' raised: %s", raw_name, exc)
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    @staticmethod
+    def self_test() -> dict[str, Any]:
+        """Run isolated sandbox self-test of all Tool Belt primitives & Godot MCP bridge."""
+        tmp = Path(tempfile.mkdtemp(prefix="sk_v7_toolbelt_test_"))
+        try:
+            belt = AgentToolBelt(tmp / "godot_project", tmp / "screenshots")
+            w = belt.write_file("data/probe.json", json.dumps({"ok": True, "v": 7}))
+            r = belt.read_file("data/probe.json")
+            p = belt.patch_file("data/probe.json", '"v": 7', '"v": 70')
+            lf = belt.list_files(".")
+            mcp = belt.godot_mcp_inspect("project_info")
+
+            # Verify sandbox path traversal protection
+            traversal_blocked = False
+            try:
+                belt.read_file("../escape.txt")
+            except PermissionError:
+                traversal_blocked = True
+
+            ok = (
+                w.get("ok") is True
+                and r.get("ok") is True
+                and p.get("ok") is True
+                and "data/probe.json" in lf.get("files", [])
+                and mcp.get("ok") is True
+                and traversal_blocked
+            )
+            return {
+                "component": "agent_tools_and_godot_mcp",
+                "status": "PASS" if ok else "FAIL",
+                "write_read_patch_ok": w.get("ok") and r.get("ok") and p.get("ok"),
+                "sandbox_traversal_blocked": traversal_blocked,
+                "godot_mcp_cached": mcp.get("mcp_cached", False),
+                "godot_mcp_entries": mcp.get("mcp_entries", []),
+            }
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
