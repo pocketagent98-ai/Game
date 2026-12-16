@@ -4,7 +4,7 @@ Wires:
 1. Real `dsh` (`@deepseek-ai/dsh` / `deepseek-harness-sdk`) binary verification (`dsh --version`),
    `$DSH_HOME/cordis.patch.yml` NVIDIA NIM provider configuration, and `dsh --profile headless` invocation.
 2. Thread-safe OpenAI-compatible NVIDIA NIM multi-turn tool-calling loop with strict >= 2.05s (30 RPM) lock
-   + Gemini (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-flash`) native function-calling fallback
+   + Gemini (`gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`) native function-calling fallback
    with exact `thoughtSignature` preservation and batched `functionResponse` parts.
 3. Complete structured transcript capture for `agent_transcript.json` with ZERO secret/token leaks.
 """
@@ -33,14 +33,15 @@ CACHE_ROOT = Path.home() / ".cache" / "sk_studio_v6"
 DSH_HOME_DIR = CACHE_ROOT / "dsh_home"
 
 NIM_AGENT_MODELS = [
-    "deepseek-ai/deepseek-v3.1",
-    "meta/llama-3.3-70b-instruct",
-    "qwen/qwen2.5-coder-32b-instruct",
+    "deepseek-ai/deepseek-v3.2",
+    "deepseek-ai/deepseek-r1",
+    "qwen/qwen3-235b-a22b",
 ]
 
 GEMINI_AGENT_MODELS = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
 ]
 
@@ -104,8 +105,11 @@ class DSHRunnerV7:
 
     _nim_lock = threading.Lock()
     _last_nim_ts: float = 0.0
+    _gemini_lock = threading.Lock()
+    _last_gemini_ts: float = 0.0
     _dead_providers: set[str] = set()
     _cooldown_until: dict[str, float] = {}
+    _discovered_nim_models: list[str] | None = None
 
     def __init__(self, router: StudioRouterV6 | None = None) -> None:
         self.router = router or StudioRouterV6()
@@ -121,6 +125,42 @@ class DSHRunnerV7:
             if elapsed < NIM_MIN_GAP_SECONDS:
                 time.sleep(NIM_MIN_GAP_SECONDS - elapsed)
             DSHRunnerV7._last_nim_ts = time.monotonic()
+
+    def _wait_gemini_gap(self) -> None:
+        with self._gemini_lock:
+            now = time.monotonic()
+            elapsed = now - DSHRunnerV7._last_gemini_ts
+            if elapsed < 2.2:
+                time.sleep(2.2 - elapsed)
+            DSHRunnerV7._last_gemini_ts = time.monotonic()
+
+    def _get_live_nim_models(self) -> list[str]:
+        if DSHRunnerV7._discovered_nim_models is not None:
+            return DSHRunnerV7._discovered_nim_models
+        if not self.nvidia_api_key:
+            DSHRunnerV7._discovered_nim_models = []
+            return []
+        try:
+            req = urlrequest.Request(
+                "https://integrate.api.nvidia.com/v1/models",
+                headers={"Authorization": f"Bearer {self.nvidia_api_key}"},
+                method="GET",
+            )
+            with urlrequest.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            all_ids = [str(x.get("id", "")) for x in (data.get("data") or []) if isinstance(x, dict)]
+            picks: list[str] = []
+            for kw in ("deepseek-v3", "qwen3-coder", "qwen3-235b", "qwen3-next", "llama-4", "deepseek-r1"):
+                for mid in all_ids:
+                    if kw in mid.lower() and "embed" not in mid.lower() and mid not in picks:
+                        picks.append(mid)
+                        break
+            DSHRunnerV7._discovered_nim_models = picks[:3]
+            logger.info("[dsh_runner] Discovered live NIM models: %s", DSHRunnerV7._discovered_nim_models)
+        except Exception as exc:
+            logger.warning("[dsh_runner] NIM model discovery skipped: %s", exc)
+            DSHRunnerV7._discovered_nim_models = []
+        return DSHRunnerV7._discovered_nim_models
 
     def run_dsh_headless_probe(self, prompt: str, cwd: Path, timeout_s: int = 60) -> dict[str, Any]:
         """Run a real one-shot `dsh --profile headless` invocation in `cwd` (respecting NIM rate lock)."""
@@ -165,6 +205,7 @@ class DSHRunnerV7:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
         self._wait_nim_gap()
+        # Strip internal fields (e.g. gemini_parts) before sending to OpenAI-compatible NIM endpoint
         clean_msgs: list[dict[str, Any]] = []
         for m in messages:
             cm = {k: v for k, v in m.items() if k != "gemini_parts"}
@@ -205,6 +246,7 @@ class DSHRunnerV7:
         """Convert OpenAI-style messages+tools into Gemini function-calling REST payload."""
         if not self.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY not configured")
+        self._wait_gemini_gap()
 
         func_decls = []
         for t in tools:
@@ -244,6 +286,7 @@ class DSHRunnerV7:
                         contents.append({"role": "model", "parts": parts})
                 i += 1
             elif role == "tool":
+                # Batch all consecutive tool responses into a single Gemini user turn
                 fr_parts: list[dict[str, Any]] = []
                 while i < len(messages) and messages[i].get("role") == "tool":
                     tm = messages[i]
@@ -341,13 +384,14 @@ class DSHRunnerV7:
             "status": "RUNNING",
         }
 
+        live_nim = self._get_live_nim_models()
         providers: list[tuple[str, str]] = []
-        if prefer_nim and self.nvidia_api_key:
-            providers.extend(("nim", m) for m in NIM_AGENT_MODELS)
+        if prefer_nim and live_nim:
+            providers.extend(("nim", m) for m in live_nim)
         if self.gemini_api_key:
             providers.extend(("gemini", m) for m in GEMINI_AGENT_MODELS)
-        if not prefer_nim and self.nvidia_api_key:
-            providers.extend(("nim", m) for m in NIM_AGENT_MODELS)
+        if not prefer_nim and live_nim:
+            providers.extend(("nim", m) for m in live_nim)
 
         if not providers:
             session_log["status"] = "FAIL"
@@ -361,37 +405,48 @@ class DSHRunnerV7:
             model_used = ""
             last_err = ""
 
-            for kind, model in providers:
-                prov_key = f"{kind}:{model}"
-                if prov_key in DSHRunnerV7._dead_providers:
-                    continue
-                if DSHRunnerV7._cooldown_until.get(prov_key, 0.0) > time.monotonic():
-                    continue
-                try:
-                    if kind == "nim":
-                        msg = self._call_nim_chat_tools(model, messages, tools)
-                    else:
-                        msg = self._call_gemini_tool_turn(model, system_prompt, messages, tools)
-                    model_used = prov_key
+            for _attempt in range(3):
+                now_mono = time.monotonic()
+                alive = [(k, m) for (k, m) in providers if f"{k}:{m}" not in DSHRunnerV7._dead_providers]
+                if not alive:
                     break
-                except urlerror.HTTPError as exc:
-                    err_body = ""
+                ready = [(k, m) for (k, m) in alive if DSHRunnerV7._cooldown_until.get(f"{k}:{m}", 0.0) <= now_mono]
+                if not ready:
+                    soonest = min(DSHRunnerV7._cooldown_until.get(f"{k}:{m}", now_mono) for (k, m) in alive)
+                    wait_s = max(2.0, min(65.0, soonest - now_mono + 1.5))
+                    logger.info("[%s turn %d] All providers cooling down; waiting %.1fs...", session_name, turn_idx, wait_s)
+                    time.sleep(wait_s)
+                    ready = alive
+
+                for kind, model in ready:
+                    prov_key = f"{kind}:{model}"
                     try:
-                        err_body = exc.read().decode("utf-8", errors="replace")[:200]
-                    except Exception:
-                        pass
-                    last_err = f"{prov_key} HTTP {exc.code} {err_body}".strip()
-                    logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
-                    if exc.code in (404, 410):
-                        DSHRunnerV7._dead_providers.add(prov_key)
-                    elif exc.code == 429:
-                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 60.0
-                    elif exc.code in (500, 502, 503, 504):
-                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 15.0
-                        time.sleep(1.5)
-                except Exception as exc:
-                    last_err = f"{prov_key} {exc}"
-                    logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
+                        if kind == "nim":
+                            msg = self._call_nim_chat_tools(model, messages, tools)
+                        else:
+                            msg = self._call_gemini_tool_turn(model, system_prompt, messages, tools)
+                        model_used = prov_key
+                        break
+                    except urlerror.HTTPError as exc:
+                        err_body = ""
+                        try:
+                            err_body = exc.read().decode("utf-8", errors="replace")[:200]
+                        except Exception:
+                            pass
+                        last_err = f"{prov_key} HTTP {exc.code} {err_body}".strip()
+                        logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
+                        if exc.code in (404, 410):
+                            DSHRunnerV7._dead_providers.add(prov_key)
+                        elif exc.code == 429:
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 55.0
+                        elif exc.code in (500, 502, 503, 504):
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 15.0
+                            time.sleep(1.5)
+                    except Exception as exc:
+                        last_err = f"{prov_key} {exc}"
+                        logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
+                if msg is not None:
+                    break
 
             if msg is None:
                 session_log["status"] = "FAIL"
