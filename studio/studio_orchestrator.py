@@ -38,6 +38,7 @@ VISUAL_QA_TARGET_SCORE = 8.5
 MAX_VISUAL_HEAL_ROUNDS = 5
 MAX_SMOKE_HEAL_ROUNDS = 4
 
+# Non-negotiable runtime contract between any generated Godot 4.8 game and the CI test harness
 RUNTIME_INTERFACE_CONTRACT = """
 MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
 1. Engine & Mobile 60 FPS Lock:
@@ -231,17 +232,27 @@ class StudioOrchestratorV7:
             )
 
             existing = tool_belt.list_files(".", max_entries=120)
+            is_last_mod = (mod == plan.get("modules", [])[-1])
+            integration_note = (
+                "\n5. CRITICAL FINAL INTEGRATION CHECK: Read `project.godot` and the configured `run/main_scene` — "
+                "NEVER leave a placeholder label or empty dark screen! Ensure the main scene instantiates and renders "
+                "the live 3D environment (`WorldEnvironment` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models + PBR ground/sky) "
+                "and full styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/GARAGE`, `GAMEPLAY`, `RESULT/FINISH`), and verify "
+                "`AuditRunner` switches between all 4 distinct visual states (waiting >= 8 rendered frames per state) before capturing each 1280x720 PNG."
+                if is_last_mod else ""
+            )
             task_prompt = (
                 f"Execute Module `{mod_id}` ({mod_name}) for `{title}` ({genre}).\n\n"
                 f"Target files to create/complete: {json.dumps(targets)}\n"
                 f"Requirements:\n- " + "\n- ".join(str(r) for r in reqs) + "\n\n"
                 f"Acceptance Tests:\n- " + "\n- ".join(str(t) for t in tests) + "\n\n"
-                f"Current project files (sample): {json.dumps(existing.get('files', [])[:60])}\n\n"
+                f"Current project files (sample): {json.dumps(existing.get('files', [])[:80])}\n\n"
                 "INSTRUCTIONS:\n"
                 "1. Inspect `data/stage2_master_bridge.json` and `data/blueprint.json` with `read_file` as needed.\n"
                 "2. If working with 3D `.glb` models, call `inspect_glb_bounds` on sample `.glb` files so sizing/grounding/mounts are mathematically accurate.\n"
                 "3. Write clean, complete, production-grade Godot 4.8 GDScript 2.0 files using `write_file` (ZERO `BoxMesh`, ZERO `queue_free()` in gameplay loops, strict typed GDScript).\n"
                 "4. After writing your target files, call `godot_mcp_inspect(action='project_info')` to verify layout, and reply with a concise summary."
+                + integration_note
             )
 
             logger.info("[Phase B] Starting %s via %s (skills=%s)", mod_id, spec["ccgs_files"], spec["selected_skills"])
@@ -322,6 +333,7 @@ class StudioOrchestratorV7:
         screenshots_dir: Path,
         plan: dict[str, Any],
         round_idx: int,
+        project_files: list[str] | None = None,
     ) -> dict[str, Any]:
         """Send all 4 rendered 1280x720 PNGs to Gemini Vision Critic (ZERO fake fallback score)."""
         api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -371,9 +383,12 @@ class StudioOrchestratorV7:
                 ],
             }
 
+        code_files = [f for f in (project_files or []) if f.endswith((".gd", ".tscn", "project.godot"))][:60]
         prompt = (
             f"You are an HONEST, strict AAA Mobile Game Visual QA Critic auditing Round {round_idx} "
             f"for `{plan.get('game_title', 'Game')}` ({plan.get('genre', '3d')}).\n"
+            f"Actual project code/scene files: {json.dumps(code_files)}\n"
+            "ONLY reference real files from that list in `target_file`!\n"
             "Inspect all 4 real rendered 1280x720 screenshots carefully.\n"
             "Check for:\n"
             "- Floating or misaligned 3D objects, detached parts, Z-fighting, or BoxMesh primitives\n"
@@ -457,7 +472,10 @@ class StudioOrchestratorV7:
         for rnd in range(1, max_rounds + 1):
             logger.info("[Phase C Round %d/%d] Capturing 4 visual audit PNGs...", rnd, max_rounds)
             last_audit = tool_belt.capture_visual_audit()
-            last_verdict = self._judge_4_screenshots_multimodal(tool_belt.screenshots_dir, plan, rnd)
+            proj_listing = tool_belt.list_files(".", max_entries=160).get("files", [])
+            last_verdict = self._judge_4_screenshots_multimodal(
+                tool_belt.screenshots_dir, plan, rnd, project_files=proj_listing
+            )
             history.append({
                 "round": rnd,
                 "capture_ok": bool(last_audit.get("all_valid")),
@@ -490,11 +508,17 @@ class StudioOrchestratorV7:
                     "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
                 }]
 
+            # If catastrophic blank/placeholder render (score < 3.0), consolidate all tickets
+            # under a single Lead Technical Director session so scene wiring isn't fragmented.
             by_spec: dict[str, list[dict[str, Any]]] = {}
-            for tk in tickets:
-                skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
-                by_spec.setdefault(skey, []).append(tk)
+            if score < 3.0:
+                by_spec["system_architect"] = tickets
+            else:
+                for tk in tickets:
+                    skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
+                    by_spec.setdefault(skey, []).append(tk)
 
+            code_files = [f for f in proj_listing if f.endswith((".gd", ".tscn", "project.godot"))][:60]
             for skey, spec_tickets in by_spec.items():
                 spec = self._compose_specialist_system_prompt(
                     skey,
@@ -505,11 +529,14 @@ class StudioOrchestratorV7:
                 fix_prompt = (
                     f"Visual QA Round {rnd} scored {score}/10 (target >= {VISUAL_QA_TARGET_SCORE}, 0 critical bugs).\n"
                     f"Current project info: main_scene={proj_info.get('main_scene')} | autoloads={json.dumps(proj_info.get('autoloads', {}))}\n"
+                    f"Actual project code/scene files: {json.dumps(code_files)}\n"
                     f"Godot capture log tail:\n{last_audit.get('log_tail', '')[-900:]}\n\n"
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
-                    "Read the existing files (`project.godot`, autoloads, main scene) with `read_file`, apply surgical fixes with `patch_file` or `write_file` "
-                    "(if screenshots are missing, ensure `AuditRunner` autoload in `project.godot` saves all 4 1280x720 PNGs into `OS.get_environment(\"SK_SCREENSHOT_DIR\")` when `SK_SCREENSHOT_AUDIT=1` and calls `get_tree().quit(0)`; ZERO BoxMesh, ZERO queue_free()), "
-                    "then call `run_godot_smoke` to verify 0 errors."
+                    "INSTRUCTIONS:\n"
+                    "1. Read `project.godot`, the `run/main_scene` file, and `AuditRunner` with `read_file` to find why the viewport failed to render the full 3D world + UI.\n"
+                    "2. Wire the real 3D scenes (`WorldEnvironment` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models from `res://assets/models/` + PBR environment/track) and styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/GARAGE`, `GAMEPLAY`, `RESULT/FINISH`). Remove any placeholder/debug label!\n"
+                    "3. Ensure `AuditRunner` switches between all 4 distinct states (waiting >= 8 rendered frames per state) before capturing each 1280x720 PNG into `SK_SCREENSHOT_DIR` and calling `get_tree().quit(0)`.\n"
+                    "4. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
                 )
                 self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
@@ -517,7 +544,7 @@ class StudioOrchestratorV7:
                     system_prompt=spec["system_prompt"],
                     task_prompt=fix_prompt,
                     tool_belt=tool_belt,
-                    max_turns=10,
+                    max_turns=16 if score < 3.0 else 10,
                     prefer_nim=True,
                 )
 

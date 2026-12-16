@@ -208,7 +208,7 @@ class DSHRunnerV7:
         # Strip internal fields (e.g. gemini_parts) before sending to OpenAI-compatible NIM endpoint
         clean_msgs: list[dict[str, Any]] = []
         for m in messages:
-            cm = {k: v for k, v in m.items() if k != "gemini_parts"}
+            cm = {k: v for k, v in m.items() if k not in ("gemini_parts", "gemini_model")}
             clean_msgs.append(cm)
         payload: dict[str, Any] = {
             "model": model,
@@ -269,7 +269,7 @@ class DSHRunnerV7:
                 contents.append({"role": "user", "parts": [{"text": str(m.get("content", ""))}]})
                 i += 1
             elif role == "assistant":
-                if m.get("gemini_parts"):
+                if m.get("gemini_parts") and m.get("gemini_model") == model:
                     contents.append({"role": "model", "parts": m["gemini_parts"]})
                 else:
                     parts: list[dict[str, Any]] = []
@@ -281,7 +281,10 @@ class DSHRunnerV7:
                             args_obj = json.loads(fn.get("arguments") or "{}")
                         except Exception:
                             args_obj = {}
-                        parts.append({"functionCall": {"name": fn.get("name"), "args": args_obj}})
+                        parts.append({
+                            "functionCall": {"name": fn.get("name"), "args": args_obj},
+                            "thoughtSignature": "skip_thought_signature_validator",
+                        })
                     if parts:
                         contents.append({"role": "model", "parts": parts})
                 i += 1
@@ -354,6 +357,7 @@ class DSHRunnerV7:
             "content": "\n".join(text_chunks).strip(),
             "tool_calls": tool_calls,
             "gemini_parts": resp_parts,
+            "gemini_model": model,
         }
 
     def run_agent_session(
@@ -463,6 +467,8 @@ class DSHRunnerV7:
                 assistant_entry["tool_calls"] = tool_calls
             if msg.get("gemini_parts"):
                 assistant_entry["gemini_parts"] = msg["gemini_parts"]
+            if msg.get("gemini_model"):
+                assistant_entry["gemini_model"] = msg["gemini_model"]
             messages.append(assistant_entry)
 
             turn_record: dict[str, Any] = {
