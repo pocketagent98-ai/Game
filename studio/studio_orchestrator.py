@@ -21,6 +21,8 @@ import base64
 import json
 import logging
 import os
+import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -35,7 +37,7 @@ from studio.skills_router import SkillsRouterV6
 logger = logging.getLogger("studio.orchestrator")
 
 VISUAL_QA_TARGET_SCORE = 8.5
-MAX_VISUAL_HEAL_ROUNDS = 5
+MAX_VISUAL_HEAL_ROUNDS = 7
 MAX_SMOKE_HEAL_ROUNDS = 4
 
 # Non-negotiable runtime contract between any generated Godot 4.8 game and the CI test harness
@@ -58,7 +60,8 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
      * UI & Camera Composition Lock (ALL 4 states): (a) Home Showcase frames the 3D hero cleanly with legible title & CTA; (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% styled panel — NEVER overlap the 3D hero); (c) Live Gameplay keeps the center viewport unobstructed with compact corner HUD; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
      * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
-     * In `SK_SCREENSHOT_AUDIT=1`: all 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`.
+     * In `SK_SCREENSHOT_AUDIT=1`: all 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`. State 3 (`03_race_gameplay.png`) MUST show unobstructed active mid-action gameplay with NO result/defeat/pause popup; State 4 (`04_finish_celebration.png`) MUST explicitly showcase the VICTORY celebration state (1st place / level cleared, positive earned rewards, celebration particles) — NEVER a Defeat screen.
+     * Any `CPUParticles3D` draw-pass mesh MUST use a colored/textured `StandardMaterial3D` with `transparency = BaseMaterial3D.TRANSPARENCY_ALPHA` and `billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES` (never opaque untextured white quads blocking the camera).
      * Ensure `MultiMeshInstance3D` is actively instantiated in the environment/track generator for repeated scenery props.
 2. Automated CI Verification Hooks (MUST work cleanly under Xvfb software OpenGL):
    - When `OS.get_environment("SK_SMOKE_TEST") == "1"`: boot cleanly, run brief autoplay, print ONE line:
@@ -481,13 +484,61 @@ class StudioOrchestratorV7:
         plan: dict[str, Any],
         max_rounds: int = MAX_VISUAL_HEAL_ROUNDS,
     ) -> dict[str, Any]:
-        """Capture 4 PNGs -> Gemini Multimodal Vision Critic -> route bug tickets -> patch -> re-verify (up to 5 rounds)."""
+        """Capture 4 PNGs -> Gemini Multimodal Vision Critic -> route bug tickets -> patch -> re-verify (up to 7 rounds)."""
         genre = str(plan.get("genre", "action_3d"))
         history: list[dict[str, Any]] = []
         last_audit: dict[str, Any] = {}
         last_verdict: dict[str, Any] = {}
+        best_score = -1.0
+        best_audit: dict[str, Any] = {}
+        best_verdict: dict[str, Any] = {}
+        snap_root = Path(tempfile.mkdtemp(prefix="sk_phase_c_best_"))
 
-        for rnd in range(1, max_rounds + 1):
+        def _save_best_snapshot() -> None:
+            for sub_name in ("code", "shots"):
+                dst = snap_root / sub_name
+                if dst.exists():
+                    shutil.rmtree(dst)
+                dst.mkdir(parents=True, exist_ok=True)
+            for fp in tool_belt.proj_dir.rglob("*"):
+                if not fp.is_file():
+                    continue
+                rel = fp.relative_to(tool_belt.proj_dir)
+                if rel.parts and rel.parts[0] in (".godot", "assets", "data"):
+                    continue
+                out_fp = snap_root / "code" / rel
+                out_fp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fp, out_fp)
+            for fn in REQUIRED_AUDIT_SCREENSHOTS:
+                sfp = tool_belt.screenshots_dir / fn
+                if sfp.is_file():
+                    shutil.copy2(sfp, snap_root / "shots" / fn)
+
+        def _restore_best_snapshot() -> None:
+            code_snap = snap_root / "code"
+            if code_snap.is_dir():
+                for fp in list(tool_belt.proj_dir.rglob("*")):
+                    if not fp.is_file():
+                        continue
+                    rel = fp.relative_to(tool_belt.proj_dir)
+                    if rel.parts and rel.parts[0] in (".godot", "assets", "data"):
+                        continue
+                    fp.unlink(missing_ok=True)
+                for fp in code_snap.rglob("*"):
+                    if fp.is_file():
+                        rel = fp.relative_to(code_snap)
+                        dst = tool_belt.proj_dir / rel
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(fp, dst)
+            shots_snap = snap_root / "shots"
+            if shots_snap.is_dir():
+                for fn in REQUIRED_AUDIT_SCREENSHOTS:
+                    sfp = shots_snap / fn
+                    if sfp.is_file():
+                        shutil.copy2(sfp, tool_belt.screenshots_dir / fn)
+
+        try:
+          for rnd in range(1, max_rounds + 1):
             logger.info("[Phase C Round %d/%d] Capturing 4 visual audit PNGs...", rnd, max_rounds)
             last_audit = tool_belt.capture_visual_audit()
             proj_listing = tool_belt.list_files(".", max_entries=160).get("files", [])
@@ -501,12 +552,26 @@ class StudioOrchestratorV7:
                 "verdict": last_verdict,
             })
 
-            (stage_dir / "bug_tickets.json").write_text(json.dumps(last_verdict, indent=2, ensure_ascii=False), encoding="utf-8")
-            (stage_dir / "bug_tickets_history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8")
-
             score = float(last_verdict.get("overall_score", 0.0))
             crit = int(last_verdict.get("critical_bug_count", 1))
             logger.info("[Phase C Round %d/%d] Score=%.2f/10 | critical_bugs=%d", rnd, max_rounds, score, crit)
+
+            is_clean = bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
+            if (is_clean and score >= best_score) or (best_score < 0.0):
+                best_score = score
+                best_audit = dict(last_audit)
+                best_verdict = dict(last_verdict)
+                _save_best_snapshot()
+            elif best_score > score + 0.5:
+                logger.warning("[Phase C Round %d] Regression detected (%.2f < best %.2f) — restoring best snapshot!", rnd, score, best_score)
+                _restore_best_snapshot()
+                last_audit = dict(best_audit)
+                last_verdict = dict(best_verdict)
+                score = best_score
+                crit = int(last_verdict.get("critical_bug_count", 1))
+
+            (stage_dir / "bug_tickets.json").write_text(json.dumps(last_verdict, indent=2, ensure_ascii=False), encoding="utf-8")
+            (stage_dir / "bug_tickets_history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8")
 
             if last_audit.get("all_valid") and last_audit.get("all_distinct", True) and not last_audit.get("errors") and score >= VISUAL_QA_TARGET_SCORE and crit == 0:
                 break
@@ -589,6 +654,13 @@ class StudioOrchestratorV7:
                     max_turns=16 if score < 3.0 else 12,
                     prefer_nim=True,
                 )
+
+        finally:
+            if best_score > float(last_verdict.get("overall_score", -1.0)):
+                _restore_best_snapshot()
+                last_audit = dict(best_audit)
+                last_verdict = dict(best_verdict)
+            shutil.rmtree(snap_root, ignore_errors=True)
 
         passed = (
             bool(last_audit.get("all_valid"))
