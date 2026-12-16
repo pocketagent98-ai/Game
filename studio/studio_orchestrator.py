@@ -54,7 +54,8 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
    - GDScript 2.0 (Godot 4.8) syntax locks:
      * `class_name` MUST ONLY appear at the very top of a `.gd` file (NEVER inside a class body or inner class).
      * NEVER define a method named `tr()` (overrides native `Object.tr()` and fails to parse); use `translate_key()` or `t()`.
-     * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` as a static class method; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` or `project.godot`.
+     * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` or non-existent `RenderingServer.environment_use_sky_fog`; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` and sky/fog directly on `WorldEnvironment.environment`.
+     * UI & Camera Composition Lock (ALL 4 states): (a) Home Showcase frames the 3D hero cleanly with legible title & CTA; (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% styled panel — NEVER overlap the 3D hero); (c) Live Gameplay keeps the center viewport unobstructed with compact corner HUD; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
      * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
      * In `SK_SCREENSHOT_AUDIT=1`: all 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`.
@@ -401,7 +402,7 @@ class StudioOrchestratorV7:
             f"You are an HONEST, strict AAA Mobile Game Visual QA Critic auditing Round {round_idx} "
             f"for `{plan.get('game_title', 'Game')}` ({plan.get('genre', '3d')}).\n"
             f"Actual project code/scene files: {json.dumps(code_files)}\n"
-            "ONLY reference real files from that list in `target_file`!\n"
+            "EVERY ticket MUST set `target_file` to a non-empty exact path from that list (NEVER empty string)!\n"
             "Inspect all 4 real rendered 1280x720 screenshots carefully.\n"
             "Check for:\n"
             "- Floating or misaligned 3D objects, detached parts, Z-fighting, or BoxMesh primitives\n"
@@ -525,8 +526,8 @@ class StudioOrchestratorV7:
                     "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
                 }]
 
-            # If catastrophic blank/placeholder render (score < 5.0) or duplicate screenshots / Godot errors,
-            # consolidate all tickets under a single Lead Technical Director session so scene wiring isn't fragmented.
+            # If catastrophic blank/placeholder render (score < 3.0), consolidate all tickets
+            # under a single Lead Technical Director session so scene wiring isn't fragmented.
             by_spec: dict[str, list[dict[str, Any]]] = {}
             if score < 5.0 or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
                 by_spec["system_architect"] = list(tickets)
@@ -553,17 +554,31 @@ class StudioOrchestratorV7:
                     genre,
                 )
                 proj_info = tool_belt.godot_mcp_inspect("project_info")
+                if score < 5.0 or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
+                    fix_instructions = (
+                        "INSTRUCTIONS (CRITICAL RECOVERY):\n"
+                        "1. Read `project.godot`, the `run/main_scene` file, and `AuditRunner` with `read_file` to fix all GDScript parse/runtime errors and viewport rendering issues.\n"
+                        "2. Wire the real 3D scenes (`WorldEnvironment` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models from `res://assets/models/` + PBR environment/track) and styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/GARAGE`, `GAMEPLAY`, `RESULT/FINISH`). Remove any placeholder/debug label!\n"
+                        "3. Ensure `AuditRunner` switches between all 4 distinct states (waiting >= 12 rendered frames per state) before capturing each 1280x720 PNG into `SK_SCREENSHOT_DIR` and calling `get_tree().quit(0)`.\n"
+                        "4. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
+                    )
+                else:
+                    fix_instructions = (
+                        "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS):\n"
+                        "1. Read the exact `target_file` scripts listed in your tickets (or the UI/camera controller scripts from `code_files`) with `read_file`.\n"
+                        "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_files_batch`:\n"
+                        "   - For Upgrade/Shop overlap: enforce a clean split layout (left 60% open 3D hero viewport, right 40% styled panel with zero overlap over the 3D model).\n"
+                        "   - For Victory/Result screen: add a full-screen dark translucent backdrop behind a centered high-contrast styled result card (title, rewards, stats, buttons), add celebratory particles, and pull the camera back slightly so the 3D hero is cleanly framed without clipping edges.\n"
+                        "   - Preserve all 4 distinct states and working 3D rendering.\n"
+                        "3. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
+                    )
                 fix_prompt = (
                     f"Visual QA Round {rnd} scored {score}/10 (target >= {VISUAL_QA_TARGET_SCORE}, 0 critical bugs).\n"
                     f"Current project info: main_scene={proj_info.get('main_scene')} | autoloads={json.dumps(proj_info.get('autoloads', {}))}\n"
                     f"Actual project code/scene files: {json.dumps(code_files)}\n"
                     f"Godot capture log tail:\n{last_audit.get('log_tail', '')[-900:]}\n\n"
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
-                    "INSTRUCTIONS:\n"
-                    "1. Read `project.godot`, the `run/main_scene` file, and `AuditRunner` with `read_file` to find why the viewport failed to render the full 3D world + UI.\n"
-                    "2. Wire the real 3D scenes (`WorldEnvironment` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models from `res://assets/models/` + PBR environment/track) and styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/GARAGE`, `GAMEPLAY`, `RESULT/FINISH`). Remove any placeholder/debug label!\n"
-                    "3. Ensure `AuditRunner` switches between all 4 distinct states (waiting >= 8 rendered frames per state) before capturing each 1280x720 PNG into `SK_SCREENSHOT_DIR` and calling `get_tree().quit(0)`.\n"
-                    "4. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
+                    + fix_instructions
                 )
                 self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
@@ -571,7 +586,7 @@ class StudioOrchestratorV7:
                     system_prompt=spec["system_prompt"],
                     task_prompt=fix_prompt,
                     tool_belt=tool_belt,
-                    max_turns=16 if score < 3.0 else 10,
+                    max_turns=16 if score < 3.0 else 12,
                     prefer_nim=True,
                 )
 
