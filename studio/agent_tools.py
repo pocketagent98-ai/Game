@@ -9,6 +9,7 @@ All file operations are strictly confined to `proj_dir` (`godot_project/`).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -419,19 +420,32 @@ class AgentToolBelt:
                     pass
 
         files_info: dict[str, Any] = {}
+        hashes: set[str] = set()
         all_valid = True
         for fn in REQUIRED_AUDIT_SCREENSHOTS:
             fp = self.screenshots_dir / fn
             w, h = _png_dimensions(fp)
             kb = round(fp.stat().st_size / 1024.0, 1) if fp.is_file() else 0.0
+            sha = hashlib.sha256(fp.read_bytes()).hexdigest()[:16] if fp.is_file() else ""
+            if sha:
+                hashes.add(sha)
             valid = fp.is_file() and w == 1280 and h == 720 and kb >= 8.0
             if not valid:
                 all_valid = False
-            files_info[fn] = {"exists": fp.is_file(), "width": w, "height": h, "size_kb": kb, "valid": valid}
+            files_info[fn] = {"exists": fp.is_file(), "width": w, "height": h, "size_kb": kb, "sha16": sha, "valid": valid}
+
+        all_distinct = len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)
+        if all_valid and not all_distinct:
+            errors.append(
+                f"DUPLICATE_SCREENSHOTS: Only {len(hashes)}/4 audit screenshots are visually distinct "
+                "(identical PNG bytes across states). Ensure AuditRunner switches states/cameras/UI and awaits >= 12 process_frame ticks before each save_png()."
+            )
 
         return {
-            "ok": rc == 0 and len(errors) == 0 and all_valid,
+            "ok": rc == 0 and len(errors) == 0 and all_valid and all_distinct,
             "all_valid": all_valid,
+            "all_distinct": all_distinct,
+            "distinct_count": len(hashes),
             "returncode": rc,
             "files": files_info,
             "errors": errors[:20],

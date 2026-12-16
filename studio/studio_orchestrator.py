@@ -55,6 +55,9 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
      * `class_name` MUST ONLY appear at the very top of a `.gd` file (NEVER inside a class body or inner class).
      * NEVER define a method named `tr()` (overrides native `Object.tr()` and fails to parse); use `translate_key()` or `t()`.
      * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` as a static class method; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` or `project.godot`.
+     * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
+     * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
+     * In `SK_SCREENSHOT_AUDIT=1`: all 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`.
      * Ensure `MultiMeshInstance3D` is actively instantiated in the environment/track generator for repeated scenery props.
 2. Automated CI Verification Hooks (MUST work cleanly under Xvfb software OpenGL):
    - When `OS.get_environment("SK_SMOKE_TEST") == "1"`: boot cleanly, run brief autoplay, print ONE line:
@@ -428,7 +431,7 @@ class StudioOrchestratorV7:
 
         last_err = ""
         for _retry in range(2):
-            for model in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+            for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash"):
                 try:
                     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                     payload = {
@@ -504,7 +507,7 @@ class StudioOrchestratorV7:
             crit = int(last_verdict.get("critical_bug_count", 1))
             logger.info("[Phase C Round %d/%d] Score=%.2f/10 | critical_bugs=%d", rnd, max_rounds, score, crit)
 
-            if last_audit.get("all_valid") and score >= VISUAL_QA_TARGET_SCORE and crit == 0:
+            if last_audit.get("all_valid") and last_audit.get("all_distinct", True) and not last_audit.get("errors") and score >= VISUAL_QA_TARGET_SCORE and crit == 0:
                 break
 
             if rnd >= max_rounds:
@@ -522,11 +525,21 @@ class StudioOrchestratorV7:
                     "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
                 }]
 
-            # If catastrophic blank/placeholder render (score < 3.0), consolidate all tickets
-            # under a single Lead Technical Director session so scene wiring isn't fragmented.
+            # If catastrophic blank/placeholder render (score < 5.0) or duplicate screenshots / Godot errors,
+            # consolidate all tickets under a single Lead Technical Director session so scene wiring isn't fragmented.
             by_spec: dict[str, list[dict[str, Any]]] = {}
-            if score < 3.0:
-                by_spec["system_architect"] = tickets
+            if score < 5.0 or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
+                by_spec["system_architect"] = list(tickets)
+                if last_audit.get("errors"):
+                    by_spec["system_architect"].append({
+                        "id": f"R{rnd}_GODOT_ERRORS",
+                        "severity": "critical",
+                        "screen": "all",
+                        "responsible_specialist": "system_architect",
+                        "target_file": "scripts/autoloads/audit_runner.gd",
+                        "issue": "Godot runtime/parse or duplicate screenshot errors: " + "; ".join(last_audit.get("errors", [])[:5]),
+                        "fix_instruction": "Fix every GDScript parse/runtime error first, then ensure AuditRunner transitions through 4 visually distinct 3D+UI states (awaiting >= 12 process_frame ticks per state) before saving each PNG.",
+                    })
             else:
                 for tk in tickets:
                     skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
@@ -564,6 +577,8 @@ class StudioOrchestratorV7:
 
         passed = (
             bool(last_audit.get("all_valid"))
+            and bool(last_audit.get("all_distinct", True))
+            and not bool(last_audit.get("errors"))
             and float(last_verdict.get("overall_score", 0.0)) >= VISUAL_QA_TARGET_SCORE
             and int(last_verdict.get("critical_bug_count", 1)) == 0
         )
