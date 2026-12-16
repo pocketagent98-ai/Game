@@ -150,13 +150,15 @@ class DSHRunnerV7:
                 data = json.loads(resp.read().decode("utf-8"))
             all_ids = [str(x.get("id", "")) for x in (data.get("data") or []) if isinstance(x, dict)]
             picks: list[str] = []
-            for kw in ("deepseek-v3", "qwen3-coder", "qwen3-235b", "qwen3-next", "llama-4", "deepseek-r1"):
+            skip_words = ("embed", "rerank", "guard", "reward", "parse", "ocr", "nemotron-vision", "clip", "flux", "sdxl", "audio", "whisper")
+            for kw in ("deepseek-v3", "deepseek", "qwen3-coder", "qwen3", "qwen2.5-coder", "llama-4", "llama-3.3", "llama-3.1-70b", "mistral-large"):
                 for mid in all_ids:
-                    if kw in mid.lower() and "embed" not in mid.lower() and mid not in picks:
+                    low = mid.lower()
+                    if kw in low and not any(sw in low for sw in skip_words) and mid not in picks:
                         picks.append(mid)
                         break
-            DSHRunnerV7._discovered_nim_models = picks[:3]
-            logger.info("[dsh_runner] Discovered live NIM models: %s", DSHRunnerV7._discovered_nim_models)
+            DSHRunnerV7._discovered_nim_models = picks[:4]
+            logger.info("[dsh_runner] Discovered live NIM models (%d total catalog): %s", len(all_ids), DSHRunnerV7._discovered_nim_models)
         except Exception as exc:
             logger.warning("[dsh_runner] NIM model discovery skipped: %s", exc)
             DSHRunnerV7._discovered_nim_models = []
@@ -498,6 +500,10 @@ class DSHRunnerV7:
                     fpath = str(result.get("path", ""))
                     if fpath and fpath not in session_log["files_written"]:
                         session_log["files_written"].append(fpath)
+                elif fn_name == "write_files_batch":
+                    for fpath in result.get("written", []):
+                        if fpath and fpath not in session_log["files_written"]:
+                            session_log["files_written"].append(fpath)
 
                 result_str = json.dumps(result, ensure_ascii=False)
                 if len(result_str) > 12000:

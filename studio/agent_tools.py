@@ -490,6 +490,30 @@ class AgentToolBelt:
             {
                 "type": "function",
                 "function": {
+                    "name": "write_files_batch",
+                    "description": "Create or overwrite multiple files in godot_project/ in ONE turn to save API calls (BoxMesh & gameplay queue_free forbidden).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "rel_path": {"type": "string"},
+                                        "content": {"type": "string"},
+                                    },
+                                    "required": ["rel_path", "content"],
+                                },
+                            },
+                        },
+                        "required": ["files"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "patch_file",
                     "description": "Replace an exact substring inside an existing file in godot_project/.",
                     "parameters": {
@@ -567,6 +591,21 @@ class AgentToolBelt:
                 )
             if name == "write_file":
                 return self.write_file(str(arguments["rel_path"]), str(arguments["content"]))
+            if name == "write_files_batch":
+                entries = arguments.get("files") or []
+                results = []
+                written = []
+                all_ok = True
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    r = self.write_file(str(item.get("rel_path", "")), str(item.get("content", "")))
+                    results.append(r)
+                    if r.get("ok"):
+                        written.append(str(r.get("path", "")))
+                    else:
+                        all_ok = False
+                return {"ok": all_ok, "written": written, "count": len(written), "results": results}
             if name == "patch_file":
                 return self.patch_file(
                     str(arguments["rel_path"]),
@@ -600,6 +639,7 @@ class AgentToolBelt:
             lf = belt.list_files(".")
             mcp = belt.godot_mcp_inspect("project_info")
 
+            # Verify sandbox path traversal protection
             traversal_blocked = False
             try:
                 belt.read_file("../escape.txt")

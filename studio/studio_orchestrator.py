@@ -214,6 +214,9 @@ class StudioOrchestratorV7:
         genre = str(plan.get("genre", "action_3d"))
         title = str(plan.get("game_title", "Untitled Game"))
         module_results: list[dict[str, Any]] = []
+        data_dir = tool_belt.proj_dir / "data"
+        bridge_compact = _summarize_json_file(data_dir / "stage2_master_bridge.json", 3200)
+        bp_compact = _summarize_json_file(data_dir / "blueprint.json", 1800)
 
         for mod in plan.get("modules", []):
             mod_id = str(mod.get("id", "module"))
@@ -247,11 +250,13 @@ class StudioOrchestratorV7:
                 f"Requirements:\n- " + "\n- ".join(str(r) for r in reqs) + "\n\n"
                 f"Acceptance Tests:\n- " + "\n- ".join(str(t) for t in tests) + "\n\n"
                 f"Current project files (sample): {json.dumps(existing.get('files', [])[:80])}\n\n"
-                "INSTRUCTIONS:\n"
-                "1. Inspect `data/stage2_master_bridge.json` and `data/blueprint.json` with `read_file` as needed.\n"
-                "2. If working with 3D `.glb` models, call `inspect_glb_bounds` on sample `.glb` files so sizing/grounding/mounts are mathematically accurate.\n"
-                "3. Write clean, complete, production-grade Godot 4.8 GDScript 2.0 files using `write_file` (ZERO `BoxMesh`, ZERO `queue_free()` in gameplay loops, strict typed GDScript).\n"
-                "4. After writing your target files, call `godot_mcp_inspect(action='project_info')` to verify layout, and reply with a concise summary."
+                f"=== stage2_master_bridge.json (excerpt) ===\n{bridge_compact}\n\n"
+                f"=== blueprint.json (excerpt) ===\n{bp_compact}\n\n"
+                "EFFICIENCY & QUALITY INSTRUCTIONS:\n"
+                "1. Use `write_files_batch` to write ALL target files for this module in 1–2 tool calls (do NOT waste turns writing 1 file per turn!).\n"
+                "2. If working with 3D `.glb` models, call `inspect_glb_bounds` on 1 sample `.glb` if needed.\n"
+                "3. Write complete, production-grade Godot 4.8 GDScript 2.0 files (ZERO `BoxMesh`, ZERO `queue_free()` in gameplay loops, strict typed GDScript).\n"
+                "4. Do NOT call `run_godot_import` inside modules 1–3 (full import/smoke runs automatically after module 4). Once all target files are written, reply with DONE."
                 + integration_note
             )
 
@@ -262,7 +267,7 @@ class StudioOrchestratorV7:
                 system_prompt=spec["system_prompt"],
                 task_prompt=task_prompt,
                 tool_belt=tool_belt,
-                max_turns=20,
+                max_turns=8,
                 prefer_nim=True,
             )
             module_results.append({
@@ -417,35 +422,39 @@ class StudioOrchestratorV7:
         parts.append({"text": prompt})
 
         last_err = ""
-        for model in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"):
-            try:
-                url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
-                payload = {
-                    "contents": [{"role": "user", "parts": parts}],
-                    "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
-                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
-                }
-                req = urlrequest.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urlrequest.urlopen(req, timeout=120) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                resp_parts = body["candidates"][0]["content"]["parts"]
-                raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
-                parsed = safe_extract_json(raw)
-                if isinstance(parsed, dict) and "overall_score" in parsed:
-                    parsed["round"] = round_idx
-                    parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
-                    parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
-                    parsed["judge_model"] = f"gemini:{model}"
-                    return parsed
-            except Exception as exc:
-                last_err = f"{model}: {exc}"
-                logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
-                time.sleep(2.0)
+        for _retry in range(2):
+            for model in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+                try:
+                    url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
+                    payload = {
+                        "contents": [{"role": "user", "parts": parts}],
+                        "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
+                        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                    }
+                    req = urlrequest.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlrequest.urlopen(req, timeout=120) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    resp_parts = body["candidates"][0]["content"]["parts"]
+                    raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
+                    parsed = safe_extract_json(raw)
+                    if isinstance(parsed, dict) and "overall_score" in parsed:
+                        parsed["round"] = round_idx
+                        parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
+                        parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
+                        parsed["judge_model"] = f"gemini:{model}"
+                        return parsed
+                except Exception as exc:
+                    last_err = f"{model}: {exc}"
+                    logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
+                    time.sleep(2.5)
+            if _retry == 0 and "429" in last_err:
+                logger.info("[Phase C Vision Critic] All models rate-limited; waiting 35s before retry...")
+                time.sleep(35.0)
 
         return {
             "round": round_idx,
