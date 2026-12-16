@@ -3,8 +3,9 @@
 Wires:
 1. Real `dsh` (`@deepseek-ai/dsh` / `deepseek-harness-sdk`) binary verification (`dsh --version`),
    `$DSH_HOME/cordis.patch.yml` NVIDIA NIM provider configuration, and `dsh --profile headless` invocation.
-2. Thread-safe OpenAI-compatible NVIDIA NIM (`deepseek-ai/deepseek-v3.2`, `qwen/qwen3-coder-480b-a35b-instruct`)
-   multi-turn tool-calling loop with strict >= 2.05s (30 RPM) lock + Gemini (`gemini-2.5-flash`) fallback.
+2. Thread-safe OpenAI-compatible NVIDIA NIM multi-turn tool-calling loop with strict >= 2.05s (30 RPM) lock
+   + Gemini (`gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`) native function-calling fallback
+   with exact `thoughtSignature` preservation and batched `functionResponse` parts.
 3. Complete structured transcript capture for `agent_transcript.json` with ZERO secret/token leaks.
 """
 
@@ -13,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -25,7 +25,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from studio.agent_tools import AgentToolBelt
-from studio.router import GEMINI_API_BASE, NIM_ENDPOINT, NIM_MIN_GAP_SECONDS, StudioRouterV6, safe_extract_json
+from studio.router import GEMINI_API_BASE, NIM_ENDPOINT, NIM_MIN_GAP_SECONDS, StudioRouterV6
 
 logger = logging.getLogger("studio.dsh_runner")
 
@@ -33,13 +33,15 @@ CACHE_ROOT = Path.home() / ".cache" / "sk_studio_v6"
 DSH_HOME_DIR = CACHE_ROOT / "dsh_home"
 
 NIM_AGENT_MODELS = [
-    "deepseek-ai/deepseek-v3.2",
-    "qwen/qwen3-coder-480b-a35b-instruct",
+    "deepseek-ai/deepseek-v3.1",
+    "meta/llama-3.3-70b-instruct",
+    "qwen/qwen2.5-coder-32b-instruct",
 ]
 
 GEMINI_AGENT_MODELS = [
     "gemini-2.5-flash",
-    "gemini-2.5-pro",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
 ]
 
 
@@ -70,10 +72,10 @@ def ensure_dsh_provider_config(dsh_home: Path | None = None) -> Path:
         "        api: openai-completions\n"
         "        baseURL: https://integrate.api.nvidia.com/v1\n"
         "        models:\n"
-        "          - id: deepseek-ai/deepseek-v3.2\n"
-        "            name: DeepSeek V3.2 (NVIDIA NIM)\n"
-        "          - id: qwen/qwen3-coder-480b-a35b-instruct\n"
-        "            name: Qwen3 Coder 480B (NVIDIA NIM)\n"
+        "          - id: deepseek-ai/deepseek-v3.1\n"
+        "            name: DeepSeek V3.1 (NVIDIA NIM)\n"
+        "          - id: meta/llama-3.3-70b-instruct\n"
+        "            name: Llama 3.3 70B Instruct (NVIDIA NIM)\n"
     )
     patch_path.write_text(yaml_content, encoding="utf-8")
     return patch_path
@@ -102,6 +104,7 @@ class DSHRunnerV7:
 
     _nim_lock = threading.Lock()
     _last_nim_ts: float = 0.0
+    _dead_providers: set[str] = set()
 
     def __init__(self, router: StudioRouterV6 | None = None) -> None:
         self.router = router or StudioRouterV6()
@@ -161,9 +164,14 @@ class DSHRunnerV7:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
         self._wait_nim_gap()
+        # Strip internal fields (e.g. gemini_parts) before sending to OpenAI-compatible NIM endpoint
+        clean_msgs: list[dict[str, Any]] = []
+        for m in messages:
+            cm = {k: v for k, v in m.items() if k != "gemini_parts"}
+            clean_msgs.append(cm)
         payload: dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": clean_msgs,
             "tools": tools,
             "tool_choice": "auto",
             "max_tokens": max_tokens,
@@ -208,41 +216,55 @@ class DSHRunnerV7:
             })
 
         contents: list[dict[str, Any]] = []
-        for m in messages:
+        i = 0
+        while i < len(messages):
+            m = messages[i]
             role = m.get("role")
             if role == "system":
+                i += 1
                 continue
             if role == "user":
                 contents.append({"role": "user", "parts": [{"text": str(m.get("content", ""))}]})
+                i += 1
             elif role == "assistant":
-                parts: list[dict[str, Any]] = []
-                if m.get("content"):
-                    parts.append({"text": str(m["content"])})
-                for tc in m.get("tool_calls") or []:
-                    fn = tc.get("function") or {}
-                    try:
-                        args_obj = json.loads(fn.get("arguments") or "{}")
-                    except Exception:
-                        args_obj = {}
-                    parts.append({"functionCall": {"name": fn.get("name"), "args": args_obj}})
-                if parts:
-                    contents.append({"role": "model", "parts": parts})
+                if m.get("gemini_parts"):
+                    contents.append({"role": "model", "parts": m["gemini_parts"]})
+                else:
+                    parts: list[dict[str, Any]] = []
+                    if m.get("content"):
+                        parts.append({"text": str(m["content"])})
+                    for tc in m.get("tool_calls") or []:
+                        fn = tc.get("function") or {}
+                        try:
+                            args_obj = json.loads(fn.get("arguments") or "{}")
+                        except Exception:
+                            args_obj = {}
+                        parts.append({"functionCall": {"name": fn.get("name"), "args": args_obj}})
+                    if parts:
+                        contents.append({"role": "model", "parts": parts})
+                i += 1
             elif role == "tool":
-                try:
-                    resp_obj = json.loads(str(m.get("content") or "{}"))
-                except Exception:
-                    resp_obj = {"result": str(m.get("content") or "")}
-                if not isinstance(resp_obj, dict):
-                    resp_obj = {"result": resp_obj}
-                contents.append({
-                    "role": "user",
-                    "parts": [{
+                # Batch all consecutive tool responses into a single Gemini user turn
+                fr_parts: list[dict[str, Any]] = []
+                while i < len(messages) and messages[i].get("role") == "tool":
+                    tm = messages[i]
+                    try:
+                        resp_obj = json.loads(str(tm.get("content") or "{}"))
+                    except Exception:
+                        resp_obj = {"result": str(tm.get("content") or "")}
+                    if not isinstance(resp_obj, dict):
+                        resp_obj = {"result": resp_obj}
+                    fr_parts.append({
                         "functionResponse": {
-                            "name": str(m.get("name", "tool")),
+                            "name": str(tm.get("name", "tool")),
                             "response": resp_obj,
                         }
-                    }],
-                })
+                    })
+                    i += 1
+                if fr_parts:
+                    contents.append({"role": "user", "parts": fr_parts})
+            else:
+                i += 1
 
         url = f"{GEMINI_API_BASE}/{model}:generateContent?key={self.gemini_api_key}"
         payload: dict[str, Any] = {
@@ -271,6 +293,8 @@ class DSHRunnerV7:
         for idx, p in enumerate(resp_parts):
             if not isinstance(p, dict):
                 continue
+            if p.get("thought"):
+                continue
             if "text" in p and p["text"]:
                 text_chunks.append(str(p["text"]))
             if "functionCall" in p:
@@ -283,7 +307,12 @@ class DSHRunnerV7:
                         "arguments": json.dumps(fc.get("args") or {}),
                     },
                 })
-        return {"role": "assistant", "content": "\n".join(text_chunks).strip(), "tool_calls": tool_calls}
+        return {
+            "role": "assistant",
+            "content": "\n".join(text_chunks).strip(),
+            "tool_calls": tool_calls,
+            "gemini_parts": resp_parts,
+        }
 
     def run_agent_session(
         self,
@@ -334,20 +363,30 @@ class DSHRunnerV7:
             last_err = ""
 
             for kind, model in providers:
+                prov_key = f"{kind}:{model}"
+                if prov_key in DSHRunnerV7._dead_providers:
+                    continue
                 try:
                     if kind == "nim":
                         msg = self._call_nim_chat_tools(model, messages, tools)
                     else:
                         msg = self._call_gemini_tool_turn(model, system_prompt, messages, tools)
-                    model_used = f"{kind}:{model}"
+                    model_used = prov_key
                     break
                 except urlerror.HTTPError as exc:
-                    last_err = f"{kind}:{model} HTTP {exc.code}"
+                    err_body = ""
+                    try:
+                        err_body = exc.read().decode("utf-8", errors="replace")[:200]
+                    except Exception:
+                        pass
+                    last_err = f"{prov_key} HTTP {exc.code} {err_body}".strip()
                     logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
-                    if exc.code in (429, 500, 502, 503, 504):
+                    if exc.code in (404, 410):
+                        DSHRunnerV7._dead_providers.add(prov_key)
+                    elif exc.code in (429, 500, 502, 503, 504):
                         time.sleep(3.0)
                 except Exception as exc:
-                    last_err = f"{kind}:{model} {exc}"
+                    last_err = f"{prov_key} {exc}"
                     logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
 
             if msg is None:
@@ -363,6 +402,8 @@ class DSHRunnerV7:
             assistant_entry: dict[str, Any] = {"role": "assistant", "content": content}
             if tool_calls:
                 assistant_entry["tool_calls"] = tool_calls
+            if msg.get("gemini_parts"):
+                assistant_entry["gemini_parts"] = msg["gemini_parts"]
             messages.append(assistant_entry)
 
             turn_record: dict[str, Any] = {
@@ -420,7 +461,7 @@ class DSHRunnerV7:
         return session_log
 
     def self_test(self) -> dict[str, Any]:
-        """Verify real `dsh` CLI + `$DSH_HOME/cordis.patch.yml` + live tool-calling roundtrip."""
+        """Verify real `dsh` CLI + `$DSH_HOME/cordis.patch.yml` + live multi-turn tool-calling roundtrip."""
         dsh_info = get_dsh_version()
         tmp = Path(f"/tmp/sk_v7_dsh_selftest_{int(time.time())}")
         tmp.mkdir(parents=True, exist_ok=True)
@@ -441,13 +482,15 @@ class DSHRunnerV7:
                 for t in session.get("turns", [])
                 for tc in t.get("tool_calls", [])
             )
-            ok = dsh_info.get("installed", False) and self.dsh_patch_path.is_file() and tool_called
+            session_done = session.get("status") == "DONE"
+            ok = dsh_info.get("installed", False) and self.dsh_patch_path.is_file() and tool_called and session_done
             return {
                 "component": "dsh_runner",
                 "status": "PASS" if ok else "FAIL",
                 "dsh_cli": dsh_info,
                 "cordis_patch_yml": str(self.dsh_patch_path),
                 "live_tool_call_ok": tool_called,
+                "session_status": session.get("status"),
                 "models_used": session.get("models_used", []),
                 "turns_executed": len(session.get("turns", [])),
             }
