@@ -434,39 +434,81 @@ class StudioOrchestratorV7:
         parts.append({"text": prompt})
 
         last_err = ""
-        for _retry in range(2):
-            for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash"):
+        for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"):
+            try:
+                url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
+                payload = {
+                    "contents": [{"role": "user", "parts": parts}],
+                    "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
+                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                }
+                req = urlrequest.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlrequest.urlopen(req, timeout=120) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                resp_parts = body["candidates"][0]["content"]["parts"]
+                raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
+                parsed = safe_extract_json(raw)
+                if isinstance(parsed, dict) and "overall_score" in parsed:
+                    parsed["round"] = round_idx
+                    parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
+                    parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
+                    parsed["judge_model"] = f"gemini:{model}"
+                    return parsed
+            except Exception as exc:
+                last_err = f"{model}: {exc}"
+                logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
+                time.sleep(1.5)
+
+        # Honest Multimodal Vision Fallback via NVIDIA NIM (30 RPM free tier) when Gemini hits 429/503
+        nim_key = os.environ.get("NVIDIA_API_KEY", "").strip()
+        if nim_key:
+            nim_content: list[dict[str, Any]] = []
+            for fn in attached:
+                fp = screenshots_dir / fn
+                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                nim_content.append({"type": "text", "text": f"Screenshot `{fn}`:"})
+                nim_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+            nim_content.append({"type": "text", "text": prompt})
+            for vmodel in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "google/gemma-3-12b-it"):
                 try:
-                    url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
-                    payload = {
-                        "contents": [{"role": "user", "parts": parts}],
-                        "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
-                        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                    nim_payload = {
+                        "model": vmodel,
+                        "messages": [
+                            {"role": "system", "content": qa_spec["system_prompt"][:2500]},
+                            {"role": "user", "content": nim_content},
+                        ],
+                        "temperature": 0.15,
+                        "max_tokens": 2048,
                     }
-                    req = urlrequest.Request(
-                        url,
-                        data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                    nim_req = urlrequest.Request(
+                        "https://integrate.api.nvidia.com/v1/chat/completions",
+                        data=json.dumps(nim_payload).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {nim_key}",
+                        },
                         method="POST",
                     )
-                    with urlrequest.urlopen(req, timeout=120) as resp:
+                    with urlrequest.urlopen(nim_req, timeout=150) as resp:
                         body = json.loads(resp.read().decode("utf-8"))
-                    resp_parts = body["candidates"][0]["content"]["parts"]
-                    raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
+                    raw = str(body["choices"][0]["message"].get("content") or "")
                     parsed = safe_extract_json(raw)
                     if isinstance(parsed, dict) and "overall_score" in parsed:
                         parsed["round"] = round_idx
                         parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
                         parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
-                        parsed["judge_model"] = f"gemini:{model}"
+                        parsed["judge_model"] = f"nim:{vmodel}"
+                        logger.info("[Phase C Vision Critic] Scored cleanly via nim:%s (%.2f/10)", vmodel, parsed["overall_score"])
                         return parsed
                 except Exception as exc:
-                    last_err = f"{model}: {exc}"
-                    logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
-                    time.sleep(2.5)
-            if _retry == 0 and "429" in last_err:
-                logger.info("[Phase C Vision Critic] All models rate-limited; waiting 35s before retry...")
-                time.sleep(35.0)
+                    last_err = f"nim:{vmodel}: {exc}"
+                    logger.warning("[Phase C Vision Critic] nim:%s failed: %s", vmodel, last_err)
+                    time.sleep(2.0)
 
         return {
             "round": round_idx,
@@ -556,13 +598,14 @@ class StudioOrchestratorV7:
             crit = int(last_verdict.get("critical_bug_count", 1))
             logger.info("[Phase C Round %d/%d] Score=%.2f/10 | critical_bugs=%d", rnd, max_rounds, score, crit)
 
-            is_clean = bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
-            if (is_clean and score >= best_score) or (best_score < 0.0):
+            judge_failed = str(last_verdict.get("judge_model", "")) == "failed"
+            is_clean = (not judge_failed) and bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
+            if (is_clean and score >= best_score) or (best_score < 0.0 and not judge_failed):
                 best_score = score
                 best_audit = dict(last_audit)
                 best_verdict = dict(last_verdict)
                 _save_best_snapshot()
-            elif best_score > score + 0.5:
+            elif (not judge_failed) and best_score > score + 0.5:
                 logger.warning("[Phase C Round %d] Regression detected (%.2f < best %.2f) — restoring best snapshot!", rnd, score, best_score)
                 _restore_best_snapshot()
                 last_audit = dict(best_audit)
