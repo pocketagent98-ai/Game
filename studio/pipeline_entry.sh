@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# SK Game Studio v7.0 — Cached Runner Bootstrap (Real dsh + CCGS + Godot 4.8 + Sculta + Godot MCP)
+# SK Game Studio v7.0 — Cached Runner Bootstrap (Zero-Hardcode Guard + Real dsh + CCGS + Godot 4.8 + Godot MCP)
 set -euo pipefail
+
+# MANDATORY FIRST STEP ON EVERY WORKFLOW RUN: Zero-Hardcode CI Guard
+echo "[v7-guard] Running Mandatory Zero-Hardcode CI Guard (studio/test_zero_hardcoded_game.py)..."
+python3 studio/test_zero_hardcoded_game.py
 
 CACHE_ROOT="${HOME}/.cache/sk_studio_v6"
 DSH_HOME="${CACHE_ROOT}/dsh_home"
@@ -24,30 +28,24 @@ ensure_stage1_tools() {
       curl -fsSL -L "${APKEEP_URL}" -o /tmp/apkeep_bin
       chmod +x /tmp/apkeep_bin
       mv /tmp/apkeep_bin "${CACHE_ROOT}/bin/apkeep"
-      echo "[v7-entry] Installed apkeep -> ${CACHE_ROOT}/bin/apkeep"
-    else
-      echo "[v7-entry] WARNING: Could not resolve apkeep release URL; APKPure direct curl will be used."
     fi
   fi
-  echo "[v7-entry] Stage 1 tools: apktool=$(command -v apktool || echo missing) | apkeep=$(command -v apkeep || echo missing)"
 }
 
 ensure_dsh_harness() {
   echo "[v7-entry] Ensuring real DeepSeek Harness (dsh) in ${CACHE_ROOT}/dsh..."
   if [ ! -x "${CACHE_ROOT}/bin/dsh" ] && ! command -v dsh >/dev/null 2>&1; then
-    if command -v npm >/dev/null 2>&1; then
+    python3 -m pip install -q deepseek-harness-sdk || true
+    PY_DSH="$(command -v dsh || true)"
+    if [ -n "${PY_DSH}" ]; then
+      ln -sfn "${PY_DSH}" "${CACHE_ROOT}/bin/dsh"
+    fi
+    if [ ! -x "${CACHE_ROOT}/bin/dsh" ] && command -v npm >/dev/null 2>&1; then
       export npm_config_cache="${CACHE_ROOT}/npm_cache"
       mkdir -p "${npm_config_cache}"
       npm install --prefix "${CACHE_ROOT}/dsh" --no-audit --no-fund @deepseek-ai/dsh || true
       if [ -x "${CACHE_ROOT}/dsh/node_modules/.bin/dsh" ]; then
         ln -sfn "${CACHE_ROOT}/dsh/node_modules/.bin/dsh" "${CACHE_ROOT}/bin/dsh"
-      fi
-    fi
-    if [ ! -x "${CACHE_ROOT}/bin/dsh" ] && ! command -v dsh >/dev/null 2>&1; then
-      python3 -m pip install -q deepseek-harness-sdk || true
-      PY_DSH="$(command -v dsh || true)"
-      if [ -n "${PY_DSH}" ]; then
-        ln -sfn "${PY_DSH}" "${CACHE_ROOT}/bin/dsh"
       fi
     fi
   fi
@@ -70,7 +68,6 @@ DSH_YAML
   echo "[v7-entry] dsh=$(command -v dsh || echo missing) | version=$(dsh --version 2>/dev/null | head -n1 || echo unavailable)"
 }
 
-# Fast-path for Stage 1 only
 IS_STAGE1_ONLY=0
 for ((i=1; i<=$#; i++)); do
   arg="${!i}"
@@ -87,11 +84,6 @@ done
 if [ "${IS_STAGE1_ONLY}" -eq 1 ]; then
   cleanup_stage1() {
     rm -rf /tmp/sk_stage1_ref /tmp/ephemeral_re /tmp/apkeep_bin
-    if [ -e /tmp/sk_stage1_ref ]; then
-      echo "[Stage1 Cleanup] ERROR: /tmp/sk_stage1_ref still exists!" >&2
-    else
-      echo "[Stage1 Cleanup] VERIFIED: /tmp/sk_stage1_ref permanently deleted."
-    fi
   }
   trap cleanup_stage1 EXIT
   ensure_stage1_tools
@@ -99,7 +91,6 @@ if [ "${IS_STAGE1_ONLY}" -eq 1 ]; then
   exit $?
 fi
 
-# Fast-path for Part A (stage1_video_study) + Part B (stage2)
 IS_STAGE2_ONLY=0
 for ((i=1; i<=$#; i++)); do
   arg="${!i}"
@@ -116,23 +107,11 @@ done
 if [ "${IS_STAGE2_ONLY}" -eq 1 ]; then
   cleanup_stage2() {
     rm -rf /tmp/sk_video_ref /tmp/sculta_stage2_* /tmp/sk_v6_sculta_* /tmp/sk_stage2_dl_* /tmp/sculta_src /tmp/sf_raw_cars_* /tmp/sf_wheels_* /tmp/stage2_*
-    if ls -d /tmp/sk_video_ref /tmp/sculta_stage2_* /tmp/sk_v6_sculta_* /tmp/sk_stage2_dl_* >/dev/null 2>&1; then
-      echo "[Stage2 Cleanup] ERROR: /tmp stage2/video temp directories still exist!" >&2
-    else
-      echo "[Stage2 Cleanup] VERIFIED: /tmp/sk_video_ref, sculta & stage2 temp folders permanently deleted."
-    fi
   }
   trap cleanup_stage2 EXIT
   if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true update -qq
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends ffmpeg curl unzip jq >/dev/null
-  fi
-  if [ ! -x "${CACHE_ROOT}/bin/apkeep" ] && ! command -v apkeep >/dev/null 2>&1; then
-    APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest" \
-      | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
-    if [ -n "${APKEEP_URL}" ]; then
-      curl -fsSL -L "${APKEEP_URL}" -o /tmp/apkeep_bin && chmod +x /tmp/apkeep_bin && mv /tmp/apkeep_bin "${CACHE_ROOT}/bin/apkeep" || true
-    fi
   fi
   if ! command -v yt-dlp >/dev/null 2>&1; then
     python3 -m pip install -q --upgrade yt-dlp || true
@@ -147,7 +126,6 @@ exec npx -y sculta-3d "$@"
 WASM_EOF
     chmod +x "${CACHE_ROOT}/bin/sculta"
   fi
-  echo "[v7-entry] PartA+Stage2 tools: ffmpeg=$(command -v ffmpeg || echo missing) | yt-dlp=$(command -v yt-dlp || echo missing) | apkeep=$(command -v apkeep || echo missing) | sculta=$(command -v sculta || echo missing)"
   "$@"
   exit $?
 fi
@@ -191,7 +169,6 @@ if [ ! -x "${GODOT_BIN}" ]; then
     echo "[v7-entry] ERROR: Could not resolve Godot 4.8 binary URL" >&2
     exit 1
   fi
-  echo "[v7-entry] Downloading Godot from ${GODOT_URL}..."
   curl -fsSL --ipv4 "${GODOT_URL}" -o /tmp/godot48.zip
   unzip -qo /tmp/godot48.zip -d /tmp/godot48_extract
   mv /tmp/godot48_extract/Godot_*_linux.x86_64 "${GODOT_BIN}"
@@ -202,7 +179,6 @@ if [ ! -x "${GODOT_BIN}" ]; then
   TPL_DEST="${CACHE_ROOT}/godot/templates/${GODOT_VER_DIR}"
   mkdir -p "${TPL_DEST}"
   if [ ! -f "${TPL_DEST}/android_release.apk" ]; then
-    echo "[v7-entry] Downloading Godot Export Templates from ${TPL_URL}..."
     curl -fsSL --ipv4 "${TPL_URL}" -o /tmp/godot48_tpl.tpz
     unzip -qo /tmp/godot48_tpl.tpz -d /tmp/godot48_tpl_extract
     cp -rf /tmp/godot48_tpl_extract/templates/* "${TPL_DEST}/"
@@ -217,7 +193,7 @@ if [ -f "${CACHE_ROOT}/godot/version.txt" ]; then
 fi
 ln -sfn "${GODOT_BIN}" "${CACHE_ROOT}/bin/godot"
 
-echo "[v7-entry] 4/7 Ensuring real wrong-nebula/sculta (offline-only /tmp & cache; NEVER in APK)..."
+echo "[v7-entry] 4/7 Ensuring real wrong-nebula/sculta..."
 SCULTA_BIN="${CACHE_ROOT}/sculta/sculta"
 if [ -x "${SCULTA_BIN}" ]; then
   ln -sfn "${SCULTA_BIN}" "${CACHE_ROOT}/bin/sculta"
@@ -266,7 +242,7 @@ if [ ! -d "${ROLES_UPSTREAM_DIR}/.claude/agents" ] || [ ! -d "${ROLES_UPSTREAM_D
   rm -rf /tmp/ccgs_src
 fi
 
-echo "[v7-entry] 7/7 Starting PulseAudio null-sink (real audio capture for walkthrough.mp4)..."
+echo "[v7-entry] 7/7 Starting PulseAudio null-sink..."
 pulseaudio --check >/dev/null 2>&1 || pulseaudio --start --exit-idle-time=-1 || true
 pactl list short sinks 2>/dev/null | grep -q "sk_null" || pactl load-module module-null-sink sink_name=sk_null >/dev/null 2>&1 || true
 pactl set-default-sink sk_null >/dev/null 2>&1 || true

@@ -83,47 +83,11 @@ def run_f7_factory_verify() -> dict[str, Any]:
 
 
 def run_f6_1_verify() -> dict[str, Any]:
-    """Verify F6-1 Infra, Cache, Godot 4.8, Sculta, MCP, Audio & Router."""
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    protected_ok = (ROOT / "published_games").is_dir() and (ROOT / ".github" / "workflows" / "sync_workflows.yml").is_file()
-
-    cache_root = Path.home() / ".cache" / "sk_studio_v6"
-    tools_status = {
-        "godot": _cmd_version(["godot", "--version"]),
-        "dsh": _cmd_version(["dsh", "--version"]),
-        "sculta_present": shutil.which("sculta") is not None,
-        "ffmpeg": _cmd_version(["ffmpeg", "-version"]),
-        "pulseaudio": _cmd_version(["pulseaudio", "--version"]),
-        "xvfb": shutil.which("xvfb-run") is not None,
-        "node": _cmd_version(["node", "--version"]),
-        "godot_ai_mcp_cloned": (cache_root / "mcp" / "godot-ai").is_dir(),
-        "export_templates_cached": any((cache_root / "godot" / "templates").glob("*/android_release.apk")),
-    }
-
-    router = StudioRouterV6()
-    router_report = router.self_test()
-
-    ok = (
-        protected_ok
-        and "4.8" in tools_status["godot"]
-        and tools_status["sculta_present"]
-        and tools_status["xvfb"]
-        and tools_status["export_templates_cached"]
-        and router_report.get("ok", False)
-    )
-    report = {
-        "checkpoint": "F6-1",
-        "status": "PASS" if ok else "FAIL",
-        "tools": tools_status,
-        "router": router_report,
-    }
-    (OUT_DIR / "f6_1_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(json.dumps(report, indent=2))
-    return report
+    """Delegates to v7.0 Factory Verification (Zero-Hardcode CI Guard + real dsh + CCGS + 39 Godot skills + Godot MCP)."""
+    return run_f7_factory_verify()
 
 
 def run_f6_2_verify() -> dict[str, Any]:
-    """Verify F6-2: Godot-only awesome-gamedev-agent-skills, 7 specialist roles, and max-3 Gemini router."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     skills_router = SkillsRouterV6()
     report = skills_router.self_test(require_live_llm=True)
@@ -258,12 +222,8 @@ def main() -> int:
     parser.add_argument("--ref-package", default="com.easygames.race", help="Reference Play Store package ID")
     args = parser.parse_args()
 
-    if args.stage == "f7_factory_verify":
+    if args.stage in ("f7_factory_verify", "f6_1_verify"):
         rep = run_f7_factory_verify()
-        return 0 if rep["status"] == "PASS" else 1
-
-    if args.stage == "f6_1_verify":
-        rep = run_f6_1_verify()
         return 0 if rep["status"] == "PASS" else 1
 
     if args.stage == "f6_2_verify":
