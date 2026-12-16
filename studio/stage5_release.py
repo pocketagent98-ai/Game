@@ -1,4 +1,4 @@
-"""SK Game Studio v6.0 — Stage 5: Security/License Gate, Signed APK Export & GitHub Release (`studio/stage5_release.py`).
+"""SK Game Studio v7.0 — Stage 5: Security/License Gate, Signed APK Export & GitHub Release (`studio/stage5_release.py`).
 
 Enforces:
 - Auto-syncs verified Stage 3 (`godot_project`) and Stage 4 (`walkthrough.mp4`, `qa_report.json`) from HF Vault when running standalone.
@@ -6,12 +6,10 @@ Enforces:
   * 0 GPL binaries/source (`sculta`, `.rs`, `Cargo.toml`, `LICENSE-GPL`, `gpl-3.0`)
   * 0 leaked secrets/tokens (`AIza...`, `nvapi-...`, `ghp_...`, `github_pat_...`, `hf_...`)
   * `CREDITS.md` present in project
-- Real Signed arm64-v8a Android APK Export (`nitro_surge_track_rivals.apk`) via Godot 4.8 + cached Export Templates + Java 17 keystore
-  (excludes unnecessary cache/unimported files without degrading assets; reports exact APK size honestly).
-- Preserved Releases Lock: NEVER modifies or deletes `v3.0-neon-block-surge`, `v5.0-upg6-verified`, `v6.0-neon-block-surge`, `v6.0-turbo-drift-horizon`, `v6.1-nitro-surge-track-rivals`.
-- Real GitHub Release tag `v6.2-nitro-surge-track-rivals` via `STUDIO_PAT` / `gh release create`, attaching:
-  `nitro_surge_track_rivals.apk`, `walkthrough.mp4`, and `qa_report.json`.
-- Permanent HF Vault archive (`projects/<game_id>/final/`) + `/tmp` cleanup.
+- Real Signed arm64-v8a Android APK Export via Godot 4.8 + cached Export Templates + Java 17 keystore.
+- Preserved Releases Lock: NEVER modifies or deletes any previous release (`v3.0`, `v5.0`, `v6.0`, `v6.1`, `v6.2`).
+- Real GitHub Release tag `v7.0-autonomous-nitro-surge` via `STUDIO_PAT` / `gh release create`.
+- Permanent HF Vault archive (`projects/<game_id>/final_v7/`) + `/tmp` cleanup.
 """
 
 from __future__ import annotations
@@ -37,6 +35,7 @@ PRESERVED_RELEASE_TAGS = {
     "v6.0-neon-block-surge",
     "v6.0-turbo-drift-horizon",
     "v6.1-nitro-surge-track-rivals",
+    "v6.2-nitro-surge-track-rivals",
 }
 
 SECRET_REGEXES = [
@@ -52,9 +51,9 @@ FORBIDDEN_GPL_MARKERS = ("sculta", "cargo.toml", "license-gpl", "gpl-3.0")
 
 def _resolve_release_tag_and_apk_name(game_id: str, title: str) -> tuple[str, str]:
     if game_id == "race_master_original":
-        return "v6.2-nitro-surge-track-rivals", "nitro_surge_track_rivals.apk"
+        return "v7.0-autonomous-nitro-surge", "nitro_surge_track_rivals_v7.apk"
     slug = re.sub(r"[^a-z0-9]+", "_", (title or game_id).lower()).strip("_") or game_id
-    return f"v6.2-{slug.replace('_', '-')}", f"{slug}.apk"
+    return f"v7.0-autonomous-{slug.replace('_', '-')}", f"{slug}_v7.apk"
 
 
 def run_security_license_gate(proj_dir: Path, apk_path: Path | None = None) -> dict[str, Any]:
@@ -90,7 +89,10 @@ def run_security_license_gate(proj_dir: Path, apk_path: Path | None = None) -> d
             with zipfile.ZipFile(apk_path, "r") as zf:
                 names = zf.namelist()
                 apk_valid_zip = "AndroidManifest.xml" in names
-                apk_signed = any(n.startswith("META-INF/") and (n.endswith(".RSA") or n.endswith(".SF") or n.endswith(".DSA")) for n in names)
+                apk_signed = any(
+                    n.startswith("META-INF/") and (n.endswith(".RSA") or n.endswith(".SF") or n.endswith(".DSA"))
+                    for n in names
+                )
                 for n in names:
                     nl = n.lower()
                     if any(m in nl for m in FORBIDDEN_GPL_MARKERS) or nl.endswith(".rs"):
@@ -151,7 +153,7 @@ def _ensure_android_keystore_and_editor_settings(ks_path: Path) -> dict[str, str
                 "-validity",
                 "10000",
                 "-dname",
-                "CN=SK Game Studio v6,O=SKStudio,C=IN",
+                "CN=SK Game Studio v7,O=SKStudio,C=IN",
             ],
             capture_output=True,
             text=True,
@@ -249,11 +251,11 @@ def _create_github_release(
         return {"published": False, "reason": "gh CLI not available"}
 
     notes = (
-        f"## {title} (`{release_tag}`)\n\n"
+        f"## {title} (`{release_tag}` — Autonomous Multi-Agent v7.0 Build)\n\n"
         f"- **Game ID:** `{game_id}`\n"
+        f"- **Studio Architecture:** SK Game Studio v7.0 (100% Zero-Hardcode Autonomous Multi-Agent: `dsh` + CCGS Specialists + 39 Godot Skills + Godot MCP)\n"
         f"- **Engine:** Godot 4.8 (`gl_compatibility`, Mobile 60 FPS Lock, `<100` draw calls)\n"
         f"- **APK:** `{apk_path.name}` — **{apk_mb:.2f} MB** (`arm64-v8a` signed)\n"
-        f"- **Assets:** 20 Unique Sketchfab 3D Cars, 6 Alloy Wheels, 7 Poly Haven Biomes + HDRIs, 16 Paints, 3 BGM, 35 SFX, 4 Voice Callouts\n"
         f"- **Native Video+Audio QA Score:** {qa_score:.2f} / 10.0\n"
         f"- **License & Security Gate:** 0 GPL binaries/source, 0 secret leaks, `CREDITS.md` bundled\n"
         f"- **Localization:** English + Hindi (EN/HI)\n"
@@ -331,9 +333,9 @@ def run_stage5(
     publish_release: bool = True,
     upload_hf: bool = True,
 ) -> dict[str, Any]:
-    """Execute Stage 5: HF Sync -> Signed APK Export -> Security/License Gate -> GitHub Release -> HF Final Archive -> /tmp Cleanup."""
+    """Execute Stage 5: HF Sync -> Signed APK Export -> Security/License Gate -> GitHub Release -> HF final_v7 Archive -> /tmp Cleanup."""
     tmp_sync_dir: Path | None = None
-    ks_path = Path(tempfile.gettempdir()) / f"sk_studio_v6_ks_{game_id}.keystore"
+    ks_path = Path(tempfile.gettempdir()) / f"sk_studio_v7_ks_{game_id}.keystore"
     try:
         vault = HFVaultV6()
         if not (proj_dir / "project.godot").is_file() or not (stage4_dir / "qa_report.json").is_file():
@@ -350,10 +352,10 @@ def run_stage5(
         bp_file = blueprint_path if blueprint_path.is_file() else (proj_dir / "data" / "blueprint.json")
         blueprint = json.loads(bp_file.read_text(encoding="utf-8")) if bp_file.is_file() else {
             "game_id": game_id,
-            "title": "Nitro Surge: Track Rivals",
-            "genre": "racing_3d",
+            "title": game_id,
+            "genre": "action_3d",
         }
-        title = str(blueprint.get("title") or "Nitro Surge: Track Rivals")
+        title = str(blueprint.get("title") or game_id)
         release_tag, apk_filename = _resolve_release_tag_and_apk_name(game_id, title)
 
         stage5_dir = out_dir / "stage5" / game_id
@@ -362,10 +364,7 @@ def run_stage5(
         stage5_dir.mkdir(parents=True, exist_ok=True)
         apk_path = stage5_dir / apk_filename
 
-        # 1. Export signed arm64-v8a APK
         export_info = _export_android_apk(proj_dir, apk_path, ks_path)
-
-        # 2. Security & License Gate on BOTH project and APK
         gate = run_security_license_gate(proj_dir, apk_path if apk_path.is_file() else None)
 
         apk_bytes = apk_path.stat().st_size if apk_path.is_file() else 0
@@ -387,7 +386,6 @@ def run_stage5(
         if qa_report_path.is_file():
             shutil.copy2(qa_report_path, stage5_dir / "qa_report.json")
 
-        # 3. Publish GitHub Release v6.2-nitro-surge-track-rivals
         release_info: dict[str, Any] = {"published": False, "skipped_dry_run": not publish_release}
         if publish_release and gate["passed"] and apk_ok:
             release_info = _create_github_release(
@@ -407,7 +405,7 @@ def run_stage5(
             and (release_info.get("published", False) if publish_release else True)
         )
         report: dict[str, Any] = {
-            "stage": "stage5",
+            "stage": "stage5_v7",
             "status": "PASS" if ok else "FAIL",
             "game_id": game_id,
             "title": title,
@@ -423,13 +421,12 @@ def run_stage5(
         }
         (stage5_dir / "release_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-        # 4. Upload final APK, walkthrough, and reports to HF Vault projects/<game_id>/final/
         hf_res: dict[str, Any] = {"uploaded": False}
         if upload_hf and gate["passed"] and apk_ok:
             hf_res = vault.upload_folder(
                 stage5_dir,
-                remote_prefix=f"projects/{game_id}/final",
-                commit_message=f"stage5({game_id}): final signed {apk_filename} ({apk_mb} MB) + walkthrough + QA report ({release_tag})",
+                remote_prefix=f"projects/{game_id}/final_v7",
+                commit_message=f"stage5_v7({game_id}): final signed {apk_filename} ({apk_mb} MB) + walkthrough + QA report ({release_tag})",
                 delete_patterns="*",
             )
         report["hf_final_archive"] = hf_res

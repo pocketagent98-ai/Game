@@ -1,4 +1,4 @@
-name: SK Game Studio v6.0 Factory Pipeline
+name: SK Game Studio v7.0 Autonomous Factory Pipeline
 
 on:
   workflow_dispatch:
@@ -6,9 +6,10 @@ on:
       stage:
         description: "Factory checkpoint or pipeline stage to execute"
         required: true
-        default: "stage1"
+        default: "f7_factory_verify"
         type: choice
         options:
+          - f7_factory_verify
           - f6_1_verify
           - f6_2_verify
           - f6_3_verify
@@ -50,58 +51,20 @@ jobs:
           token: ${{ secrets.STUDIO_PAT || secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
-      - name: Step 0 Safe Repo Cleanup (Preserve published_games/, Releases & sync_workflows.yml)
-        if: inputs.stage == 'f6_1_verify'
-        env:
-          GH_TOKEN: ${{ secrets.STUDIO_PAT }}
-        run: |
-          set -euo pipefail
-          test -d published_games
-          test -f .github/workflows/sync_workflows.yml
-
-          LEGACY_PATHS=(
-            studio_core
-            studio_v3
-            blender_scripts
-            genre_blueprints
-            playtest_bots
-            config
-            workflows_templates/studio_v3_stages.yml
-            .github/workflows/studio_factory.yml
-            .github/workflows/smoke_test_env.yml
-            .github/workflows/studio_v3_stages.yml
-          )
-          REMOVED=0
-          for p in "${LEGACY_PATHS[@]}"; do
-            if [ -e "$p" ]; then
-              git rm -rf --ignore-unmatch "$p"
-              REMOVED=1
-            fi
-          done
-
-          test -d published_games
-          test -f .github/workflows/sync_workflows.yml
-
-          if [ "$REMOVED" -eq 1 ]; then
-            git config user.name "SK Studio v6 Bot"
-            git config user.email "studio-v6@pocketagent98.local"
-            git commit -m "chore(v6-step0): safe repo cleanup — remove legacy v3/v5 folders while preserving published_games/ and sync_workflows.yml"
-            git push origin HEAD:main
-            echo "[Step 0] Safe cleanup committed and pushed to main."
-          else
-            echo "[Step 0] Repo already clean — nothing to remove."
-          fi
-
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Setup Node.js 20 (for Sculta WASM / Godot MCP / dsh)
+      - name: Mandatory Zero-Hardcode CI Guard (ZERO Hardcoded Game Code)
+        run: |
+          python3 studio/test_zero_hardcoded_game.py
+
+      - name: Setup Node.js 22 (for real @deepseek-ai/dsh, Sculta WASM & Godot MCP)
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Setup Java 17 (Android APK/AAB Signing & apktool)
         uses: actions/setup-java@v4
@@ -109,37 +72,21 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Cache SK Studio v6 Tooling (Godot 4.8 + Templates + Sculta + MCP)
+      - name: Cache SK Studio v7 Tooling (dsh + Godot 4.8 + Templates + Sculta + CCGS + Skills + MCP)
         uses: actions/cache@v4
         with:
           path: ~/.cache/sk_studio_v6
-          key: sk-studio-v6-tools-${{ runner.os }}-v1
+          key: sk-studio-v7-tools-${{ runner.os }}-v1
+          restore-keys: |
+            sk-studio-v7-tools-${{ runner.os }}-
+            sk-studio-v6-tools-${{ runner.os }}-v1
 
       - name: Install Python Dependencies
         run: |
           python3 -m pip install --upgrade pip -q
           if [ -f requirements.txt ]; then pip install -r requirements.txt -q; fi
 
-      - name: Install Stage 1 Real APK Inspection Tools (apkeep + apktool)
-        if: inputs.stage == 'stage1' || inputs.stage == 'f6_3_verify' || inputs.stage == 'all_end_to_end'
-        run: |
-          set -euo pipefail
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true update -qq
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends apktool curl jq >/dev/null
-          mkdir -p "$HOME/.local/bin"
-          APKEEP_URL=$(curl -fsSL "https://api.github.com/repos/EFForg/apkeep/releases/latest" \
-            | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-gnu")) | .browser_download_url' | head -n 1 || true)
-          if [ -n "$APKEEP_URL" ]; then
-            curl -fsSL -L "$APKEEP_URL" -o /tmp/apkeep_bin
-            chmod +x /tmp/apkeep_bin
-            mv /tmp/apkeep_bin "$HOME/.local/bin/apkeep"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-            echo "[Stage1 Tools] Installed apkeep + apktool successfully."
-          else
-            echo "[Stage1 Tools] WARNING: Could not resolve apkeep release URL; direct APKPure curl will be used."
-          fi
-
-      - name: Run Studio v6 Stage
+      - name: Run Studio v7 Stage
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -166,10 +113,10 @@ jobs:
           fi
           echo "[Stage1 Cleanup] VERIFIED: /tmp/sk_stage1_ref permanently deleted."
 
-      - name: Upload v6 Stage Outputs
+      - name: Upload v7 Stage Outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v6-${{ inputs.stage }}-outputs
+          name: v7-${{ inputs.stage }}-outputs
           path: v6_outputs/
           if-no-files-found: ignore

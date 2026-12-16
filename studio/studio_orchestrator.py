@@ -1,0 +1,553 @@
+"""SK Game Studio v7.0 — Genre-Agnostic Autonomous Multi-Agent Orchestrator (`studio/studio_orchestrator.py`).
+
+100% Zero-Hardcode Studio Engine:
+- Phase A (Producer / Game Director): Reads `data/blueprint.json`, `data/reference_video_study.json`,
+  and `data/stage2_master_bridge.json` -> emits `production_plan.json` (modular work packages,
+  CCGS specialist assignments, max 3 Godot skills/module, acceptance tests).
+- Phase B (Specialist Execution via `dsh` + CCGS + Tool Belt): Executes each planned module
+  sequentially using real `Donchitos/Claude-Code-Game-Studios` `.md` personas + max 3 Godot-only
+  skills + sandboxed `AgentToolBelt` (`write_file`, `patch_file`, `inspect_glb_bounds`,
+  `godot_mcp_inspect`, `run_godot_import`, `run_godot_smoke`), enforcing 0 Godot errors before handover.
+- Phase C (Visual QA & Self-Healing Loop): Captures 4 real 1280x720 PNGs under Xvfb, sends ALL 4
+  images to Gemini Multimodal Vision Critic (ZERO fake fallback score) -> emits `bug_tickets.json`
+  -> routes each ticket back to its responsible CCGS specialist -> patches & re-verifies
+  (up to 5 rounds until score >= 8.5/10 and 0 critical visual bugs).
+- Writes mandatory proof logs: `production_plan.json`, `agent_transcript.json`, `bug_tickets_history.json`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Any
+from urllib import request as urlrequest
+
+from studio.agent_tools import REQUIRED_AUDIT_SCREENSHOTS, AgentToolBelt
+from studio.ccgs_loader import CCGSLoader
+from studio.dsh_runner import DSHRunnerV7
+from studio.router import GEMINI_API_BASE, StudioRouterV6, safe_extract_json
+from studio.skills_router import SkillsRouterV6
+
+logger = logging.getLogger("studio.orchestrator")
+
+VISUAL_QA_TARGET_SCORE = 8.5
+MAX_VISUAL_HEAL_ROUNDS = 5
+MAX_SMOKE_HEAL_ROUNDS = 4
+
+RUNTIME_INTERFACE_CONTRACT = """
+MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
+1. Engine & Mobile 60 FPS Lock:
+   - `project.godot`: config_version=5, Godot 4.8, `renderer/rendering_method="gl_compatibility"`,
+     `renderer/rendering_method.mobile="gl_compatibility"`, window 1280x720, stretch mode `canvas_items`, aspect `expand`.
+   - `export_presets.cfg`: Android preset named `"Android"`, `architectures/arm64-v8a=true`, `architectures/armeabi-v7a=false`.
+   - ZERO `BoxMesh` anywhere in `.gd` scripts — load real `.glb` 3D assets from `res://assets/models/`!
+   - ZERO runtime `queue_free()` in active gameplay loops (use visibility toggle / object pooling).
+   - Disable heavy post-FX (`ssao_enabled = false`, `ssr_enabled = false`, `sdfgi_enabled = false`).
+   - Use `MultiMeshInstance3D` for repeated environment props; keep estimated draw calls < 100.
+   - Include 5 Autoloads in `scripts/autoload/`: `save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`.
+   - Support English (`en`) and Hindi (`hi`) via `OS.get_environment("SK_LOCALE")`.
+2. Automated CI Verification Hooks (MUST work cleanly under Xvfb software OpenGL):
+   - When `OS.get_environment("SK_SMOKE_TEST") == "1"`: boot cleanly, run brief autoplay, print ONE line:
+     `SK_TELEMETRY_JSON:{"cold_start_ms":..., "locale":"en|hi", "avg_fps":..., "track":{"estimated_draw_calls":...}, "audio":{"bgm_loaded":...,"sfx_loaded":...,"voice_loaded":...}, "boxmesh_hero_count":0, ...}`
+   - When `OS.get_environment("SK_SCREENSHOT_AUDIT") == "1"`: deterministically visit all 4 core states
+     (1: Home/Main Showcase -> `01_home_showroom.png`, 2: Upgrade/Customization/Shop -> `02_garage_upgrade.png`,
+      3: Active Live Gameplay -> `03_race_gameplay.png`, 4: Victory/Celebration Result -> `04_finish_celebration.png`),
+     wait several rendered frames per state, save each 1280x720 PNG into `OS.get_environment("SK_SCREENSHOT_DIR")`,
+     print `SK_TELEMETRY_JSON:{...}`, and call `get_tree().quit(0)`.
+   - When `OS.get_environment("SK_WALKTHROUGH") == "1"`: run continuous autonomous live demo cycling through
+     Home -> Shop/Upgrade -> Active Gameplay with audible BGM/SFX -> Victory Celebration -> Next Level for 140+ seconds.
+"""
+
+
+def _summarize_json_file(path: Path, max_chars: int = 4500) -> str:
+    if not path.is_file():
+        return "{}"
+    txt = path.read_text(encoding="utf-8", errors="replace")
+    if len(txt) <= max_chars:
+        return txt
+    return txt[:max_chars] + "\n... [truncated; use read_file on res://data/" + path.name + " for full details]"
+
+
+class StudioOrchestratorV7:
+    """Autonomous 3-Phase Multi-Agent Game Studio Orchestrator (v7.0)."""
+
+    def __init__(
+        self,
+        *,
+        router: StudioRouterV6 | None = None,
+        ccgs: CCGSLoader | None = None,
+        skills_router: SkillsRouterV6 | None = None,
+        dsh_runner: DSHRunnerV7 | None = None,
+    ) -> None:
+        self.router = router or StudioRouterV6()
+        self.ccgs = ccgs or CCGSLoader()
+        self.skills_router = skills_router or SkillsRouterV6(router=self.router)
+        self.dsh = dsh_runner or DSHRunnerV7(router=self.router)
+
+    def _compose_specialist_system_prompt(
+        self,
+        specialist_key: str,
+        task_desc: str,
+        genre: str,
+        explicit_ccgs_files: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Combine real CCGS `.md` persona + max 3 Godot-only skills from SkillsRouterV6."""
+        ccgs_pack = self.ccgs.build_specialist_prompt(
+            specialist_key,
+            explicit_files=explicit_ccgs_files,
+            include_godot_ref=True,
+            max_chars_per_file=2000,
+        )
+        skill_ctx = self.skills_router.build_agent_context(
+            role_id=ccgs_pack["skill_role_id"],
+            task_description=task_desc,
+            genre=genre,
+            max_skills=3,
+            max_skill_chars=1800,
+            use_llm=False,
+        )
+        combined = (
+            ccgs_pack["system_prompt"]
+            + "\n\n"
+            + skill_ctx["system_prompt"]
+            + "\n\n"
+            + RUNTIME_INTERFACE_CONTRACT
+        )
+        return {
+            "specialist_key": specialist_key,
+            "ccgs_files": ccgs_pack["loaded_ccgs_files"],
+            "selected_skills": skill_ctx["selected_skills"],
+            "system_prompt": combined,
+        }
+
+    def _run_phase_a_planning(
+        self,
+        tool_belt: AgentToolBelt,
+        stage_dir: Path,
+        blueprint: dict[str, Any],
+    ) -> dict[str, Any]:
+        genre = str(blueprint.get("genre", "action_3d"))
+        title = str(blueprint.get("title", blueprint.get("game_id", "Untitled Game")))
+
+        data_dir = tool_belt.proj_dir / "data"
+        bp_summary = _summarize_json_file(data_dir / "blueprint.json", 3200)
+        vs_summary = _summarize_json_file(data_dir / "reference_video_study.json", 2600)
+        bridge_summary = _summarize_json_file(data_dir / "stage2_master_bridge.json", 4200)
+        assets_listing = tool_belt.list_files("assets", max_entries=180)
+
+        spec = self._compose_specialist_system_prompt(
+            "producer",
+            f"Create a modular Godot 4.8 production plan for {title} ({genre}) using all verified Stage 2 assets.",
+            genre,
+        )
+
+        prompt = (
+            f"You are the Studio Producer & Creative Director planning a 100% autonomous Godot 4.8 build.\n"
+            f"Game Title: {title}\nGenre: {genre}\n\n"
+            f"=== blueprint.json ===\n{bp_summary}\n\n"
+            f"=== reference_video_study.json ===\n{vs_summary}\n\n"
+            f"=== stage2_master_bridge.json ===\n{bridge_summary}\n\n"
+            f"=== Verified Assets Count: {assets_listing.get('count', 0)} ===\n"
+            f"Sample paths: {json.dumps(assets_listing.get('files', [])[:35])}\n\n"
+            "Design a clean, modular 4-module production plan so our specialist agents build the entire game cleanly:\n"
+            "1. Module 1 (`system_architect`): `project.godot`, `export_presets.cfg`, all 5 autoloads "
+            "(`save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`) "
+            "wired to `res://data/stage2_master_bridge.json` and `res://assets/audio/`.\n"
+            "2. Module 2 (`tech_vfx_artist`): 3D asset loader/assembler using real `.glb` bounds via `inspect_glb_bounds`, "
+            "environment/world generator with PBR textures + HDRI + `MultiMeshInstance3D` + celebration VFX.\n"
+            "3. Module 3 (`gameplay_engineer`): Core gameplay controller, physics/controls, AI/opponents, object pooling, "
+            "progression, and automated `SK_SMOKE_TEST` / `SK_SCREENSHOT_AUDIT` / `SK_WALKTHROUGH` drivers.\n"
+            "4. Module 4 (`ui_ux_audio`): Responsive mobile UI screens (Home, Upgrade/Shop, Settings with CREDITS.md, "
+            "HUD, Pause, Victory/Result) + `scenes/main.tscn` + `scripts/main_controller.gd` wiring everything together.\n\n"
+            "Return STRICT JSON ONLY:\n"
+            "{\n"
+            '  "game_title": "...",\n'
+            '  "genre": "...",\n'
+            '  "architecture_summary": "...",\n'
+            '  "modules": [\n'
+            '    {\n'
+            '      "id": "mod_1_core",\n'
+            '      "name": "...",\n'
+            '      "specialist_key": "system_architect|tech_vfx_artist|gameplay_engineer|ui_ux_audio",\n'
+            '      "ccgs_files": ["technical-director.md", "godot-specialist.md"],\n'
+            '      "target_files": ["project.godot", "..."],\n'
+            '      "requirements": ["..."],\n'
+            '      "acceptance_tests": ["..."]\n'
+            '    }\n'
+            '  ]\n'
+            "}"
+        )
+
+        plan_raw, model_used = self.router.generate_decision(
+            prompt,
+            system_instruction=spec["system_prompt"][:5000],
+            max_tokens=3072,
+            expect_json=True,
+        )
+        if not isinstance(plan_raw, dict) or not isinstance(plan_raw.get("modules"), list) or not plan_raw["modules"]:
+            raise RuntimeError(f"Phase A Producer returned invalid production_plan.json: {str(plan_raw)[:300]}")
+
+        plan_raw["planner_model"] = model_used
+        plan_raw["planner_ccgs_files"] = spec["ccgs_files"]
+        plan_raw["planner_skills"] = spec["selected_skills"]
+
+        plan_path = stage_dir / "production_plan.json"
+        plan_path.write_text(json.dumps(plan_raw, indent=2, ensure_ascii=False), encoding="utf-8")
+        logger.info("[Phase A] Saved production_plan.json (%d modules, model=%s)", len(plan_raw["modules"]), model_used)
+        return plan_raw
+
+    def _run_phase_b_execution(
+        self,
+        tool_belt: AgentToolBelt,
+        plan: dict[str, Any],
+    ) -> dict[str, Any]:
+        genre = str(plan.get("genre", "action_3d"))
+        title = str(plan.get("game_title", "Untitled Game"))
+        module_results: list[dict[str, Any]] = []
+
+        for mod in plan.get("modules", []):
+            mod_id = str(mod.get("id", "module"))
+            mod_name = str(mod.get("name", mod_id))
+            spec_key = str(mod.get("specialist_key", "gameplay_engineer"))
+            ccgs_files = mod.get("ccgs_files") if isinstance(mod.get("ccgs_files"), list) else None
+            targets = mod.get("target_files") or []
+            reqs = mod.get("requirements") or []
+            tests = mod.get("acceptance_tests") or []
+
+            spec = self._compose_specialist_system_prompt(
+                spec_key,
+                f"{mod_name}: " + " ".join(str(r) for r in reqs[:4]),
+                genre,
+                explicit_ccgs_files=ccgs_files,
+            )
+
+            existing = tool_belt.list_files(".", max_entries=120)
+            task_prompt = (
+                f"Execute Module `{mod_id}` ({mod_name}) for `{title}` ({genre}).\n\n"
+                f"Target files to create/complete: {json.dumps(targets)}\n"
+                f"Requirements:\n- " + "\n- ".join(str(r) for r in reqs) + "\n\n"
+                f"Acceptance Tests:\n- " + "\n- ".join(str(t) for t in tests) + "\n\n"
+                f"Current project files (sample): {json.dumps(existing.get('files', [])[:60])}\n\n"
+                "INSTRUCTIONS:\n"
+                "1. Inspect `data/stage2_master_bridge.json` and `data/blueprint.json` with `read_file` as needed.\n"
+                "2. If working with 3D `.glb` models, call `inspect_glb_bounds` on sample `.glb` files so sizing/grounding/mounts are mathematically accurate.\n"
+                "3. Write clean, complete, production-grade Godot 4.8 GDScript 2.0 files using `write_file` (ZERO `BoxMesh`, ZERO `queue_free()` in gameplay loops, strict typed GDScript).\n"
+                "4. After writing your target files, call `godot_mcp_inspect(action='project_info')` to verify layout, and reply with a concise summary."
+            )
+
+            logger.info("[Phase B] Starting %s via %s (skills=%s)", mod_id, spec["ccgs_files"], spec["selected_skills"])
+            sess = self.dsh.run_agent_session(
+                session_name=f"phase_b_{mod_id}",
+                specialist_label=",".join(spec["ccgs_files"]),
+                system_prompt=spec["system_prompt"],
+                task_prompt=task_prompt,
+                tool_belt=tool_belt,
+                max_turns=14,
+                prefer_nim=True,
+            )
+            module_results.append({
+                "module_id": mod_id,
+                "specialist_key": spec_key,
+                "ccgs_files": spec["ccgs_files"],
+                "selected_skills": spec["selected_skills"],
+                "status": sess.get("status"),
+                "files_written": sess.get("files_written", []),
+                "models_used": sess.get("models_used", []),
+                "turns": len(sess.get("turns", [])),
+            })
+
+        import_res = tool_belt.run_godot_import()
+        smoke_res = tool_belt.run_godot_smoke(frames=120) if import_res.get("ok") else {
+            "ok": False,
+            "errors": import_res.get("errors", []),
+            "log_tail": import_res.get("log_tail", ""),
+        }
+
+        smoke_heal_rounds = 0
+        while not smoke_res.get("ok") and smoke_heal_rounds < MAX_SMOKE_HEAL_ROUNDS:
+            smoke_heal_rounds += 1
+            errs = smoke_res.get("errors") or [smoke_res.get("log_tail", "Godot smoke failed")[-500:]]
+            logger.warning("[Phase B Smoke Heal %d/%d] Fixing %d Godot errors...", smoke_heal_rounds, MAX_SMOKE_HEAL_ROUNDS, len(errs))
+            heal_spec = self._compose_specialist_system_prompt(
+                "gameplay_engineer",
+                "Fix Godot 4.8 GDScript parse/runtime errors cleanly with 0 errors and valid telemetry.",
+                genre,
+            )
+            heal_prompt = (
+                f"Godot 4.8 headless import/smoke test failed on `{title}`.\n"
+                f"Errors:\n" + "\n".join(str(e) for e in errs[:15]) + "\n\n"
+                f"Log tail:\n{smoke_res.get('log_tail', '')[-1200:]}\n\n"
+                "Use `read_file` on the failing scripts, fix every parse/type/runtime error via `patch_file` or `write_file`, "
+                "then call `run_godot_import` and `run_godot_smoke` to confirm 0 errors."
+            )
+            self.dsh.run_agent_session(
+                session_name=f"phase_b_smoke_heal_{smoke_heal_rounds}",
+                specialist_label=",".join(heal_spec["ccgs_files"]),
+                system_prompt=heal_spec["system_prompt"],
+                task_prompt=heal_prompt,
+                tool_belt=tool_belt,
+                max_turns=12,
+                prefer_nim=True,
+            )
+            import_res = tool_belt.run_godot_import()
+            smoke_res = tool_belt.run_godot_smoke(frames=120) if import_res.get("ok") else {
+                "ok": False,
+                "errors": import_res.get("errors", []),
+                "log_tail": import_res.get("log_tail", ""),
+            }
+
+        return {
+            "modules": module_results,
+            "godot_import_ok": bool(import_res.get("ok")),
+            "godot_smoke_ok": bool(smoke_res.get("ok")),
+            "smoke_heal_rounds": smoke_heal_rounds,
+            "smoke_errors": smoke_res.get("errors", []),
+            "telemetry": smoke_res.get("telemetry", {}),
+        }
+
+    def _judge_4_screenshots_multimodal(
+        self,
+        screenshots_dir: Path,
+        plan: dict[str, Any],
+        round_idx: int,
+    ) -> dict[str, Any]:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            return {
+                "round": round_idx,
+                "overall_score": 0.0,
+                "critical_bug_count": 1,
+                "judge_model": "none",
+                "error": "GEMINI_API_KEY missing — honest FAIL (zero fake fallback)",
+                "tickets": [],
+            }
+
+        qa_spec = self.ccgs.build_specialist_prompt("qa_critic", include_godot_ref=False, max_chars_per_file=1400)
+        parts: list[dict[str, Any]] = []
+        attached: list[str] = []
+
+        for fn in REQUIRED_AUDIT_SCREENSHOTS:
+            fp = screenshots_dir / fn
+            if fp.is_file() and fp.stat().st_size >= 4096:
+                parts.append({"text": f"Screenshot `{fn}`:"})
+                parts.append({
+                    "inline_data": {
+                        "mime_type": "image/png",
+                        "data": base64.b64encode(fp.read_bytes()).decode("ascii"),
+                    }
+                })
+                attached.append(fn)
+
+        if len(attached) < 4:
+            return {
+                "round": round_idx,
+                "overall_score": 0.0,
+                "critical_bug_count": 4 - len(attached),
+                "judge_model": "precheck",
+                "error": f"Only {len(attached)}/4 screenshots rendered",
+                "tickets": [
+                    {
+                        "id": f"R{round_idx}_MISSING_SS",
+                        "severity": "critical",
+                        "screen": "all",
+                        "responsible_specialist": "ui_ux_audio",
+                        "target_file": "scripts/main_controller.gd",
+                        "issue": f"Missing audit screenshots; only found {attached}.",
+                        "fix_instruction": "Ensure SK_SCREENSHOT_AUDIT=1 saves all 4 1280x720 PNGs into SK_SCREENSHOT_DIR before quitting.",
+                    }
+                ],
+            }
+
+        prompt = (
+            f"You are an HONEST, strict AAA Mobile Game Visual QA Critic auditing Round {round_idx} "
+            f"for `{plan.get('game_title', 'Game')}` ({plan.get('genre', '3d')}).\n"
+            "Inspect all 4 real rendered 1280x720 screenshots carefully.\n"
+            "Check for:\n"
+            "- Floating or misaligned 3D objects, detached parts, Z-fighting, or BoxMesh primitives\n"
+            "- Black/empty screens, broken lighting, missing PBR textures, or clipped cameras\n"
+            "- Overlapping/unreadable UI text, crowded HUD blocking gameplay, or broken proportions\n"
+            "- Missing visual polish, weak framing, or unconvincing celebration/result screen\n\n"
+            "Return STRICT JSON ONLY:\n"
+            "{\n"
+            '  "overall_score": <float 0.0-10.0>,\n'
+            '  "per_screen_scores": {"01_home_showroom.png": <float>, "02_garage_upgrade.png": <float>, "03_race_gameplay.png": <float>, "04_finish_celebration.png": <float>},\n'
+            '  "critical_bug_count": <int>,\n'
+            '  "verdict_summary": "<honest critique>",\n'
+            '  "tickets": [\n'
+            '    {\n'
+            '      "id": "BUG-1",\n'
+            '      "severity": "critical|major|minor",\n'
+            '      "screen": "01_home_showroom.png|...",\n'
+            '      "responsible_specialist": "tech_vfx_artist|gameplay_engineer|ui_ux_audio|system_architect",\n'
+            '      "target_file": "scripts/...",\n'
+            '      "issue": "<exact visual defect seen>",\n'
+            '      "fix_instruction": "<concrete Godot 4.8 code fix>"\n'
+            '    }\n'
+            '  ]\n'
+            "}"
+        )
+        parts.append({"text": prompt})
+
+        last_err = ""
+        for model in ("gemini-2.5-flash", "gemini-2.5-pro"):
+            try:
+                url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
+                payload = {
+                    "contents": [{"role": "user", "parts": parts}],
+                    "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
+                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                }
+                req = urlrequest.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlrequest.urlopen(req, timeout=120) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                resp_parts = body["candidates"][0]["content"]["parts"]
+                raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
+                parsed = safe_extract_json(raw)
+                if isinstance(parsed, dict) and "overall_score" in parsed:
+                    parsed["round"] = round_idx
+                    parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
+                    parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
+                    parsed["judge_model"] = f"gemini:{model}"
+                    return parsed
+            except Exception as exc:
+                last_err = f"{model}: {exc}"
+                logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
+                time.sleep(2.0)
+
+        return {
+            "round": round_idx,
+            "overall_score": 0.0,
+            "critical_bug_count": 1,
+            "judge_model": "failed",
+            "error": f"Gemini Vision Critic failed (zero fake fallback): {last_err}",
+            "tickets": [],
+        }
+
+    def _run_phase_c_visual_qa_loop(
+        self,
+        tool_belt: AgentToolBelt,
+        stage_dir: Path,
+        plan: dict[str, Any],
+        max_rounds: int = MAX_VISUAL_HEAL_ROUNDS,
+    ) -> dict[str, Any]:
+        genre = str(plan.get("genre", "action_3d"))
+        history: list[dict[str, Any]] = []
+        last_audit: dict[str, Any] = {}
+        last_verdict: dict[str, Any] = {}
+
+        for rnd in range(1, max_rounds + 1):
+            logger.info("[Phase C Round %d/%d] Capturing 4 visual audit PNGs...", rnd, max_rounds)
+            last_audit = tool_belt.capture_visual_audit()
+            last_verdict = self._judge_4_screenshots_multimodal(tool_belt.screenshots_dir, plan, rnd)
+            history.append({
+                "round": rnd,
+                "capture_ok": bool(last_audit.get("all_valid")),
+                "capture_errors": last_audit.get("errors", [])[:6],
+                "verdict": last_verdict,
+            })
+
+            (stage_dir / "bug_tickets.json").write_text(json.dumps(last_verdict, indent=2, ensure_ascii=False), encoding="utf-8")
+            (stage_dir / "bug_tickets_history.json").write_text(json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8")
+
+            score = float(last_verdict.get("overall_score", 0.0))
+            crit = int(last_verdict.get("critical_bug_count", 1))
+            logger.info("[Phase C Round %d/%d] Score=%.2f/10 | critical_bugs=%d", rnd, max_rounds, score, crit)
+
+            if last_audit.get("all_valid") and score >= VISUAL_QA_TARGET_SCORE and crit == 0:
+                break
+
+            if rnd >= max_rounds:
+                break
+
+            tickets = last_verdict.get("tickets") or []
+            if not tickets and last_audit.get("errors"):
+                tickets = [{
+                    "id": f"R{rnd}_RUNTIME",
+                    "severity": "critical",
+                    "screen": "all",
+                    "responsible_specialist": "gameplay_engineer",
+                    "target_file": "scripts/main_controller.gd",
+                    "issue": "; ".join(last_audit.get("errors", [])[:5]),
+                    "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
+                }]
+
+            by_spec: dict[str, list[dict[str, Any]]] = {}
+            for tk in tickets:
+                skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
+                by_spec.setdefault(skey, []).append(tk)
+
+            for skey, spec_tickets in by_spec.items():
+                spec = self._compose_specialist_system_prompt(
+                    skey,
+                    "Fix visual QA bug tickets in Godot 4.8: " + "; ".join(str(t.get("issue", "")) for t in spec_tickets[:3]),
+                    genre,
+                )
+                fix_prompt = (
+                    f"Visual QA Round {rnd} scored {score}/10 (target >= {VISUAL_QA_TARGET_SCORE}, 0 critical bugs).\n"
+                    f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
+                    "Read the target files with `read_file`, apply surgical fixes with `patch_file` or `write_file` "
+                    "(use `inspect_glb_bounds` if geometry alignment is involved; ZERO BoxMesh), then run `run_godot_smoke` to verify 0 errors."
+                )
+                self.dsh.run_agent_session(
+                    session_name=f"phase_c_r{rnd}_{skey}",
+                    specialist_label=",".join(spec["ccgs_files"]),
+                    system_prompt=spec["system_prompt"],
+                    task_prompt=fix_prompt,
+                    tool_belt=tool_belt,
+                    max_turns=10,
+                    prefer_nim=True,
+                )
+
+        passed = (
+            bool(last_audit.get("all_valid"))
+            and float(last_verdict.get("overall_score", 0.0)) >= VISUAL_QA_TARGET_SCORE
+            and int(last_verdict.get("critical_bug_count", 1)) == 0
+        )
+        return {
+            "passed": passed,
+            "rounds_used": len(history),
+            "final_score": float(last_verdict.get("overall_score", 0.0)),
+            "final_critical_bugs": int(last_verdict.get("critical_bug_count", 1)),
+            "final_verdict": last_verdict,
+            "capture_audit": last_audit,
+            "history": history,
+        }
+
+    def run(
+        self,
+        *,
+        proj_dir: Path,
+        screenshots_dir: Path,
+        stage_dir: Path,
+        blueprint: dict[str, Any],
+        max_visual_rounds: int = MAX_VISUAL_HEAL_ROUNDS,
+    ) -> dict[str, Any]:
+        tool_belt = AgentToolBelt(proj_dir, screenshots_dir)
+
+        plan = self._run_phase_a_planning(tool_belt, stage_dir, blueprint)
+        phase_b = self._run_phase_b_execution(tool_belt, plan)
+        phase_c = self._run_phase_c_visual_qa_loop(tool_belt, stage_dir, plan, max_rounds=max_visual_rounds)
+
+        transcript_path = stage_dir / "agent_transcript.json"
+        transcript_path.write_text(json.dumps(self.dsh.transcript, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        return {
+            "production_plan": plan,
+            "phase_b": phase_b,
+            "phase_c": phase_c,
+            "proof_logs": {
+                "production_plan": str(stage_dir / "production_plan.json"),
+                "agent_transcript": str(transcript_path),
+                "bug_tickets_history": str(stage_dir / "bug_tickets_history.json"),
+            },
+            "sessions_count": len(self.dsh.transcript),
+        }
