@@ -286,8 +286,14 @@ class AgentToolBelt:
                 prop_name, rid = m_prop.group(1), m_prop.group(2)
                 if rid in script_ids and prop_name != "script":
                     return f'REJECTED: Script resource `{rid}` was assigned to `{prop_name} = ExtResource("{rid}")` — attach scripts strictly via `script = ExtResource("{rid}")`!'
-            for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"', content, flags=re.MULTILINE):
+            for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"[^\]]*\]', content, flags=re.MULTILINE):
+                header_ln = m_ext.group(0)
                 rpath = m_ext.group(1)
+                if rpath.lower().endswith((".glb", ".gltf")) and re.search(r'type\s*=\s*"(?:Mesh|ArrayMesh)"', header_ln):
+                    return (
+                        f"REJECTED: `{rpath}` is an imported 3D scene (.glb/.gltf), NOT a Mesh resource! "
+                        "In Godot 4.8, declare it as `type=\"PackedScene\"` and instance it on a Node3D (or use load(...).instantiate() + add_child() in GDScript)."
+                    )
                 rel_r = rpath[len("res://"):]
                 if proj_dir is not None and (rel_r.startswith("assets/") or rel_r.endswith(".tres")) and not (proj_dir / rel_r).is_file():
                     return f"REJECTED: External resource references non-existent file `{rpath}`. Verify exact path from the grouped asset tree before writing the scene."
@@ -693,11 +699,29 @@ class AgentToolBelt:
         if len(attached_ids) != len(set(attached_ids)):
             warnings.append(f"DUPLICATE_SCRIPT_ATTACHMENT: `{main_rel}` attaches the same script to multiple nodes — attach MainController ONCE.")
 
-        # Check all ext_resource paths exist on disk
-        for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"', main_txt, flags=re.MULTILINE):
-            rrel = m_ext.group(1)[len("res://"):]
+        # Check all ext_resource paths exist on disk + .glb/.gltf NOT typed as Mesh
+        for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"[^\]]*\]', main_txt, flags=re.MULTILINE):
+            hdr = m_ext.group(0)
+            rpath = m_ext.group(1)
+            if rpath.lower().endswith((".glb", ".gltf")) and re.search(r'type\s*=\s*"(?:Mesh|ArrayMesh)"', hdr):
+                warnings.append(
+                    f'GLB_USED_AS_MESH: `{main_rel}` declares `{rpath}` as Mesh/ArrayMesh — Godot 4.8 imports .glb/.gltf as PackedScene! Use type="PackedScene" + instance on Node3D, or load().instantiate() + add_child() in GDScript.'
+                )
+            rrel = rpath[len("res://"):]
             if not (self.proj_dir / rrel).is_file():
                 warnings.append(f"BROKEN_EXT_RESOURCE: `{main_rel}` references missing `res://{rrel}`.")
+
+        # Detect Camera3D placed at negative Z with identity-like basis (Godot Camera3D looks along -Z, away from origin!)
+        m_cam_blk = re.search(r'\[node\s+[^\]]*type="Camera3D"[^\]]*\]([\s\S]*?)(?:\n\[node|\Z)', main_txt)
+        if m_cam_blk:
+            cam_body = m_cam_blk.group(1)
+            m_tr = re.search(r'transform\s*=\s*Transform3D\(([^)]+)\)', cam_body)
+            if m_tr:
+                nums = [float(x.strip()) for x in m_tr.group(1).split(",") if x.strip()]
+                if len(nums) == 12 and nums[8] >= 0.8 and nums[11] < -1.0:
+                    warnings.append(
+                        f"CAMERA_FACING_AWAY_FROM_ORIGIN: `{main_rel}` places Camera3D at negative z={nums[11]:.2f} facing -Z (away from origin 0,0,0!). Move to positive +Z (e.g. z=6.5) or call camera.look_at(hero_pos, Vector3.UP)!"
+                    )
 
         # Check WorldEnvironment + DirectionalLight3D + Camera3D across main_scene + linked scripts
         combined_main = main_txt
@@ -713,17 +737,57 @@ class AgentToolBelt:
                     f"MISSING_SCENE_LIGHTING_OR_CAMERA: Neither `{main_rel}` nor its attached script creates `{req_node}` — 3D scene will render black/flat!"
                 )
 
-        # Detect fragile hardcoded /root/MainController & missing CI audit hooks in scripts/
+        # Detect fragile hardcoded /root/MainController, find_child root trap, camera -Z in code, collapsed UI, & missing CI audit hooks
         scripts_dir = self.proj_dir / "scripts"
         if scripts_dir.is_dir():
             all_gd_txt = ""
             for gdf in scripts_dir.rglob("*.gd"):
+                grel = gdf.relative_to(self.proj_dir).as_posix()
                 gtxt = gdf.read_text(encoding="utf-8", errors="replace")
                 all_gd_txt += "\n" + gtxt
                 if '"/root/MainController"' in gtxt or "'/root/MainController'" in gtxt:
                     warnings.append(
-                        f"FRAGILE_NODE_LOOKUP: `{gdf.relative_to(self.proj_dir).as_posix()}` uses hardcoded `/root/MainController` (returns null if child of Main scene). Use get_tree().current_scene.find_child(\"MainController\", true, false) or group lookup."
+                        f"FRAGILE_NODE_LOOKUP: `{grel}` uses hardcoded `/root/MainController` (returns null if child of Main scene). Check current_scene itself FIRST, then find_child() or case-insensitive group lookup."
                     )
+                if "SK_SCREENSHOT_AUDIT" in gtxt and 'find_child("MainController"' in gtxt:
+                    checks_root = any(
+                        tok in gtxt
+                        for tok in (
+                            'current_scene.name == "MainController"',
+                            'scene.name == "MainController"',
+                            'current_scene.has_method("set_screen_state")',
+                            'scene.has_method("set_screen_state")',
+                            'current_scene.has_method("switch_to_state")',
+                            'scene.has_method("switch_to_state")',
+                        )
+                    )
+                    if not checks_root:
+                        warnings.append(
+                            f"FIND_CHILD_ROOT_TRAP: `{grel}` calls current_scene.find_child(\"MainController\") without checking current_scene itself first! Node.find_child() does NOT return self, so if MainController IS the root node it returns null!"
+                        )
+                if re.search(r"camera_?3?d?\.transform\s*=\s*Transform3D\(\s*Basis\(\)\s*,\s*Vector3\([^,]+,[^,]+,\s*-[1-9]", gtxt) and "look_at(" not in gtxt:
+                    warnings.append(
+                        f"CAMERA_FACING_AWAY_FROM_ORIGIN: `{grel}` sets Camera3D Transform3D(Basis(), Vector3(..., -z)) with no look_at() — facing AWAY from origin (0,0,0)! Use positive +Z or call look_at(hero_pos, Vector3.UP)."
+                    )
+                # Detect collapsed Control offset patterns (BOTTOM_WIDE with negative offset_bottom and no offset_top)
+                lines_gd = gtxt.splitlines()
+                warned_bw = False
+                warned_tr = False
+                for idx_ln, ln_txt in enumerate(lines_gd):
+                    if (not warned_bw) and "set_anchors_preset(Control.PRESET_BOTTOM_WIDE)" in ln_txt:
+                        blk = "\n".join(lines_gd[idx_ln : idx_ln + 8])
+                        if re.search(r"offset_bottom\s*=\s*-", blk) and "offset_top" not in blk:
+                            warnings.append(
+                                f"COLLAPSED_UI_CONTROL: `{grel}:{idx_ln + 1}` uses PRESET_BOTTOM_WIDE with negative offset_bottom but no negative offset_top — control collapses to 0px height off-screen! Set offset_top = -180 or use set_anchors_and_offsets_preset()."
+                            )
+                            warned_bw = True
+                    if (not warned_tr) and "set_anchors_preset(Control.PRESET_TOP_RIGHT)" in ln_txt:
+                        blk = "\n".join(lines_gd[idx_ln : idx_ln + 8])
+                        if re.search(r"offset_right\s*=\s*-", blk) and "offset_left" not in blk and "grow_horizontal" not in blk:
+                            warnings.append(
+                                f"COLLAPSED_UI_CONTROL: `{grel}:{idx_ln + 1}` uses PRESET_TOP_RIGHT with offset_right=- without offset_left or grow_horizontal — label may clip/collapse! Use set_anchors_and_offsets_preset() or set negative offset_left."
+                            )
+                            warned_tr = True
             missing_hooks = [
                 hk for hk in ("SK_SCREENSHOT_AUDIT", "SK_SMOKE_TEST", "SK_WALKTHROUGH", "01_home_showroom.png", "04_finish_celebration.png")
                 if hk not in all_gd_txt
@@ -879,8 +943,10 @@ class AgentToolBelt:
         if all_valid and not all_distinct:
             if near_identical:
                 errors.append(
-                    f"NEAR_IDENTICAL_SCREENSHOTS: Audit PNGs look nearly identical (min perceptual MAE={min_pair_mae:.2f}/255 < 3.5 — likely empty sky with no visible 3D hero or UI). "
-                    "Verify screen_builder is NOT null, every instantiated/assembled 3D model is added via add_child(), and Camera3D uses look_at() aimed directly at the 3D hero on all 4 states!"
+                    f"NEAR_IDENTICAL_SCREENSHOTS: Audit PNGs look nearly identical (min perceptual MAE={min_pair_mae:.2f}/255 < 3.5). "
+                    "Inspect ALL 3 files: (1) scripts/autoloads/audit_runner.gd (`Node.find_child(\"MainController\")` returns null when MainController IS the root node — check `scene.name == \"MainController\" or scene.has_method(\"set_screen_state\")` FIRST!), "
+                    "(2) scripts/main_controller.gd (ensure `Camera3D` is at positive +Z with `look_at(hero_pos, Vector3.UP)` and each state changes camera + UI visibly!), "
+                    "(3) scenes/main.tscn (load `.glb` as `type=\"PackedScene\"`, NEVER `type=\"Mesh\"`!)."
                 )
             else:
                 errors.append(
