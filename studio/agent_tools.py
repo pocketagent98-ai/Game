@@ -205,13 +205,14 @@ class AgentToolBelt:
                     continue
                 if s.startswith("[") and s.endswith("]"):
                     section = s[1:-1].strip()
-                    if section in ("project", "rendering/renderer", "rendering/renderer/mobile", "window/size", "window/stretch"):
+                    if section in ("project", "export_presets", "rendering/renderer", "rendering/renderer/mobile", "window/size", "window/stretch"):
                         return (
                             f"REJECTED: Invalid Godot 4.8 section `[{section}]` in project.godot. "
                             "Use top-level `config_version=5`, `[application]` (`run/main_scene=...`), "
                             "`[display]` (`window/size/viewport_width=1280`, `window/size/viewport_height=720`, "
-                            "`window/stretch/mode=\"canvas_items\"`, `window/stretch/aspect=\"expand\"`), and "
-                            "`[rendering]` (`renderer/rendering_method=\"gl_compatibility\"`, `renderer/rendering_method.mobile=\"gl_compatibility\"`)."
+                            "`window/stretch/mode=\"canvas_items\"`, `window/stretch/aspect=\"expand\"`), "
+                            "`[rendering]` (`renderer/rendering_method=\"gl_compatibility\"`, `renderer/rendering_method.mobile=\"gl_compatibility\"`), "
+                            "and `[autoload]` (put ALL autoloads including `AuditRunner` here — NEVER under `[export_presets]`)."
                         )
                     continue
                 if "=" in s:
@@ -231,6 +232,8 @@ class AgentToolBelt:
                         if key in autoload_keys:
                             return f"REJECTED: Duplicate autoload key `{key}` in project.godot [autoload] section."
                         autoload_keys.add(key)
+                    elif v.strip().startswith('"*res://'):
+                        return f"REJECTED: Autoload `{key}` was placed inside `[{section}]` instead of `[autoload]` in project.godot!"
             if not top_has_cfg_ver:
                 return "REJECTED: project.godot MUST start with top-level `config_version=5` before any `[section]` header."
             if not has_run_main_scene:
@@ -278,6 +281,8 @@ class AgentToolBelt:
                 return "REJECTED: background_sky is Godot 3 syntax. In Godot 4.8 use sky = SubResource(...) on Environment."
             if re.search(r"^\s*groups\s*=", content, flags=re.MULTILINE):
                 return 'REJECTED: In Godot 4.8 .tscn files, put groups=["..."] on the node header line, never as a body property line.'
+            if re.search(r"^\s*shadow_atlas_size\s*=", content, flags=re.MULTILINE):
+                return "REJECTED: `shadow_atlas_size` is NOT a valid node property on DirectionalLight3D/nodes in Godot 4.8! Remove it (configure positional_shadow_atlas_size on Viewport in code if needed)."
             script_ids = {
                 m.group(1)
                 for m in re.finditer(r'^\[ext_resource\s+[^\]]*type="Script"[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
@@ -822,10 +827,26 @@ class AgentToolBelt:
                                 f"COLLAPSED_UI_CONTROL: `{grel}:{idx_ln + 1}` uses PRESET_TOP_RIGHT with offset_right=- without offset_left or grow_horizontal — label may clip/collapse! Use set_anchors_and_offsets_preset() or set negative offset_left."
                             )
                             warned_tr = True
+            if re.search(r"anchors_preset\s*=\s*15\b[\s\S]{0,160}offset_(?:left|top)\s*=\s*-", main_txt):
+                warnings.append(
+                    f"FULL_RECT_NEGATIVE_OFFSET: `{main_rel}` puts negative offset_left/offset_top on a FULL_RECT (anchors_preset = 15) Control — keep all 4 offsets 0.0 on FULL_RECT!"
+                )
+            if re.search(r"^\s*shadow_atlas_size\s*=", main_txt, flags=re.MULTILINE):
+                warnings.append(f"INVALID_NODE_PROPERTY: `{main_rel}` sets `shadow_atlas_size` on a node (invalid in Godot 4.8 — remove it!).")
+            if (self.proj_dir / "scripts/autoloads/audit_runner.gd").is_file():
+                m_auto = re.search(r"\[autoload\]([\s\S]*?)(?:\n\[|\Z)", pg_txt)
+                if not (m_auto and "audit_runner.gd" in m_auto.group(1)):
+                    warnings.append(
+                        'AUDIT_RUNNER_NOT_IN_AUTOLOAD: `scripts/autoloads/audit_runner.gd` exists but is NOT registered inside `[autoload]` of `project.godot`! Add `AuditRunner="*res://scripts/autoloads/audit_runner.gd"` strictly under `[autoload]` (NEVER `[export_presets]`).'
+                    )
             missing_hooks = [
-                hk for hk in ("SK_SCREENSHOT_AUDIT", "SK_SMOKE_TEST", "SK_WALKTHROUGH", "01_home_showroom.png", "04_finish_celebration.png")
+                hk for hk in ("SK_SCREENSHOT_AUDIT", "SK_SCREENSHOT_DIR", "SK_SMOKE_TEST", "SK_WALKTHROUGH", "01_home_showroom.png", "04_finish_celebration.png")
                 if hk not in all_gd_txt
             ]
+            if re.search(r'JSON\.stringify\(\s*[^,)]+,\s*"\\t"\s*\)', all_gd_txt) and "SK_TELEMETRY_JSON" in all_gd_txt:
+                warnings.append(
+                    'MULTILINE_TELEMETRY_JSON: Remove the `"\\t"` indent argument from `JSON.stringify(telemetry)` so `SK_TELEMETRY_JSON:{...}` prints on ONE single line!'
+                )
             if missing_hooks:
                 warnings.append(
                     f"MISSING_CI_AUDIT_HOOKS: No script handles {missing_hooks}! Restore/implement them in `scripts/autoloads/audit_runner.gd` using OS.get_environment(...) and save_png() to SK_SCREENSHOT_DIR."
@@ -965,10 +986,13 @@ class AgentToolBelt:
 
         all_distinct = (len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)) and (not near_identical)
         if missing_count > 0:
+            tail_hint = " | ".join(ln.strip() for ln in combined.splitlines()[-6:] if ln.strip())[:320]
             errors.append(
                 f"MISSING_AUDIT_SCREENSHOTS: {missing_count}/4 PNGs were NOT saved to SK_SCREENSHOT_DIR! "
-                "Ensure scripts/autoloads/audit_runner.gd checks OS.get_environment(\"SK_SCREENSHOT_AUDIT\") == \"1\", "
-                "steps through all 4 distinct states (>= 12 process_frame ticks each), saves 01_home_showroom.png..04_finish_celebration.png via get_viewport().get_texture().get_image().save_png(), prints SK_TELEMETRY_JSON, and quits(0)."
+                "Verify: (1) `AuditRunner=\"*res://scripts/autoloads/audit_runner.gd\"` is inside `[autoload]` of `project.godot` (NOT `[export_presets]`), "
+                "(2) `audit_runner.gd` reads `OS.get_environment(\"SK_SCREENSHOT_DIR\")` (NOT `user://screenshots`), "
+                "(3) it finds `MainController` safely, steps through all 4 distinct states (>= 12 frames each), saves `01_home_showroom.png..04_finish_celebration.png`, prints single-line `SK_TELEMETRY_JSON`, and quits(0). "
+                f"Log tail: {tail_hint}"
             )
         if flat_count > 0:
             errors.append(
