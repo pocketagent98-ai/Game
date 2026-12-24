@@ -173,20 +173,59 @@ class AgentToolBelt:
             "content": "\n".join(numbered),
         }
 
+    @staticmethod
+    def _validate_godot_file_content(target: Path, content: str, *, is_patch_snippet: bool = False) -> str | None:
+        """Generic Godot 4.8 GDScript 2.0 & gl_compatibility guardrails (zero genre hardcoding)."""
+        ext = target.suffix.lower()
+        if ext == ".tscn":
+            if re.search(r"\bBoxMesh\b", content):
+                return "REJECTED: BoxMesh is forbidden in .tscn scenes. Instance real .glb models from res://assets/models/."
+            return None
+        if ext != ".gd":
+            return None
+
+        code_lines = [
+            ln for ln in content.splitlines()
+            if not ln.lstrip().startswith("#")
+        ]
+        code_only = "\n".join(code_lines)
+
+        if "BoxMesh" in code_only:
+            return "REJECTED: BoxMesh is forbidden in GDScript. Load real .glb models from res://assets/models/."
+        if "queue_free(" in code_only:
+            return "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead."
+        if re.search(r"\bfunc\s+tr\s*\(", code_only):
+            return "REJECTED: Overriding native Object.tr() breaks GDScript 2.0 parsing in Godot 4.8. Rename the method to translate_key() or t()."
+        if "RenderingServer.viewport_set_shadow_atlas_size(" in code_only:
+            return "REJECTED: RenderingServer.viewport_set_shadow_atlas_size() is invalid static usage in Godot 4.8. Use get_viewport().positional_shadow_atlas_size instead."
+        if "RenderingServer.environment_use_sky_fog" in code_only:
+            return "REJECTED: RenderingServer.environment_use_sky_fog does not exist in Godot 4.8. Configure sky/fog on WorldEnvironment.environment."
+        if re.search(r"\b(?:ssao_enabled|ssr_enabled|sdfgi_enabled)\s*=\s*true\b", code_only):
+            return "REJECTED: Heavy post-FX (SSAO/SSR/SDFGI) are forbidden under gl_compatibility mobile 60 FPS lock. Set them to false."
+        if re.search(r"(?<![.\w])set_input_as_handled\s*\(", code_only):
+            return "REJECTED: Call get_viewport().set_input_as_handled(), not bare set_input_as_handled()."
+
+        if not is_patch_snippet:
+            seen_body_decl = False
+            for ln in code_lines:
+                stripped = ln.strip()
+                if not stripped:
+                    continue
+                if re.match(r"^(?:var|const|signal|enum|class|static\s+func|func)\b", stripped):
+                    seen_body_decl = True
+                if re.match(r"^class_name\b", stripped):
+                    if ln != ln.lstrip() or seen_body_decl:
+                        return "REJECTED: class_name MUST appear unindented at the very top of the .gd file (never inside a class body or after var/const/func)."
+                elif re.search(r"\bclass_name\s+[A-Za-z_]", stripped) and not stripped.startswith(('"', "'")):
+                    if re.match(r"^\s+class_name\b", ln):
+                        return "REJECTED: class_name MUST appear unindented at the very top of the .gd file (never inside an inner class)."
+        return None
+
     def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
         target = self._safe_path(rel_path)
-        if target.suffix.lower() == ".gd":
-            code_only = "\n".join(ln for ln in content.splitlines() if not ln.lstrip().startswith("#"))
-            if "BoxMesh" in code_only:
-                return {
-                    "ok": False,
-                    "error": "REJECTED: BoxMesh is forbidden in GDScript. Load real .glb models from res://assets/models/.",
-                }
-            if "queue_free(" in code_only:
-                return {
-                    "ok": False,
-                    "error": "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead.",
-                }
+        validation_err = self._validate_godot_file_content(target, content, is_patch_snippet=False)
+        if validation_err:
+            return {"ok": False, "error": validation_err}
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return {
@@ -200,11 +239,6 @@ class AgentToolBelt:
         target = self._safe_path(rel_path)
         if not target.is_file():
             return {"ok": False, "error": f"File not found for patch: {rel_path}"}
-        if target.suffix.lower() == ".gd":
-            if "BoxMesh" in new_text:
-                return {"ok": False, "error": "REJECTED: BoxMesh is forbidden in GDScript."}
-            if "queue_free(" in new_text:
-                return {"ok": False, "error": "REJECTED: queue_free() is forbidden (mobile GC lock). Use object pooling instead."}
         current = target.read_text(encoding="utf-8")
         if old_text not in current:
             return {
@@ -212,6 +246,9 @@ class AgentToolBelt:
                 "error": f"old_text not found in {rel_path}; call read_file first to get exact lines.",
             }
         updated = current.replace(old_text, new_text, 1)
+        validation_err = self._validate_godot_file_content(target, updated, is_patch_snippet=False)
+        if validation_err:
+            return {"ok": False, "error": validation_err}
         target.write_text(updated, encoding="utf-8")
         return {
             "ok": True,
@@ -595,61 +632,130 @@ class AgentToolBelt:
 
     def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
-            if name == "list_files":
-                return self.list_files(str(arguments.get("rel_dir", ".")))
-            if name == "read_file":
+            norm = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+            alias_map = {
+                "listfiles": "list_files",
+                "listdir": "list_files",
+                "ls": "list_files",
+                "glob": "list_files",
+                "readfile": "read_file",
+                "viewfile": "read_file",
+                "openfile": "read_file",
+                "getfile": "read_file",
+                "writefile": "write_file",
+                "createfile": "write_file",
+                "savefile": "write_file",
+                "overwritefile": "write_file",
+                "writefilesbatch": "write_files_batch",
+                "writefilesbatchfiles": "write_files_batch",
+                "writebatch": "write_files_batch",
+                "writefiles": "write_files_batch",
+                "batchwrite": "write_files_batch",
+                "multifilewrite": "write_files_batch",
+                "patchfile": "patch_file",
+                "editfile": "patch_file",
+                "replaceinfile": "patch_file",
+                "updatefile": "patch_file",
+                "inspectglbbounds": "inspect_glb_bounds",
+                "inspectglb": "inspect_glb_bounds",
+                "glbbounds": "inspect_glb_bounds",
+                "godotmcpinspect": "godot_mcp_inspect",
+                "mcpinspect": "godot_mcp_inspect",
+                "inspectproject": "godot_mcp_inspect",
+                "rungodotimport": "run_godot_import",
+                "godotimport": "run_godot_import",
+                "rungodotsmoke": "run_godot_smoke",
+                "godotsmoke": "run_godot_smoke",
+            }
+            canonical = alias_map.get(norm, name)
+            if canonical == name and "write" in norm:
+                if isinstance(arguments.get("files"), (list, dict)):
+                    canonical = "write_files_batch"
+                elif ("rel_path" in arguments or "path" in arguments) and "content" in arguments:
+                    canonical = "write_file"
+
+            if canonical == "list_files":
+                rel_dir = str(arguments.get("rel_dir") or arguments.get("dir") or arguments.get("path") or ".")
+                return self.list_files(rel_dir)
+            if canonical == "read_file":
+                rel_path = str(arguments.get("rel_path") or arguments.get("path") or arguments.get("file_path") or "")
+                if not rel_path:
+                    return {"ok": False, "error": "read_file requires rel_path."}
                 return self.read_file(
-                    str(arguments["rel_path"]),
+                    rel_path,
                     int(arguments.get("start_line", 1)),
                     int(arguments.get("max_lines", 250)),
                 )
-            if name == "write_file":
-                return self.write_file(str(arguments["rel_path"]), str(arguments["content"]))
-            if name == "write_files_batch":
-                entries = arguments.get("files") or []
+            if canonical == "write_file":
+                rel_path = str(arguments.get("rel_path") or arguments.get("path") or arguments.get("file_path") or "")
+                content = arguments.get("content")
+                if content is None:
+                    content = arguments.get("text") if "text" in arguments else arguments.get("code")
+                if not rel_path or content is None:
+                    return {"ok": False, "error": "write_file requires non-empty rel_path and content."}
+                return self.write_file(rel_path, str(content))
+            if canonical == "write_files_batch":
+                raw_files = arguments.get("files")
+                entries: list[dict[str, Any]] = []
+                if isinstance(raw_files, dict):
+                    entries = [{"rel_path": k, "content": v} for k, v in raw_files.items()]
+                elif isinstance(raw_files, list):
+                    entries = [it for it in raw_files if isinstance(it, dict)]
+                if not entries:
+                    return {
+                        "ok": False,
+                        "written": [],
+                        "count": 0,
+                        "error": "ERROR: write_files_batch received an empty or missing 'files' list (likely truncated JSON arguments). Send 1-3 smaller files per call or use write_file.",
+                    }
                 results = []
                 written = []
                 all_ok = True
                 for item in entries:
-                    if not isinstance(item, dict):
+                    rp = str(item.get("rel_path") or item.get("path") or item.get("file_path") or "").strip()
+                    ct = item.get("content")
+                    if ct is None:
+                        ct = item.get("text") if "text" in item else item.get("code")
+                    if not rp or ct is None:
+                        r = {"ok": False, "error": "Batch item missing rel_path or content."}
+                        results.append(r)
+                        all_ok = False
                         continue
-                    r = self.write_file(str(item.get("rel_path", "")), str(item.get("content", "")))
+                    r = self.write_file(rp, str(ct))
                     results.append(r)
                     if r.get("ok"):
                         written.append(str(r.get("path", "")))
                     else:
                         all_ok = False
-                return {"ok": all_ok, "written": written, "count": len(written), "results": results}
-            if name == "patch_file":
-                return self.patch_file(
-                    str(arguments["rel_path"]),
-                    str(arguments["old_text"]),
-                    str(arguments["new_text"]),
-                )
-            if name == "inspect_glb_bounds":
-                return self.inspect_glb_bounds(str(arguments["rel_path"]))
-            if name == "godot_mcp_inspect":
+                return {"ok": all_ok and len(written) > 0, "written": written, "count": len(written), "results": results}
+            if canonical == "patch_file":
+                rel_path = str(arguments.get("rel_path") or arguments.get("path") or arguments.get("file_path") or "")
+                old_t = arguments.get("old_text") if "old_text" in arguments else arguments.get("old", arguments.get("search"))
+                new_t = arguments.get("new_text") if "new_text" in arguments else arguments.get("new", arguments.get("replace"))
+                if not rel_path or old_t is None or new_t is None:
+                    return {"ok": False, "error": "patch_file requires rel_path, old_text, and new_text."}
+                return self.patch_file(rel_path, str(old_t), str(new_t))
+            if canonical == "inspect_glb_bounds":
+                rel_path = str(arguments.get("rel_path") or arguments.get("path") or "")
+                if not rel_path:
+                    return {"ok": False, "error": "inspect_glb_bounds requires rel_path."}
+                return self.inspect_glb_bounds(rel_path)
+            if canonical == "godot_mcp_inspect":
                 return self.godot_mcp_inspect(
                     str(arguments.get("action", "project_info")),
-                    str(arguments.get("rel_path", "")),
+                    str(arguments.get("rel_path") or arguments.get("path") or ""),
                 )
-            if name == "run_godot_import":
+            if canonical == "run_godot_import":
                 return self.run_godot_import()
-            if name == "run_godot_smoke":
+            if canonical == "run_godot_smoke":
                 return self.run_godot_smoke(int(arguments.get("frames", 120)))
-            # Graceful alias for minor LLM tool-name slips (e.g. WriteFilesBatchFiles)
-            if "write" in name.lower():
-                if isinstance(arguments.get("files"), list):
-                    return self.execute_tool("write_files_batch", arguments)
-                if "rel_path" in arguments and "content" in arguments:
-                    return self.write_file(str(arguments["rel_path"]), str(arguments["content"]))
             return {"ok": False, "error": f"Unknown tool: {name}"}
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     @staticmethod
     def self_test() -> dict[str, Any]:
-        """Run isolated sandbox self-test of all Tool Belt primitives & Godot MCP bridge."""
+        """Run isolated sandbox self-test of all Tool Belt primitives, aliases, validators & Godot MCP bridge."""
         tmp = Path(tempfile.mkdtemp(prefix="sk_v7_toolbelt_test_"))
         try:
             belt = AgentToolBelt(tmp / "godot_project", tmp / "screenshots")
@@ -658,6 +764,25 @@ class AgentToolBelt:
             p = belt.patch_file("data/probe.json", '"v": 7', '"v": 70')
             lf = belt.list_files(".")
             mcp = belt.godot_mcp_inspect("project_info")
+
+            # Verify safe alias routing (WriteFilesBatchFiles) & empty batch rejection
+            alias_ok = belt.execute_tool(
+                "WriteFilesBatchFiles",
+                {"files": [{"rel_path": "data/alias_test.txt", "content": "ok"}]},
+            ).get("ok") is True
+            empty_batch_rejected = belt.execute_tool("write_files_batch", {}).get("ok") is False
+
+            # Verify GDScript 2.0 & gl_compatibility guards
+            gd_tr_blocked = belt.write_file("scripts/bad_tr.gd", "func tr(k):\n\treturn k\n").get("ok") is False
+            gd_rs_blocked = belt.write_file(
+                "scripts/bad_rs.gd",
+                "func init_vp():\n\tRenderingServer.viewport_set_shadow_atlas_size(RID(), 1024)\n",
+            ).get("ok") is False
+            gd_cn_blocked = belt.write_file(
+                "scripts/bad_cn.gd",
+                "var x = 1\nclass_name BadLate\n",
+            ).get("ok") is False
+            tscn_box_blocked = belt.write_file("scenes/bad.tscn", 'type="BoxMesh"').get("ok") is False
 
             # Verify sandbox path traversal protection
             traversal_blocked = False
@@ -672,12 +797,21 @@ class AgentToolBelt:
                 and p.get("ok") is True
                 and "data/probe.json" in lf.get("files", [])
                 and mcp.get("ok") is True
+                and alias_ok
+                and empty_batch_rejected
+                and gd_tr_blocked
+                and gd_rs_blocked
+                and gd_cn_blocked
+                and tscn_box_blocked
                 and traversal_blocked
             )
             return {
                 "component": "agent_tools_and_godot_mcp",
                 "status": "PASS" if ok else "FAIL",
                 "write_read_patch_ok": w.get("ok") and r.get("ok") and p.get("ok"),
+                "alias_write_files_batch_ok": alias_ok,
+                "empty_batch_rejected": empty_batch_rejected,
+                "gdscript_guards_ok": gd_tr_blocked and gd_rs_blocked and gd_cn_blocked and tscn_box_blocked,
                 "sandbox_traversal_blocked": traversal_blocked,
                 "godot_mcp_cached": mcp.get("mcp_cached", False),
                 "godot_mcp_entries": mcp.get("mcp_entries", []),

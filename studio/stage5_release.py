@@ -369,7 +369,12 @@ def run_stage5(
 
         apk_bytes = apk_path.stat().st_size if apk_path.is_file() else 0
         apk_mb = round(apk_bytes / (1024 * 1024), 2)
-        apk_ok = apk_path.is_file() and apk_bytes > 1_000_000 and bool(gate.get("apk_valid_zip", False))
+        apk_ok = (
+            apk_path.is_file()
+            and apk_bytes > 1_000_000
+            and bool(gate.get("apk_valid_zip", False))
+            and bool(gate.get("apk_signed", False))
+        )
 
         qa_score = 0.0
         qa_report_path = stage4_dir / "qa_report.json"

@@ -59,11 +59,20 @@ def find_dsh_binary() -> str | None:
     return shutil.which("dsh")
 
 
-def ensure_dsh_provider_config(dsh_home: Path | None = None) -> Path:
+def ensure_dsh_provider_config(dsh_home: Path | None = None, model_ids: list[str] | None = None) -> Path:
     """Write `$DSH_HOME/cordis.patch.yml` configuring OpenAI-compatible NVIDIA NIM (uses env var only, never writes raw key)."""
     home = dsh_home or DSH_HOME_DIR
     home.mkdir(parents=True, exist_ok=True)
     patch_path = home / "cordis.patch.yml"
+    models = (model_ids or [])[:4] or [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "qwen/qwen4-35b-a3b",
+    ]
+    model_lines = []
+    for mid in models:
+        label = mid.split("/")[-1]
+        model_lines.append(f"          - id: {mid}\n            name: {label} (NVIDIA NIM)\n")
     yaml_content = (
         "- id: llm-pi-ai\n"
         "  config:\n"
@@ -73,10 +82,7 @@ def ensure_dsh_provider_config(dsh_home: Path | None = None) -> Path:
         "        api: openai-completions\n"
         "        baseURL: https://integrate.api.nvidia.com/v1\n"
         "        models:\n"
-        "          - id: deepseek-ai/deepseek-v3.1\n"
-        "            name: DeepSeek V3.1 (NVIDIA NIM)\n"
-        "          - id: meta/llama-3.3-70b-instruct\n"
-        "            name: Llama 3.3 70B Instruct (NVIDIA NIM)\n"
+        + "".join(model_lines)
     )
     patch_path.write_text(yaml_content, encoding="utf-8")
     return patch_path
@@ -148,34 +154,53 @@ class DSHRunnerV7:
             )
             with urlrequest.urlopen(req, timeout=20) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            all_ids = [str(x.get("id", "")) for x in (data.get("data") or []) if isinstance(x, dict)]
+            all_ids = sorted(str(x.get("id", "")) for x in (data.get("data") or []) if isinstance(x, dict) and x.get("id"))
             logger.info("[dsh_runner] NIM full catalog (%d): %s", len(all_ids), all_ids)
             picks: list[str] = []
             skip_words = (
-                "embed", "rerank", "guard", "reward", "parse", "ocr", "vision", "clip",
+                "embed", "rerank", "guard", "safety", "pii", "detector", "calibration",
+                "decider", "translate", "reward", "parse", "ocr", "vision", "clip",
                 "flux", "sdxl", "audio", "whisper", "retriever", "bge", "e5", "nv-embed",
                 "streampetr", "cosmos", "vila", "deplot", "paligemma", "tts", "asr",
-                "riva", "parakeet", "canary", "diffusion", "stable-", "sd3",
+                "riva", "parakeet", "canary", "diffusion", "stable-", "sd3", "starcoder2",
+                "nvclip", "omni", "decision-", "bolt-e4b",
             )
             priority_kws = (
-                "deepseek-v3", "deepseek", "qwen3-coder", "qwen3", "qwen2.5-coder", "qwen",
-                "kimi", "glm", "minimax", "llama-4", "llama-3.3", "llama-3.1", "llama",
-                "nemotron", "mistral", "gemma", "gpt-oss", "phi", "granite", "step", "command",
+                "deepseek-v3",
+                "qwen3-coder",
+                "nemotron-3.5-super-vl",
+                "nemotron-3.5-lightning",
+                "qwen4",
+                "qwen3",
+                "qwen2.5-coder",
+                "inkling-2-small",
+                "kimi",
+                "glm-5",
+                "glm",
+                "minimax",
+                "nemotron-3-ultra",
+                "step-5",
+                "laguna",
+                "llama-4",
+                "llama-3.3",
+                "llama-3.1",
+                "deepseek",
+                "qwen",
+                "mistral",
+                "gemma-3-12b",
             )
             for kw in priority_kws:
                 for mid in all_ids:
                     low = mid.lower()
                     if kw in low and not any(sw in low for sw in skip_words) and mid not in picks:
                         picks.append(mid)
-                        break
-            if len(picks) < 5:
-                for mid in all_ids:
-                    low = mid.lower()
-                    if not any(sw in low for sw in skip_words) and mid not in picks:
-                        picks.append(mid)
-                    if len(picks) >= 6:
-                        break
-            DSHRunnerV7._discovered_nim_models = picks[:6]
+            for mid in all_ids:
+                low = mid.lower()
+                if not any(sw in low for sw in skip_words) and mid not in picks:
+                    picks.append(mid)
+            DSHRunnerV7._discovered_nim_models = picks[:12]
+            if DSHRunnerV7._discovered_nim_models:
+                self.dsh_patch_path = ensure_dsh_provider_config(model_ids=DSHRunnerV7._discovered_nim_models)
             logger.info("[dsh_runner] Discovered live NIM models (%d total catalog): %s", len(all_ids), DSHRunnerV7._discovered_nim_models)
         except Exception as exc:
             logger.warning("[dsh_runner] NIM model discovery skipped: %s", exc)
@@ -220,7 +245,7 @@ class DSHRunnerV7:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
-        timeout_s: float = 120.0,
+        timeout_s: float = 75.0,
     ) -> dict[str, Any]:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
@@ -236,7 +261,7 @@ class DSHRunnerV7:
             "tools": tools,
             "tool_choice": "auto",
             "max_tokens": max_tokens,
-            "temperature": 0.18,
+            "temperature": 0.15,
         }
         req = urlrequest.Request(
             NIM_ENDPOINT,
@@ -252,7 +277,10 @@ class DSHRunnerV7:
         choices = body.get("choices") or []
         if not choices:
             raise RuntimeError(f"NIM {model} returned no choices")
-        return choices[0].get("message") or {}
+        ch0 = choices[0]
+        msg = dict(ch0.get("message") or {})
+        msg["_finish_reason"] = str(ch0.get("finish_reason") or "")
+        return msg
 
     def _call_gemini_tool_turn(
         self,
@@ -390,6 +418,8 @@ class DSHRunnerV7:
         tool_belt: AgentToolBelt,
         max_turns: int = 16,
         prefer_nim: bool = True,
+        require_write: bool = False,
+        skip_models: list[str] | None = None,
     ) -> dict[str, Any]:
         """Run an autonomous multi-turn specialist session using the Tool Belt until DONE or max_turns."""
         tools = tool_belt.get_openai_tool_schemas()
@@ -417,13 +447,26 @@ class DSHRunnerV7:
         if not prefer_nim and live_nim:
             providers.extend(("nim", m) for m in live_nim)
 
+        skip_set = set(skip_models or [])
+        if skip_set:
+            filtered = [(k, m) for (k, m) in providers if f"{k}:{m}" not in skip_set]
+            if filtered:
+                providers = filtered
+
         if not providers:
             session_log["status"] = "FAIL"
             session_log["error"] = "Neither NVIDIA_API_KEY nor GEMINI_API_KEY is configured."
             self.transcript.append(session_log)
             return session_log
 
+        session_bad_models: set[str] = set()
+        model_truncations: dict[str, int] = {}
+        seen_readonly_calls: set[tuple[str, str]] = set()
+        read_only_turns = 0
+        empty_or_len_retries = 0
+        no_write_nudges = 0
         final_text = ""
+
         for turn_idx in range(1, max_turns + 1):
             msg: dict[str, Any] | None = None
             model_used = ""
@@ -431,7 +474,12 @@ class DSHRunnerV7:
 
             for _attempt in range(3):
                 now_mono = time.monotonic()
-                alive = [(k, m) for (k, m) in providers if f"{k}:{m}" not in DSHRunnerV7._dead_providers]
+                alive = [
+                    (k, m) for (k, m) in providers
+                    if f"{k}:{m}" not in DSHRunnerV7._dead_providers and f"{k}:{m}" not in session_bad_models
+                ]
+                if not alive:
+                    alive = [(k, m) for (k, m) in providers if f"{k}:{m}" not in DSHRunnerV7._dead_providers]
                 if not alive:
                     break
                 ready = [(k, m) for (k, m) in alive if DSHRunnerV7._cooldown_until.get(f"{k}:{m}", 0.0) <= now_mono]
@@ -465,11 +513,12 @@ class DSHRunnerV7:
                             cooldown = 120.0 if (kind == "gemini" and "quota" in err_body.lower()) else 55.0
                             DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + cooldown
                         elif exc.code in (500, 502, 503, 504):
-                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 15.0
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 20.0
                             time.sleep(1.5)
                     except Exception as exc:
-                        last_err = f"{prov_key} {exc}"
+                        last_err = f"{prov_key} {type(exc).__name__}: {exc}"
                         logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
+                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 120.0
                 if msg is not None:
                     break
 
@@ -481,6 +530,7 @@ class DSHRunnerV7:
             if model_used not in session_log["models_used"]:
                 session_log["models_used"].append(model_used)
 
+            finish_reason = str(msg.pop("_finish_reason", "") or "")
             content = str(msg.get("content") or "").strip()
             tool_calls = msg.get("tool_calls") or []
             assistant_entry: dict[str, Any] = {"role": "assistant", "content": content}
@@ -495,38 +545,114 @@ class DSHRunnerV7:
             turn_record: dict[str, Any] = {
                 "turn": turn_idx,
                 "model": model_used,
+                "finish_reason": finish_reason,
                 "assistant_summary": content[:400],
                 "tool_calls": [],
             }
 
             if not tool_calls:
+                if (not content or finish_reason == "length") and empty_or_len_retries < 2:
+                    empty_or_len_retries += 1
+                    model_truncations[model_used] = model_truncations.get(model_used, 0) + 1
+                    if model_truncations[model_used] >= 2:
+                        session_bad_models.add(model_used)
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Your previous response was empty or truncated at token limit without executing any tool call. "
+                            "Do NOT output empty text. Call `write_file` (1 file at a time) or `patch_file` now."
+                        ),
+                    })
+                    turn_record["note"] = "empty_or_length_retry"
+                    session_log["turns"].append(turn_record)
+                    continue
+
+                if require_write and not session_log["files_written"] and no_write_nudges < 2:
+                    no_write_nudges += 1
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "HOLD ON: You have written 0 files in this session, so you are NOT DONE yet! "
+                            "Immediately call `write_file` or `patch_file` to create/update the required target files."
+                        ),
+                    })
+                    turn_record["note"] = "require_write_nudge"
+                    session_log["turns"].append(turn_record)
+                    continue
+
                 final_text = content
                 session_log["turns"].append(turn_record)
-                session_log["status"] = "DONE"
+                session_log["status"] = "DONE" if (content and (not require_write or session_log["files_written"])) else "EMPTY_OR_NO_WRITE"
                 break
 
+            turn_wrote_file = False
             for tc in tool_calls:
                 fn = tc.get("function") or {}
                 fn_name = str(fn.get("name") or "")
-                raw_args = fn.get("arguments") or "{}"
-                try:
-                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                except Exception:
-                    args = {}
+                raw_args = fn.get("arguments")
+                parse_err = ""
+                if raw_args is None or raw_args == "":
+                    args: dict[str, Any] = {}
+                elif isinstance(raw_args, dict):
+                    args = raw_args
+                else:
+                    try:
+                        parsed_args = json.loads(str(raw_args))
+                        if not isinstance(parsed_args, dict):
+                            raise ValueError("Tool arguments must be a JSON object")
+                        args = parsed_args
+                    except Exception as exc:
+                        args = {}
+                        parse_err = str(exc)
 
-                result = tool_belt.execute_tool(fn_name, args)
-                if result.get("ok") and result.get("path") and ("write" in fn_name.lower() or fn_name == "patch_file"):
+                if parse_err:
+                    model_truncations[model_used] = model_truncations.get(model_used, 0) + 1
+                    if model_truncations[model_used] >= 2:
+                        session_bad_models.add(model_used)
+                    result = {
+                        "ok": False,
+                        "error": (
+                            f"ERROR: Malformed or truncated JSON arguments for `{fn_name}` ({parse_err[:120]}). "
+                            "Output likely hit max_tokens. Retry using `write_file` for 1 file at a time (or at most 2 smaller files per `write_files_batch`)."
+                        ),
+                    }
+                else:
+                    norm_fn = fn_name.lower().replace("_", "")
+                    is_readonly = norm_fn in ("listfiles", "listdir", "ls", "readfile", "viewfile", "inspectglbbounds", "godotmcpinspect")
+                    arg_path = str(args.get("rel_path") or args.get("rel_dir") or args.get("dir") or args.get("path") or ".")
+                    call_sig = (norm_fn, f"{arg_path}:{args.get('start_line', 1)}")
+                    if is_readonly and require_write and call_sig in seen_readonly_calls:
+                        result = {
+                            "ok": False,
+                            "error": (
+                                f"DUPLICATE CALL BLOCKED: `{fn_name}({arg_path})` was already executed in this session. "
+                                "STOP looping read/list calls and apply your edits immediately with `write_file` or `patch_file`!"
+                            ),
+                        }
+                    else:
+                        if is_readonly:
+                            seen_readonly_calls.add(call_sig)
+                        result = tool_belt.execute_tool(fn_name, args)
+
+                if result.get("ok") and result.get("path") and any(w in fn_name.lower() for w in ("write", "patch", "create", "edit", "save", "update")):
                     fpath = str(result.get("path", ""))
                     if fpath and fpath not in session_log["files_written"]:
                         session_log["files_written"].append(fpath)
+                    turn_wrote_file = True
                 elif result.get("written") and isinstance(result.get("written"), list):
                     for fpath in result.get("written", []):
                         if fpath and fpath not in session_log["files_written"]:
                             session_log["files_written"].append(fpath)
+                    if result.get("written"):
+                        turn_wrote_file = True
 
                 result_str = json.dumps(result, ensure_ascii=False)
                 if len(result_str) > 12000:
-                    result_str = result_str[:12000] + '...[truncated]"}'
+                    result_str = json.dumps({
+                        "ok": bool(result.get("ok", False)),
+                        "truncated": True,
+                        "preview": result_str[:11500],
+                    }, ensure_ascii=False)
 
                 messages.append({
                     "role": "tool",
@@ -537,9 +663,22 @@ class DSHRunnerV7:
                 turn_record["tool_calls"].append({
                     "tool": fn_name,
                     "args_keys": sorted(args.keys()),
-                    "path": args.get("rel_path") or args.get("rel_dir") or "",
+                    "path": args.get("rel_path") or args.get("rel_dir") or args.get("path") or "",
                     "ok": bool(result.get("ok", False)),
                 })
+
+            if turn_wrote_file:
+                read_only_turns = 0
+            else:
+                read_only_turns += 1
+                if require_write and read_only_turns == 4 and not session_log["files_written"]:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "ANTI-LOOP NUDGE: You have used 4 consecutive turns without writing or patching any file. "
+                            "STOP calling `list_files` or `read_file`. On your NEXT turn, call `write_file` (1 file) or `patch_file` to make concrete progress!"
+                        ),
+                    })
 
             session_log["turns"].append(turn_record)
         else:

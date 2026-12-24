@@ -130,6 +130,13 @@ def audit_stage3_anti_cheat(proj_dir: Path) -> dict[str, Any]:
         if "queue_free(" in code_only:
             queue_free_hits.append(gd.relative_to(proj_dir).as_posix())
 
+    for tscn in sorted(proj_dir.rglob("*.tscn")):
+        if ".godot" in tscn.parts:
+            continue
+        ttxt = tscn.read_text(encoding="utf-8", errors="replace")
+        if "BoxMesh" in ttxt:
+            boxmesh_hits.append(tscn.relative_to(proj_dir).as_posix())
+
     combined_code = "\n".join(all_code_parts)
     pg_path = proj_dir / "project.godot"
     pg = pg_path.read_text(encoding="utf-8", errors="replace") if pg_path.is_file() else ""

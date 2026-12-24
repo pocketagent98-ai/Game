@@ -194,10 +194,12 @@ def _record_walkthrough(
     if use_pulse:
         godot_cmd += ["--audio-driver", "PulseAudio"]
 
+    godot_log_path = out_mp4.parent / "godot_walkthrough.log"
+    godot_log_fh = godot_log_path.open("w", encoding="utf-8", errors="replace")
     godot_proc = subprocess.Popen(
         godot_cmd,
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=godot_log_fh,
         stderr=subprocess.STDOUT,
         text=True,
     )
@@ -263,6 +265,10 @@ def _record_walkthrough(
                     p.kill()
                 except Exception:
                     pass
+        try:
+            godot_log_fh.close()
+        except Exception:
+            pass
 
     probe = _probe_video(out_mp4)
     return {
@@ -270,6 +276,7 @@ def _record_walkthrough(
         "ffmpeg_rc": ff_rc,
         "ffmpeg_err_tail": ff_err_tail,
         "pulse_audio_captured": use_pulse,
+        "godot_log_path": str(godot_log_path),
         "probe": probe,
     }
 
@@ -416,7 +423,7 @@ def _judge_video_audio_native_gemini(
         logger.info("[Stage4 Gemini Files API] File ACTIVE: %s", file_name)
 
         last_err = ""
-        for model in ("gemini-2.5-flash", "gemini-2.5-pro"):
+        for model in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
             try:
                 url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                 payload = {

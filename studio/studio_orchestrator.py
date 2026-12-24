@@ -47,29 +47,29 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
    - `project.godot`: config_version=5, Godot 4.8, `renderer/rendering_method="gl_compatibility"`,
      `renderer/rendering_method.mobile="gl_compatibility"`, window 1280x720, stretch mode `canvas_items`, aspect `expand`.
    - `export_presets.cfg`: Android preset named `"Android"`, `architectures/arm64-v8a=true`, `architectures/armeabi-v7a=false`.
-   - ZERO `BoxMesh` anywhere in `.gd` scripts — load real `.glb` 3D assets from `res://assets/models/`!
+   - ZERO `BoxMesh` anywhere in `.gd` OR `.tscn` files — load real `.glb` 3D assets from `res://assets/models/`!
    - ZERO runtime `queue_free()` in active gameplay loops (use visibility toggle / object pooling).
    - Disable heavy post-FX (`ssao_enabled = false`, `ssr_enabled = false`, `sdfgi_enabled = false`).
    - Use `MultiMeshInstance3D` for repeated environment props; keep estimated draw calls < 100.
    - Include 5 Autoloads in `scripts/autoload/`: `save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`.
    - Support English (`en`) and Hindi (`hi`) via `OS.get_environment("SK_LOCALE")`.
    - GDScript 2.0 (Godot 4.8) syntax locks:
-     * `class_name` MUST ONLY appear at the very top of a `.gd` file (NEVER inside a class body or inner class).
+     * `class_name` MUST ONLY appear unindented at the very top of a `.gd` file (NEVER inside a class body, after var/const/func, or in an inner class).
      * NEVER define a method named `tr()` (overrides native `Object.tr()` and fails to parse); use `translate_key()` or `t()`.
      * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` or non-existent `RenderingServer.environment_use_sky_fog`; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` and sky/fog directly on `WorldEnvironment.environment`.
-     * UI & Camera Composition Lock (ALL 4 states): (a) Home Showcase frames the 3D hero cleanly with legible title & CTA; (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% styled panel — NEVER overlap the 3D hero); (c) Live Gameplay keeps the center viewport unobstructed with compact corner HUD; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + celebratory particles + unclipped hero framing.
+     * UI & Camera Composition Lock (ALL 4 states): (a) Home Showcase frames the real 3D hero clearly with strong lighting (`DirectionalLight3D` + `WorldEnvironment` with `ProceduralSkyMaterial`/ambient light) + legible title & CTA; (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport with camera aimed directly at the 3D hero, right 40% styled panel — NEVER leave an empty solid-color screen or overlap the 3D hero); (c) Live Gameplay keeps the center viewport unobstructed with compact corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
      * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
      * In `SK_SCREENSHOT_AUDIT=1`: all 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`. State 3 (`03_race_gameplay.png`) MUST show unobstructed active mid-action gameplay with NO result/defeat/pause popup; State 4 (`04_finish_celebration.png`) MUST explicitly showcase the VICTORY celebration state (1st place / level cleared, positive earned rewards, celebration particles) — NEVER a Defeat screen.
      * Any `CPUParticles3D` draw-pass mesh MUST use a colored/textured `StandardMaterial3D` with `transparency = BaseMaterial3D.TRANSPARENCY_ALPHA` and `billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES` (never opaque untextured white quads blocking the camera).
-     * Ensure `MultiMeshInstance3D` is actively instantiated in the environment/track generator for repeated scenery props.
+     * Ensure `MultiMeshInstance3D` is actively instantiated in the environment generator for repeated scenery props.
 2. Automated CI Verification Hooks (MUST work cleanly under Xvfb software OpenGL):
    - When `OS.get_environment("SK_SMOKE_TEST") == "1"`: boot cleanly, run brief autoplay, print ONE line:
      `SK_TELEMETRY_JSON:{"cold_start_ms":..., "locale":"en|hi", "avg_fps":..., "track":{"estimated_draw_calls":...}, "audio":{"bgm_loaded":...,"sfx_loaded":...,"voice_loaded":...}, "boxmesh_hero_count":0, ...}`
    - When `OS.get_environment("SK_SCREENSHOT_AUDIT") == "1"`: deterministically visit all 4 core states
      (1: Home/Main Showcase -> `01_home_showroom.png`, 2: Upgrade/Customization/Shop -> `02_garage_upgrade.png`,
       3: Active Live Gameplay -> `03_race_gameplay.png`, 4: Victory/Celebration Result -> `04_finish_celebration.png`),
-     wait several rendered frames per state, save each 1280x720 PNG into `OS.get_environment("SK_SCREENSHOT_DIR")`,
+     wait >= 12 rendered frames per state, save each 1280x720 PNG into `OS.get_environment("SK_SCREENSHOT_DIR")`,
      print `SK_TELEMETRY_JSON:{...}`, and call `get_tree().quit(0)`.
    - When `OS.get_environment("SK_WALKTHROUGH") == "1"`: run continuous autonomous live demo cycling through
      Home -> Shop/Upgrade -> Active Gameplay with audible BGM/SFX -> Victory Celebration -> Next Level for 140+ seconds.
@@ -83,6 +83,28 @@ def _summarize_json_file(path: Path, max_chars: int = 4500) -> str:
     if len(txt) <= max_chars:
         return txt
     return txt[:max_chars] + "\n... [truncated; use read_file on res://data/" + path.name + " for full details]"
+
+
+def _summarize_assets_tree(proj_dir: Path, max_per_group: int = 18) -> str:
+    """Generic, compact directory-grouped listing of res://assets/ so agents never burn turns calling list_files."""
+    assets_root = proj_dir / "assets"
+    if not assets_root.is_dir():
+        return "(assets/ directory empty)"
+    groups: dict[str, list[str]] = {}
+    for fp in sorted(assets_root.rglob("*")):
+        if not fp.is_file() or fp.suffix.lower() == ".import":
+            continue
+        rel = fp.relative_to(proj_dir).as_posix()
+        parts = fp.relative_to(assets_root).parts
+        grp = "/".join(parts[:2]) if len(parts) >= 2 else (parts[0] if parts else "assets")
+        groups.setdefault(grp, []).append(rel)
+    lines: list[str] = []
+    for grp in sorted(groups):
+        items = groups[grp]
+        shown = items[:max_per_group]
+        extra = f" ... (+{len(items) - max_per_group} more)" if len(items) > max_per_group else ""
+        lines.append(f"- {grp} ({len(items)} files): " + ", ".join(shown) + extra)
+    return "\n".join(lines) if lines else "(no asset files found)"
 
 
 class StudioOrchestratorV7:
@@ -154,6 +176,7 @@ class StudioOrchestratorV7:
         vs_summary = _summarize_json_file(data_dir / "reference_video_study.json", 2600)
         bridge_summary = _summarize_json_file(data_dir / "stage2_master_bridge.json", 4200)
         assets_listing = tool_belt.list_files("assets", max_entries=180)
+        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=12)
 
         spec = self._compose_specialist_system_prompt(
             "producer",
@@ -167,17 +190,15 @@ class StudioOrchestratorV7:
             f"=== blueprint.json ===\n{bp_summary}\n\n"
             f"=== reference_video_study.json ===\n{vs_summary}\n\n"
             f"=== stage2_master_bridge.json ===\n{bridge_summary}\n\n"
-            f"=== Verified Assets Count: {assets_listing.get('count', 0)} ===\n"
-            f"Sample paths: {json.dumps(assets_listing.get('files', [])[:35])}\n\n"
+            f"=== Verified Assets ({assets_listing.get('count', 0)} total, grouped) ===\n{assets_tree}\n\n"
             "Design a clean, modular 4-module production plan so our specialist agents build the entire game cleanly:\n"
             "1. Module 1 (`system_architect`): `project.godot` (MUST set `window/size/viewport_width=1280`, `window/size/viewport_height=720`, `window/stretch/mode=\"canvas_items\"`, `window/stretch/aspect=\"expand\"`, `renderer/rendering_method=\"gl_compatibility\"`, `renderer/rendering_method.mobile=\"gl_compatibility\"`), `export_presets.cfg`, all 5 autoloads "
-            "(`save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`) PLUS a dedicated `AuditRunner` autoload (`scripts/autoloads/audit_runner.gd`) that automatically reads `SK_SCREENSHOT_AUDIT=1` & `SK_SCREENSHOT_DIR` on startup, switches cleanly through all 4 game states (Home, Upgrade/Garage, Active Gameplay, Result/Finish), saves exact 1280x720 PNGs (`01_home_showroom.png`, `02_garage_upgrade.png`, `03_race_gameplay.png`, `04_finish_celebration.png`), prints `SK_TELEMETRY_JSON:{...}`, and calls `get_tree().quit(0)`!\n"
+            "(`save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`) PLUS a dedicated `AuditRunner` autoload (`scripts/autoloads/audit_runner.gd`) that automatically reads `SK_SCREENSHOT_AUDIT=1` & `SK_SCREENSHOT_DIR` on startup, switches cleanly through all 4 game states (Home, Upgrade/Shop, Active Gameplay, Result/Finish), saves exact 1280x720 PNGs (`01_home_showroom.png`, `02_garage_upgrade.png`, `03_race_gameplay.png`, `04_finish_celebration.png`), prints `SK_TELEMETRY_JSON:{...}`, and calls `get_tree().quit(0)`!\n"
             "2. Module 2 (`tech_vfx_artist`): 3D asset loader/assembler using real `.glb` bounds via `inspect_glb_bounds`, "
             "environment/world generator with PBR textures + HDRI + `MultiMeshInstance3D` + celebration VFX.\n"
             "3. Module 3 (`gameplay_engineer`): Core gameplay controller, physics/controls, AI/opponents, object pooling, "
             "progression, and automated `SK_SMOKE_TEST` / `SK_SCREENSHOT_AUDIT` / `SK_WALKTHROUGH` drivers.\n"
-            "4. Module 4 (`ui_ux_audio`): Responsive mobile UI screens (Home, Upgrade/Shop, Settings with CREDITS.md, "
-            "HUD, Pause, Victory/Result) + `scenes/main.tscn` + `scripts/main_controller.gd` wiring everything together.\n\n"
+            "4. Module 4 (`ui_ux_audio`): Keep target file count lean (4–6 cohesive files, e.g., `scenes/main.tscn`, `scripts/main_controller.gd`, `scripts/ui/screen_builder.gd`, `CREDITS.md`) so the specialist builds polished UI screens (Home, Upgrade/Shop, Settings with CREDITS.md, HUD, Pause, Victory/Result) cleanly in 2–3 batches without truncating JSON.\n\n"
             "Return STRICT JSON ONLY:\n"
             "{\n"
             '  "game_title": "...",\n'
@@ -229,6 +250,7 @@ class StudioOrchestratorV7:
         data_dir = tool_belt.proj_dir / "data"
         bridge_compact = _summarize_json_file(data_dir / "stage2_master_bridge.json", 3200)
         bp_compact = _summarize_json_file(data_dir / "blueprint.json", 1800)
+        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=16)
 
         for mod in plan.get("modules", []):
             mod_id = str(mod.get("id", "module"))
@@ -246,14 +268,15 @@ class StudioOrchestratorV7:
                 explicit_ccgs_files=ccgs_files,
             )
 
-            existing = tool_belt.list_files(".", max_entries=120)
+            existing = tool_belt.list_files(".", max_entries=160)
+            existing_code = [f for f in existing.get("files", []) if not f.startswith("assets/")]
             is_last_mod = (mod == plan.get("modules", [])[-1])
             integration_note = (
                 "\n5. CRITICAL FINAL INTEGRATION CHECK: Read `project.godot` and the configured `run/main_scene` — "
-                "NEVER leave a placeholder label or empty dark screen! Ensure the main scene instantiates and renders "
-                "the live 3D environment (`WorldEnvironment` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models + PBR ground/sky) "
-                "and full styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/GARAGE`, `GAMEPLAY`, `RESULT/FINISH`), and verify "
-                "`AuditRunner` switches between all 4 distinct visual states (waiting >= 8 rendered frames per state) before capturing each 1280x720 PNG."
+                "NEVER leave a placeholder label or empty dark/blue screen! Ensure the main scene instantiates and renders "
+                "the live 3D environment (`WorldEnvironment` with `ProceduralSkyMaterial` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models + PBR ground/environment) "
+                "and full styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/SHOP`, `GAMEPLAY`, `RESULT/FINISH`), and verify "
+                "`AuditRunner` switches between all 4 distinct visual states (waiting >= 12 rendered frames per state) before capturing each 1280x720 PNG."
                 if is_last_mod else ""
             )
             task_prompt = (
@@ -261,14 +284,16 @@ class StudioOrchestratorV7:
                 f"Target files to create/complete: {json.dumps(targets)}\n"
                 f"Requirements:\n- " + "\n- ".join(str(r) for r in reqs) + "\n\n"
                 f"Acceptance Tests:\n- " + "\n- ".join(str(t) for t in tests) + "\n\n"
-                f"Current project files (sample): {json.dumps(existing.get('files', [])[:80])}\n\n"
+                f"Existing code/data files: {json.dumps(existing_code[:80])}\n\n"
+                f"=== Available Verified Assets (res://assets/, grouped) ===\n{assets_tree}\n\n"
                 f"=== stage2_master_bridge.json (excerpt) ===\n{bridge_compact}\n\n"
                 f"=== blueprint.json (excerpt) ===\n{bp_compact}\n\n"
                 "EFFICIENCY & QUALITY INSTRUCTIONS:\n"
-                "1. Use `write_files_batch` to write ALL target files for this module in 1–2 tool calls (do NOT waste turns writing 1 file per turn!).\n"
-                "2. If working with 3D `.glb` models, call `inspect_glb_bounds` on 1 sample `.glb` if needed.\n"
-                "3. Write complete, production-grade Godot 4.8 GDScript 2.0 files (ZERO `BoxMesh`, ZERO `queue_free()` in gameplay loops, strict typed GDScript).\n"
-                "4. Do NOT call `run_godot_import` inside modules 1–3 (full import/smoke runs automatically after module 4). Once all target files are written, reply with DONE."
+                "1. DO NOT waste turns calling `list_files` on `assets/` — the grouped asset tree is ALREADY provided above.\n"
+                "2. Use `write_files_batch` with AT MOST 2–3 files per call (or `write_file` for large files) so tool-call JSON is NEVER truncated by max_tokens.\n"
+                "3. If working with 3D `.glb` models, call `inspect_glb_bounds` on at most 1–2 representative `.glb` files.\n"
+                "4. Write complete, production-grade Godot 4.8 GDScript 2.0 files (ZERO `BoxMesh` in `.gd` or `.tscn`, ZERO `queue_free()` in gameplay loops, strict typed GDScript, `class_name` only at top, no `func tr(`, no `RenderingServer.viewport_set_shadow_atlas_size()`).\n"
+                "5. Do NOT call `run_godot_import` inside modules 1–3 (full import/smoke runs automatically after module 4). Once ALL target files are actually written, reply with DONE."
                 + integration_note
             )
 
@@ -279,9 +304,32 @@ class StudioOrchestratorV7:
                 system_prompt=spec["system_prompt"],
                 task_prompt=task_prompt,
                 tool_belt=tool_belt,
-                max_turns=8,
+                max_turns=10,
                 prefer_nim=True,
+                require_write=True,
             )
+            if not sess.get("files_written"):
+                logger.warning("[Phase B] %s wrote 0 files (status=%s, models=%s) — retrying with write-only directive!", mod_id, sess.get("status"), sess.get("models_used"))
+                retry_prompt = (
+                    f"PREVIOUS ATTEMPT WROTE 0 FILES for `{mod_id}` ({mod_name}).\n"
+                    f"You MUST immediately write the target files one or two at a time using `write_file` (preferred to avoid JSON truncation):\n"
+                    f"{json.dumps(targets)}\n\n"
+                    f"Assets (grouped):\n{assets_tree}\n\n"
+                    f"Requirements:\n- " + "\n- ".join(str(r) for r in reqs) + "\n\n"
+                    "Start your VERY FIRST turn by calling `write_file` on the first target file. Do NOT call `list_files` first."
+                )
+                retry_sess = self.dsh.run_agent_session(
+                    session_name=f"phase_b_{mod_id}_retry",
+                    specialist_label=",".join(spec["ccgs_files"]),
+                    system_prompt=spec["system_prompt"],
+                    task_prompt=retry_prompt,
+                    tool_belt=tool_belt,
+                    max_turns=10,
+                    prefer_nim=True,
+                    require_write=True,
+                    skip_models=list(sess.get("models_used") or []),
+                )
+                sess = retry_sess
             module_results.append({
                 "module_id": mod_id,
                 "specialist_key": spec_key,
@@ -400,12 +448,28 @@ class StudioOrchestratorV7:
                 ],
             }
 
-        code_files = [f for f in (project_files or []) if f.endswith((".gd", ".tscn", "project.godot"))][:60]
+        code_files = [f for f in (project_files or []) if f.endswith((".gd", ".tscn", "project.godot"))][:80]
+
+        def _ground_ticket_paths(verdict_obj: dict[str, Any]) -> dict[str, Any]:
+            if not code_files or not isinstance(verdict_obj.get("tickets"), list):
+                return verdict_obj
+            valid_set = set(code_files)
+            fallback_file = next((f for f in code_files if f.endswith(".gd") and "main" in f.lower()), code_files[0])
+            for tk in verdict_obj["tickets"]:
+                if not isinstance(tk, dict):
+                    continue
+                tf = str(tk.get("target_file") or "").strip()
+                if tf not in valid_set:
+                    tk["reported_target_file"] = tf
+                    tk["target_file"] = fallback_file
+                    tk["target_file_note"] = "Original path did not exist; mapped to an existing project file. Inspect real code_files list."
+            return verdict_obj
+
         prompt = (
             f"You are an HONEST, strict AAA Mobile Game Visual QA Critic auditing Round {round_idx} "
             f"for `{plan.get('game_title', 'Game')}` ({plan.get('genre', '3d')}).\n"
             f"Actual project code/scene files: {json.dumps(code_files)}\n"
-            "EVERY ticket MUST set `target_file` to a non-empty exact path from that list (NEVER empty string)!\n"
+            "EVERY ticket MUST set `target_file` to a non-empty exact path from that list (NEVER invent filenames)!\n"
             "Inspect all 4 real rendered 1280x720 screenshots carefully.\n"
             "Check for:\n"
             "- Floating or misaligned 3D objects, detached parts, Z-fighting, or BoxMesh primitives\n"
@@ -458,7 +522,7 @@ class StudioOrchestratorV7:
                     parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
                     parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
                     parsed["judge_model"] = f"gemini:{model}"
-                    return parsed
+                    return _ground_ticket_paths(parsed)
             except Exception as exc:
                 last_err = f"{model}: {exc}"
                 logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
@@ -476,6 +540,7 @@ class StudioOrchestratorV7:
             nim_content.append({"type": "text", "text": prompt})
             for vmodel in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "google/gemma-3-12b-it"):
                 try:
+                    self.dsh._wait_nim_gap()
                     nim_payload = {
                         "model": vmodel,
                         "messages": [
@@ -504,7 +569,7 @@ class StudioOrchestratorV7:
                         parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
                         parsed["judge_model"] = f"nim:{vmodel}"
                         logger.info("[Phase C Vision Critic] Scored cleanly via nim:%s (%.2f/10)", vmodel, parsed["overall_score"])
-                        return parsed
+                        return _ground_ticket_paths(parsed)
                 except Exception as exc:
                     last_err = f"nim:{vmodel}: {exc}"
                     logger.warning("[Phase C Vision Critic] nim:%s failed: %s", vmodel, last_err)
@@ -531,10 +596,12 @@ class StudioOrchestratorV7:
         history: list[dict[str, Any]] = []
         last_audit: dict[str, Any] = {}
         last_verdict: dict[str, Any] = {}
+        best_rank: tuple[int, float] = (-1, -1.0)
         best_score = -1.0
         best_audit: dict[str, Any] = {}
         best_verdict: dict[str, Any] = {}
         snap_root = Path(tempfile.mkdtemp(prefix="sk_phase_c_best_"))
+        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=14)
 
         def _save_best_snapshot() -> None:
             for sub_name in ("code", "shots"):
@@ -583,9 +650,14 @@ class StudioOrchestratorV7:
           for rnd in range(1, max_rounds + 1):
             logger.info("[Phase C Round %d/%d] Capturing 4 visual audit PNGs...", rnd, max_rounds)
             last_audit = tool_belt.capture_visual_audit()
-            proj_listing = tool_belt.list_files(".", max_entries=160).get("files", [])
+            all_files = sorted(
+                p.relative_to(tool_belt.proj_dir).as_posix()
+                for p in tool_belt.proj_dir.rglob("*")
+                if p.is_file() and ".godot" not in p.parts
+            )
+            code_files = [f for f in all_files if f.endswith((".gd", ".tscn", "project.godot"))][:80]
             last_verdict = self._judge_4_screenshots_multimodal(
-                tool_belt.screenshots_dir, plan, rnd, project_files=proj_listing
+                tool_belt.screenshots_dir, plan, rnd, project_files=code_files
             )
             history.append({
                 "round": rnd,
@@ -600,12 +672,14 @@ class StudioOrchestratorV7:
 
             judge_failed = str(last_verdict.get("judge_model", "")) == "failed"
             is_clean = (not judge_failed) and bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
-            if (is_clean and score >= best_score) or (best_score < 0.0 and not judge_failed):
+            cur_rank = (1 if is_clean else 0, score)
+            if (not judge_failed) and cur_rank >= best_rank:
+                best_rank = cur_rank
                 best_score = score
                 best_audit = dict(last_audit)
                 best_verdict = dict(last_verdict)
                 _save_best_snapshot()
-            elif (not judge_failed) and best_score > score + 0.5:
+            elif (not judge_failed) and best_rank[0] == cur_rank[0] and best_score > score + 0.8:
                 logger.warning("[Phase C Round %d] Regression detected (%.2f < best %.2f) — restoring best snapshot!", rnd, score, best_score)
                 _restore_best_snapshot()
                 last_audit = dict(best_audit)
@@ -629,15 +703,13 @@ class StudioOrchestratorV7:
                     "severity": "critical",
                     "screen": "all",
                     "responsible_specialist": "gameplay_engineer",
-                    "target_file": "scripts/main_controller.gd",
+                    "target_file": code_files[0] if code_files else "scripts/main_controller.gd",
                     "issue": "; ".join(last_audit.get("errors", [])[:5]),
                     "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
                 }]
 
-            # If catastrophic blank/placeholder render (score < 3.0), consolidate all tickets
-            # under a single Lead Technical Director session so scene wiring isn't fragmented.
             by_spec: dict[str, list[dict[str, Any]]] = {}
-            if score < 5.0 or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
+            if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
                 by_spec["system_architect"] = list(tickets)
                 if last_audit.get("errors"):
                     by_spec["system_architect"].append({
@@ -645,16 +717,15 @@ class StudioOrchestratorV7:
                         "severity": "critical",
                         "screen": "all",
                         "responsible_specialist": "system_architect",
-                        "target_file": "scripts/autoloads/audit_runner.gd",
+                        "target_file": next((f for f in code_files if "audit" in f.lower()), code_files[0] if code_files else "project.godot"),
                         "issue": "Godot runtime/parse or duplicate screenshot errors: " + "; ".join(last_audit.get("errors", [])[:5]),
-                        "fix_instruction": "Fix every GDScript parse/runtime error first, then ensure AuditRunner transitions through 4 visually distinct 3D+UI states (awaiting >= 12 process_frame ticks per state) before saving each PNG.",
+                        "fix_instruction": "Fix every GDScript parse/runtime error first, then ensure all 4 distinct 3D+UI states render (>= 12 process_frame ticks per state) before saving each PNG.",
                     })
             else:
                 for tk in tickets:
                     skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
                     by_spec.setdefault(skey, []).append(tk)
 
-            code_files = [f for f in proj_listing if f.endswith((".gd", ".tscn", "project.godot"))][:60]
             for skey, spec_tickets in by_spec.items():
                 spec = self._compose_specialist_system_prompt(
                     skey,
@@ -662,44 +733,67 @@ class StudioOrchestratorV7:
                     genre,
                 )
                 proj_info = tool_belt.godot_mcp_inspect("project_info")
-                if score < 5.0 or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
+                if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
                     fix_instructions = (
-                        "INSTRUCTIONS (CRITICAL RECOVERY):\n"
-                        "1. Read `project.godot`, the `run/main_scene` file, and `AuditRunner` with `read_file` to fix all GDScript parse/runtime errors and viewport rendering issues.\n"
-                        "2. Wire the real 3D scenes (`WorldEnvironment` + `DirectionalLight3D` + active `Camera3D` + real `.glb` models from `res://assets/models/` + PBR environment/track) and styled UI HUD for ALL 4 states (`HOME`, `UPGRADE/GARAGE`, `GAMEPLAY`, `RESULT/FINISH`). Remove any placeholder/debug label!\n"
-                        "3. Ensure `AuditRunner` switches between all 4 distinct states (waiting >= 12 rendered frames per state) before capturing each 1280x720 PNG into `SK_SCREENSHOT_DIR` and calling `get_tree().quit(0)`.\n"
-                        "4. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
+                        "INSTRUCTIONS (CRITICAL RECOVERY — EDIT FILES IMMEDIATELY, DO NOT LOOP list_files):\n"
+                        "1. DO NOT call `list_files` on `assets/` — the full grouped asset tree and `code_files` are ALREADY listed above.\n"
+                        "2. Call `read_file` ONLY on the 1–3 exact existing files you are about to modify (`run/main_scene` script, `AuditRunner`, etc.).\n"
+                        "3. Immediately apply fixes via `patch_file` or `write_file` (do NOT send >3 files in one `write_files_batch`). Wire real 3D lighting (`WorldEnvironment` + `ProceduralSkyMaterial` + `DirectionalLight3D`), active `Camera3D` aimed directly at real `.glb` models from `res://assets/models/`, PBR textured ground/environment, `MultiMeshInstance3D`, and full styled UI HUD for ALL 4 states (especially ensure State 2 Upgrade/Shop has visible 3D hero on left 60% + styled panel on right 40%, NEVER an empty solid color!).\n"
+                        "4. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`) and ZERO runtime `queue_free()`. Call `run_godot_smoke` after editing to verify 0 errors."
                     )
                 else:
                     fix_instructions = (
-                        "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS):\n"
-                        "1. Read the exact `target_file` scripts listed in your tickets (or the UI/camera controller scripts from `code_files`) with `read_file`.\n"
-                        "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_files_batch`:\n"
+                        "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS — EDIT FILES IMMEDIATELY):\n"
+                        "1. DO NOT call `list_files` on `assets/` — read only the exact `target_file` scripts listed in your tickets.\n"
+                        "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_file`:\n"
                         "   - For Upgrade/Shop overlap: enforce a clean split layout (left 60% open 3D hero viewport, right 40% styled panel with zero overlap over the 3D model).\n"
-                        "   - For Victory/Result screen: add a full-screen dark translucent backdrop behind a centered high-contrast styled result card (title, rewards, stats, buttons), add celebratory particles, and pull the camera back slightly so the 3D hero is cleanly framed without clipping edges.\n"
+                        "   - For Victory/Result screen: add a full-screen dark translucent backdrop behind a centered high-contrast styled result card (title, rewards, stats, buttons), add celebratory particles (alpha billboard), and pull the camera back slightly so the 3D hero is cleanly framed without clipping edges.\n"
                         "   - Preserve all 4 distinct states and working 3D rendering.\n"
                         "3. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
                     )
                 fix_prompt = (
                     f"Visual QA Round {rnd} scored {score}/10 (target >= {VISUAL_QA_TARGET_SCORE}, 0 critical bugs).\n"
                     f"Current project info: main_scene={proj_info.get('main_scene')} | autoloads={json.dumps(proj_info.get('autoloads', {}))}\n"
-                    f"Actual project code/scene files: {json.dumps(code_files)}\n"
+                    f"Actual project code/scene files ({len(code_files)}): {json.dumps(code_files)}\n"
+                    f"=== Available Verified Assets (res://assets/, grouped) ===\n{assets_tree}\n\n"
+                    f"Screenshot audit details: {json.dumps(last_audit.get('files', {}))}\n"
                     f"Godot capture log tail:\n{last_audit.get('log_tail', '')[-900:]}\n\n"
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
                     + fix_instructions
                 )
-                self.dsh.run_agent_session(
+                fix_sess = self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
                     specialist_label=",".join(spec["ccgs_files"]),
                     system_prompt=spec["system_prompt"],
                     task_prompt=fix_prompt,
                     tool_belt=tool_belt,
-                    max_turns=16 if score < 3.0 else 12,
+                    max_turns=14 if score < 3.0 else 12,
                     prefer_nim=True,
+                    require_write=True,
                 )
+                if not fix_sess.get("files_written"):
+                    logger.warning("[Phase C Round %d] %s made 0 edits — escalating to next model!", rnd, skey)
+                    self.dsh.run_agent_session(
+                        session_name=f"phase_c_r{rnd}_{skey}_esc",
+                        specialist_label=",".join(spec["ccgs_files"]),
+                        system_prompt=spec["system_prompt"],
+                        task_prompt=(
+                            f"PREVIOUS REPAIR SESSION MADE 0 EDITS for Round {rnd} (score={score}/10).\n"
+                            f"Existing code files: {json.dumps(code_files)}\n"
+                            f"Tickets: {json.dumps(spec_tickets[:4], ensure_ascii=False)}\n"
+                            "On Turn 1 read the main gameplay/controller script, and by Turn 2 apply a real fix using `patch_file` or `write_file`."
+                        ),
+                        tool_belt=tool_belt,
+                        max_turns=10,
+                        prefer_nim=True,
+                        require_write=True,
+                        skip_models=list(fix_sess.get("models_used") or []),
+                    )
 
         finally:
-            if best_score > float(last_verdict.get("overall_score", -1.0)):
+            cur_is_clean = bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
+            final_rank = (1 if cur_is_clean else 0, float(last_verdict.get("overall_score", -1.0)))
+            if best_rank > final_rank:
                 _restore_best_snapshot()
                 last_audit = dict(best_audit)
                 last_verdict = dict(best_verdict)
