@@ -34,6 +34,10 @@ GODOT_ERROR_PATTERNS = (
     "Invalid call.",
     "Invalid access to property",
     "Cannot find member",
+    "Can't run project",
+    "no main scene defined",
+    "Couldn't load project",
+    "Project file version",
 )
 
 REQUIRED_AUDIT_SCREENSHOTS = (
@@ -175,7 +179,72 @@ class AgentToolBelt:
 
     @staticmethod
     def _validate_godot_file_content(target: Path, content: str, *, is_patch_snippet: bool = False) -> str | None:
-        """Generic Godot 4.8 GDScript 2.0 & gl_compatibility guardrails (zero genre hardcoding)."""
+        """Generic Godot 4.8 GDScript 2.0, scene, and config INI guardrails (zero genre hardcoding)."""
+        if target.name == "project.godot":
+            lines = content.splitlines()
+            section = ""
+            top_has_cfg_ver = False
+            has_run_main_scene = False
+            has_gl_desktop = False
+            has_gl_mobile = False
+            autoload_keys: set[str] = set()
+            for raw in lines:
+                s = raw.strip()
+                if not s or s.startswith(";"):
+                    continue
+                if s.startswith("[") and s.endswith("]"):
+                    section = s[1:-1].strip()
+                    if section in ("project", "rendering/renderer", "rendering/renderer/mobile", "window/size", "window/stretch"):
+                        return (
+                            f"REJECTED: Invalid Godot 4.8 section `[{section}]` in project.godot. "
+                            "Use top-level `config_version=5`, `[application]` (`run/main_scene=...`), "
+                            "`[display]` (`window/size/viewport_width=1280`, `window/size/viewport_height=720`, "
+                            "`window/stretch/mode=\"canvas_items\"`, `window/stretch/aspect=\"expand\"`), and "
+                            "`[rendering]` (`renderer/rendering_method=\"gl_compatibility\"`, `renderer/rendering_method.mobile=\"gl_compatibility\"`)."
+                        )
+                    continue
+                if "=" in s:
+                    k, v = s.split("=", 1)
+                    key = k.strip()
+                    if section == "" and key == "config_version" and v.strip() == "5":
+                        top_has_cfg_ver = True
+                    elif section == "application" and key == "main_scene":
+                        return "REJECTED: Use `run/main_scene=\"res://...\"` (not `main_scene=`) under `[application]` in project.godot."
+                    elif section == "application" and key == "run/main_scene" and "res://" in v:
+                        has_run_main_scene = True
+                    elif section == "rendering" and key == "renderer/rendering_method" and "gl_compatibility" in v:
+                        has_gl_desktop = True
+                    elif section == "rendering" and key == "renderer/rendering_method.mobile" and "gl_compatibility" in v:
+                        has_gl_mobile = True
+                    elif section == "autoload":
+                        if key in autoload_keys:
+                            return f"REJECTED: Duplicate autoload key `{key}` in project.godot [autoload] section."
+                        autoload_keys.add(key)
+            if not top_has_cfg_ver:
+                return "REJECTED: project.godot MUST start with top-level `config_version=5` before any `[section]` header."
+            if not has_run_main_scene:
+                return "REJECTED: project.godot `[application]` MUST define `run/main_scene=\"res://...\"`."
+            if not (has_gl_desktop and has_gl_mobile):
+                return (
+                    "REJECTED: project.godot `[rendering]` MUST contain exact lines (no spaces around =): "
+                    "`renderer/rendering_method=\"gl_compatibility\"` and `renderer/rendering_method.mobile=\"gl_compatibility\"`."
+                )
+            if 'rendering_method.mobile="gl_compatibility"' not in content:
+                return 'REJECTED: Remove spaces around `=` in project.godot: write exact line `renderer/rendering_method.mobile="gl_compatibility"`.'
+            return None
+
+        if target.name == "export_presets.cfg":
+            if "[export_presets]" in content or "[export_preset/" in content:
+                return (
+                    "REJECTED: Invalid Godot 4.8 export_presets.cfg format. Use `[preset.0]` (`name=\"Android\"`, `platform=\"Android\"`) "
+                    "and `[preset.0.options]` (`architectures/arm64-v8a=true`, `architectures/armeabi-v7a=false`)."
+                )
+            if "[preset.0]" not in content or 'platform="Android"' not in content:
+                return "REJECTED: export_presets.cfg MUST include `[preset.0]` with `name=\"Android\"` and `platform=\"Android\"`."
+            if "architectures/arm64-v8a=true" not in content:
+                return "REJECTED: export_presets.cfg `[preset.0.options]` MUST set `architectures/arm64-v8a=true` and `architectures/armeabi-v7a=false`."
+            return None
+
         ext = target.suffix.lower()
         if ext == ".tscn":
             if re.search(r"\bBoxMesh\b", content):
@@ -321,23 +390,18 @@ class AgentToolBelt:
 
         env = os.environ.copy()
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
-        proc = subprocess.run(
-            [godot_bin, "--headless", "--path", str(self.proj_dir), "--import", "--quit"],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-            env=env,
-        )
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--import", "--quit"]
+        rc, combined = self._run_with_killpg(cmd, env, timeout_s)
         errors = [
             ln.strip()[:220]
             for ln in combined.splitlines()
             if any(pat in ln for pat in GODOT_ERROR_PATTERNS)
         ]
+        if rc == -1:
+            errors.append(f"Godot --import timed out after {timeout_s}s")
         return {
-            "ok": proc.returncode == 0 and len(errors) == 0,
-            "returncode": proc.returncode,
+            "ok": rc == 0 and len(errors) == 0,
+            "returncode": rc,
             "errors": errors[:20],
             "log_tail": "\n".join(combined.splitlines()[-25:]),
         }

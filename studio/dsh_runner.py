@@ -771,6 +771,15 @@ class DSHRunnerV7:
                         ),
                     })
 
+            logger.info(
+                "[dsh_runner] %s turn %d model=%s fr=%s tcs=%d written=%d",
+                session_name,
+                turn_idx,
+                model_used,
+                finish_reason or "?",
+                len(turn_record["tool_calls"]),
+                len(session_log["files_written"]),
+            )
             session_log["turns"].append(turn_record)
         else:
             session_log["status"] = "MAX_TURNS_REACHED"

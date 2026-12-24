@@ -44,9 +44,13 @@ MAX_SMOKE_HEAL_ROUNDS = 4
 RUNTIME_INTERFACE_CONTRACT = """
 MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
 1. Engine & Mobile 60 FPS Lock:
-   - `project.godot`: config_version=5, Godot 4.8, `renderer/rendering_method="gl_compatibility"`,
-     `renderer/rendering_method.mobile="gl_compatibility"`, window 1280x720, stretch mode `canvas_items`, aspect `expand`.
-   - `export_presets.cfg`: Android preset named `"Android"`, `architectures/arm64-v8a=true`, `architectures/armeabi-v7a=false`.
+   - `project.godot`: MUST use exact Godot 4.8 INI format (NO spaces around `=`, NO `[project]` section, NO `[rendering/renderer]` or `[window/size]` sections!):
+     * Top-level line BEFORE any `[section]`: `config_version=5`
+     * `[application]` -> `config/name="..."` and `run/main_scene="res://..."` (NOT `main_scene=`)
+     * `[display]` -> `window/size/viewport_width=1280`, `window/size/viewport_height=720`, `window/stretch/mode="canvas_items"`, `window/stretch/aspect="expand"`
+     * `[rendering]` -> `renderer/rendering_method="gl_compatibility"` and `renderer/rendering_method.mobile="gl_compatibility"`
+     * `[autoload]` -> each autoload declared ONCE with leading `*`, e.g. `SaveManager="*res://scripts/autoloads/save_manager.gd"` (no duplicate keys!).
+   - `export_presets.cfg`: MUST use Godot 4.8 `[preset.0]` (`name="Android"`, `platform="Android"`) and `[preset.0.options]` (`architectures/arm64-v8a=true`, `architectures/armeabi-v7a=false`). NEVER use `[export_presets]` or `[export_preset/Android]`!
    - ZERO `BoxMesh` anywhere in `.gd` OR `.tscn` files — load real `.glb` 3D assets from `res://assets/models/`!
    - ZERO runtime `queue_free()` in active gameplay loops (use visibility toggle / object pooling).
    - Disable heavy post-FX (`ssao_enabled = false`, `ssr_enabled = false`, `sdfgi_enabled = false`).
