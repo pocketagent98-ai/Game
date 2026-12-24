@@ -58,12 +58,14 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
    - Include 5 Autoloads in `scripts/autoloads/`: `save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`.
    - Support English (`en`) and Hindi (`hi`) via `OS.get_environment("SK_LOCALE")`.
    - SINGLE AUTHORITATIVE MAIN SCENE: Put `run/main_scene="res://scenes/main.tscn"` in `project.godot`. NEVER create a separate stub `scenes/main_menu.tscn`!
-   - `.tscn` format lock: NEVER declare Node types (`Node3D`, `Camera3D`, `DirectionalLight3D`, `WorldEnvironment`, `CanvasLayer`, `Control`, `AudioStreamPlayer3D`) as `sub_resource` entries — they MUST be `node` entries! NEVER pass a `res://` path string into `ExtResource(...)` (always reference the declared external resource ID). Attach `main_controller.gd` ONCE (never twice in the same scene) and wire `screen_builder` explicitly!
+   - `.tscn` format lock: NEVER declare Node types (`Node3D`, `Camera3D`, `DirectionalLight3D`, `WorldEnvironment`, `CanvasLayer`, `Control`, `AudioStreamPlayer3D`) as `sub_resource` entries — they MUST be `node` entries! NEVER pass a `res://` path string into `ExtResource(...)` (always reference the declared external resource ID). Use `type="Sky"` with `sky_material` + `sky =` on `Environment` (NEVER Godot 3 `ProceduralSky` or `background_sky`). Put `groups=["..."]` on the node header line (never as a body property). Attach `main_controller.gd` ONCE strictly via `script = ExtResource("<id>")` (NEVER `main_controller = ExtResource(...)`) and wire `screen_builder` explicitly!
    - GDScript 2.0 (Godot 4.8) syntax locks:
      * `class_name` MUST ONLY appear unindented at the very top of a `.gd` file (NEVER inside a class body, after var/const/func, or in an inner class).
      * NEVER use Python booleans/null (`True`, `False`, `None`) — use lowercase `true`, `false`, `null`.
      * NEVER define a method named `tr()` (overrides native `Object.tr()` and fails to parse); use `translate_key()` or `t()`.
      * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` or non-existent `RenderingServer.environment_use_sky_fog`; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` and sky/fog directly on `WorldEnvironment.environment`.
+     * `Viewport`/`Window` has NO `get_environment()` or `.environment` property — look up the `WorldEnvironment` node (`get_tree().current_scene.find_child("WorldEnvironment", true, false)`) and update `.environment` on it.
+     * Use `get_viewport().get_texture().get_image()` (NEVER Godot 3 `.get_data()`).
      * `AudioStreamPlayer` has NO `.loop` property — set loop on the stream (`stream.loop = true` for `AudioStreamOggVorbis` / `loop_mode` for `AudioStreamWAV`).
      * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial` + `ambient_light_energy >= 0.8`), `DirectionalLight3D` (`light_energy >= 1.2`), and active `Camera3D` (`current = true`). (a) Home Showcase frames the real 3D hero clearly with strong lighting + legible title & CTA; (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport with camera aimed directly at the 3D hero, right 40% styled panel — NEVER leave an empty solid-color screen or overlap the 3D hero); (c) Live Gameplay keeps the center viewport unobstructed with compact corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
@@ -678,7 +680,7 @@ class StudioOrchestratorV7:
             )
             code_files = [f for f in all_files if f.endswith((".gd", ".tscn", "project.godot"))][:80]
             scene_warnings = list(last_audit.get("scene_warnings") or [])
-            if not last_audit.get("all_valid"):
+            if not last_audit.get("all_valid") or not last_audit.get("all_distinct", True):
                 issues_summary = list(last_audit.get("errors") or [])[:4] + scene_warnings[:4]
                 last_verdict = {
                     "round": rnd,

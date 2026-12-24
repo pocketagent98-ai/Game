@@ -272,6 +272,20 @@ class AgentToolBelt:
             m_sn = sub_node_rx.search(content)
             if m_sn:
                 return f"REJECTED: `{m_sn.group(1)}` is a Scene Node, NOT a Resource — declare it as a scene node entry, never a sub_resource entry!"
+            if re.search(r'type\s*=\s*"ProceduralSky"', content):
+                return 'REJECTED: ProceduralSky is Godot 3 syntax. In Godot 4.8 use a Sky resource with sky_material referencing ProceduralSkyMaterial, and assign sky = SubResource(...) on Environment.'
+            if re.search(r"^\s*background_sky\s*=", content, flags=re.MULTILINE):
+                return "REJECTED: background_sky is Godot 3 syntax. In Godot 4.8 use sky = SubResource(...) on Environment."
+            if re.search(r"^\s*groups\s*=", content, flags=re.MULTILINE):
+                return 'REJECTED: In Godot 4.8 .tscn files, put groups=["..."] on the node header line, never as a body property line.'
+            script_ids = {
+                m.group(1)
+                for m in re.finditer(r'^\[ext_resource\s+[^\]]*type="Script"[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
+            }
+            for m_prop in re.finditer(r'^([A-Za-z0-9_]+)\s*=\s*ExtResource\("([^"]+)"\)', content, flags=re.MULTILINE):
+                prop_name, rid = m_prop.group(1), m_prop.group(2)
+                if rid in script_ids and prop_name != "script":
+                    return f'REJECTED: Script resource `{rid}` was assigned to `{prop_name} = ExtResource("{rid}")` — attach scripts strictly via `script = ExtResource("{rid}")`!'
             for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"', content, flags=re.MULTILINE):
                 rpath = m_ext.group(1)
                 rel_r = rpath[len("res://"):]
@@ -296,6 +310,10 @@ class AgentToolBelt:
             return "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead."
         if re.search(r"\b(?:True|False|None)\b", code_kw):
             return "REJECTED: Python literals True/False/None are invalid in GDScript 2.0 — use lowercase true, false, null."
+        if re.search(r"\.get_environment\s*\(|\b(?:vp|viewport|get_viewport\(\))\s*\.\s*environment\b", code_kw):
+            return "REJECTED: Viewport/Window has NO get_environment() or .environment property in Godot 4.8. Locate the WorldEnvironment node via find_child(\"WorldEnvironment\", true, false) and update its .environment property."
+        if re.search(r"get_texture\s*\(\s*\)\s*\.\s*get_data\s*\(", code_kw):
+            return "REJECTED: ViewportTexture.get_data() is Godot 3 syntax. In Godot 4.8 use get_texture().get_image()."
         if re.search(r"\bfunc\s+tr\s*\(", code_only):
             return "REJECTED: Overriding native Object.tr() breaks GDScript 2.0 parsing in Godot 4.8. Rename the method to translate_key() or t()."
         if "RenderingServer.viewport_set_shadow_atlas_size(" in code_only:
@@ -594,11 +612,25 @@ class AgentToolBelt:
                     f"STUB_MAIN_SCENE: project.godot points to small `{main_rel}` ({main_size}B) while `{alt_scenes[0].relative_to(self.proj_dir).as_posix()}` ({alt_scenes[0].stat().st_size}B) exists — consolidate into ONE authoritative scenes/main.tscn!"
                 )
 
-        # Duplicate script attachment in main scene
+        # Duplicate script attachment + wrong script property + Godot 3 leftovers in main scene
         ext_map = {
             m.group(2): m.group(1)
             for m in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"[^\]]*id="([^"]+)"', main_txt, flags=re.MULTILINE)
         }
+        script_ids = {
+            m.group(1)
+            for m in re.finditer(r'^\[ext_resource\s+[^\]]*type="Script"[^\]]*id="([^"]+)"', main_txt, flags=re.MULTILINE)
+        }
+        for m_prop in re.finditer(r'^([A-Za-z0-9_]+)\s*=\s*ExtResource\("([^"]+)"\)', main_txt, flags=re.MULTILINE):
+            prop_name, rid = m_prop.group(1), m_prop.group(2)
+            if rid in script_ids and prop_name != "script":
+                warnings.append(
+                    f'UNATTACHED_SCRIPT_EXT_RESOURCE: `{main_rel}` assigns script `{rid}` to `{prop_name} = ExtResource("{rid}")` instead of `script = ExtResource("{rid}")` — script will NEVER execute!'
+                )
+        if re.search(r'type\s*=\s*"ProceduralSky"|^\s*background_sky\s*=', main_txt, flags=re.MULTILINE):
+            warnings.append(f"GODOT3_SKY_RESOURCE: `{main_rel}` uses Godot 3 ProceduralSky/background_sky — use Sky + sky_material + sky = SubResource(...).")
+        if re.search(r"^\s*groups\s*=", main_txt, flags=re.MULTILINE):
+            warnings.append(f'BODY_GROUPS_PROPERTY: `{main_rel}` puts groups= in the node body instead of the node header line.')
         attached_ids = re.findall(r'^script\s*=\s*ExtResource\("([^"]+)"\)', main_txt, flags=re.MULTILINE)
         if len(attached_ids) != len(set(attached_ids)):
             warnings.append(f"DUPLICATE_SCRIPT_ATTACHMENT: `{main_rel}` attaches the same script to multiple nodes — attach MainController ONCE.")
