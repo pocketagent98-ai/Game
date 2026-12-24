@@ -40,9 +40,10 @@ NIM_AGENT_MODELS = [
 
 GEMINI_AGENT_MODELS = [
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-pro",
     "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
 ]
 
 
@@ -165,6 +166,7 @@ class DSHRunnerV7:
                 "streampetr", "cosmos", "vila", "deplot", "paligemma", "tts", "asr",
                 "riva", "parakeet", "canary", "diffusion", "stable-", "sd3", "starcoder2",
                 "nvclip", "omni", "decision-", "bolt-e4b",
+                "laguna", "kimi-k3.1", "glm-5.3-flash", "minimax-m3.1-flash", "step-5-preview",
             )
             priority_kws = (
                 "deepseek-v3",
@@ -180,8 +182,6 @@ class DSHRunnerV7:
                 "glm",
                 "minimax",
                 "nemotron-3-ultra",
-                "step-5",
-                "laguna",
                 "llama-4",
                 "llama-3.3",
                 "llama-3.1",
@@ -199,7 +199,7 @@ class DSHRunnerV7:
                 low = mid.lower()
                 if not any(sw in low for sw in skip_words) and mid not in picks:
                     picks.append(mid)
-            DSHRunnerV7._discovered_nim_models = picks[:12]
+            DSHRunnerV7._discovered_nim_models = picks[:10]
             if DSHRunnerV7._discovered_nim_models:
                 self.dsh_patch_path = ensure_dsh_provider_config(model_ids=DSHRunnerV7._discovered_nim_models)
             logger.info("[dsh_runner] Discovered live NIM models (%d total catalog): %s", len(all_ids), DSHRunnerV7._discovered_nim_models)
@@ -609,7 +609,7 @@ class DSHRunnerV7:
                         logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
                         strikes = DSHRunnerV7._timeout_strikes.get(prov_key, 0) + 1
                         DSHRunnerV7._timeout_strikes[prov_key] = strikes
-                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + (900.0 if strikes >= 2 else 300.0)
+                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + (150.0 if strikes >= 2 else 60.0)
                 if msg is not None:
                     break
 
@@ -770,11 +770,11 @@ class DSHRunnerV7:
                 read_only_turns = 0
             else:
                 read_only_turns += 1
-                if require_write and read_only_turns == 4 and not session_log["files_written"]:
+                if require_write and read_only_turns in (2, 5) and not session_log["files_written"]:
                     messages.append({
                         "role": "user",
                         "content": (
-                            "ANTI-LOOP NUDGE: You have used 4 consecutive turns without writing or patching any file. "
+                            f"ANTI-LOOP NUDGE: You have used {read_only_turns} consecutive turns without writing or patching any file. "
                             "STOP calling `list_files` or `read_file`. On your NEXT turn, call `write_file` (1 file) or `patch_file` to make concrete progress!"
                         ),
                     })

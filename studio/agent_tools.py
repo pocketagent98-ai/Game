@@ -183,7 +183,13 @@ class AgentToolBelt:
         }
 
     @staticmethod
-    def _validate_godot_file_content(target: Path, content: str, *, is_patch_snippet: bool = False) -> str | None:
+    def _validate_godot_file_content(
+        target: Path,
+        content: str,
+        *,
+        is_patch_snippet: bool = False,
+        proj_dir: Path | None = None,
+    ) -> str | None:
         """Generic Godot 4.8 GDScript 2.0, scene, and config INI guardrails (zero genre hardcoding)."""
         if target.name == "project.godot":
             lines = content.splitlines()
@@ -254,6 +260,23 @@ class AgentToolBelt:
         if ext == ".tscn":
             if re.search(r"\bBoxMesh\b", content):
                 return "REJECTED: BoxMesh is forbidden in .tscn scenes. Instance real .glb models from res://assets/models/."
+            if re.search(r'ExtResource\(\s*"res://', content):
+                return 'REJECTED: Pass a short resource ID to ExtResource(...) that matches an ext_resource header entry, never a res:// path string.'
+            node_types = (
+                "Node", "Node2D", "Node3D", "Camera3D", "DirectionalLight3D",
+                "OmniLight3D", "SpotLight3D", "WorldEnvironment", "CanvasLayer",
+                "Control", "Panel", "Label", "Button", "AudioStreamPlayer",
+                "AudioStreamPlayer3D", "MeshInstance3D", "MultiMeshInstance3D",
+            )
+            sub_node_rx = re.compile(r'^\s*\[sub_resource\s+[^\]]*type="(' + "|".join(node_types) + r')"', re.MULTILINE)
+            m_sn = sub_node_rx.search(content)
+            if m_sn:
+                return f"REJECTED: `{m_sn.group(1)}` is a Scene Node, NOT a Resource — declare it as a scene node entry, never a sub_resource entry!"
+            for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"', content, flags=re.MULTILINE):
+                rpath = m_ext.group(1)
+                rel_r = rpath[len("res://"):]
+                if proj_dir is not None and (rel_r.startswith("assets/") or rel_r.endswith(".tres")) and not (proj_dir / rel_r).is_file():
+                    return f"REJECTED: External resource references non-existent file `{rpath}`. Verify exact path from the grouped asset tree before writing the scene."
             return None
         if ext != ".gd":
             return None
@@ -263,11 +286,16 @@ class AgentToolBelt:
             if not ln.lstrip().startswith("#")
         ]
         code_only = "\n".join(code_lines)
+        code_no_strings = re.sub(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', code_only)
+        # Strip inline # comments before checking keywords
+        code_kw = "\n".join(ln.split("#", 1)[0] for ln in code_no_strings.splitlines())
 
         if "BoxMesh" in code_only:
             return "REJECTED: BoxMesh is forbidden in GDScript. Load real .glb models from res://assets/models/."
         if "queue_free(" in code_only:
             return "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead."
+        if re.search(r"\b(?:True|False|None)\b", code_kw):
+            return "REJECTED: Python literals True/False/None are invalid in GDScript 2.0 — use lowercase true, false, null."
         if re.search(r"\bfunc\s+tr\s*\(", code_only):
             return "REJECTED: Overriding native Object.tr() breaks GDScript 2.0 parsing in Godot 4.8. Rename the method to translate_key() or t()."
         if "RenderingServer.viewport_set_shadow_atlas_size(" in code_only:
@@ -334,7 +362,7 @@ class AgentToolBelt:
 
     def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
         target = self._safe_path(rel_path)
-        validation_err = self._validate_godot_file_content(target, content, is_patch_snippet=False)
+        validation_err = self._validate_godot_file_content(target, content, is_patch_snippet=False, proj_dir=self.proj_dir)
         if validation_err:
             return {"ok": False, "error": validation_err}
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -361,7 +389,7 @@ class AgentToolBelt:
                 "error": f"old_text not found in {rel_path}; call read_file first to get exact lines.",
             }
         updated = current.replace(old_text, new_text, 1)
-        validation_err = self._validate_godot_file_content(target, updated, is_patch_snippet=False)
+        validation_err = self._validate_godot_file_content(target, updated, is_patch_snippet=False, proj_dir=self.proj_dir)
         if validation_err:
             return {"ok": False, "error": validation_err}
         target.write_text(updated, encoding="utf-8")
@@ -499,13 +527,112 @@ class AgentToolBelt:
                 except Exception:
                     pass
 
+        scene_warnings = self._inspect_scene_wiring()
+        track_tel = telemetry.get("track") if isinstance(telemetry.get("track"), dict) else {}
+        if telemetry and int(track_tel.get("estimated_draw_calls", 0) or 0) <= 0:
+            scene_warnings.append(
+                "TELEMETRY_ZERO_DRAW_CALLS: SK_TELEMETRY_JSON reported track.estimated_draw_calls=0 "
+                "(Mobile Agent Tester requires 1..99 via RenderingServer.get_rendering_info)."
+            )
+
         return {
             "ok": rc == 0 and len(errors) == 0,
             "returncode": rc,
             "errors": errors[:20],
+            "scene_warnings": scene_warnings,
             "telemetry": telemetry,
             "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
+
+    @staticmethod
+    def _analyze_png_visual(path: Path) -> dict[str, Any]:
+        """Compute mean/stddev luminance on a PNG to detect solid flat/blank screens without calling Vision API."""
+        if not path.is_file():
+            return {"mean_luma": 0.0, "stddev_luma": 0.0, "is_flat": True}
+        try:
+            from PIL import Image, ImageStat
+
+            with Image.open(path) as img:
+                gray = img.convert("L").resize((160, 90))
+                st = ImageStat.Stat(gray)
+                mean_l = round(float(st.mean[0]), 2)
+                std_l = round(float(st.stddev[0]), 2)
+                return {"mean_luma": mean_l, "stddev_luma": std_l, "is_flat": std_l < 4.5}
+        except Exception:
+            kb = path.stat().st_size / 1024.0
+            return {"mean_luma": 0.0, "stddev_luma": 0.0, "is_flat": kb < 8.0}
+
+    def _inspect_scene_wiring(self) -> list[str]:
+        """Genre-agnostic static check of run/main_scene, lighting nodes, duplicate scripts, and fragile AuditRunner lookups."""
+        warnings: list[str] = []
+        pg_path = self.proj_dir / "project.godot"
+        if not pg_path.is_file():
+            return ["MISSING_PROJECT_GODOT: project.godot does not exist."]
+        pg_txt = pg_path.read_text(encoding="utf-8", errors="replace")
+        m_ms = re.search(r'^run/main_scene="res://([^"]+)"', pg_txt, flags=re.MULTILINE)
+        if not m_ms:
+            warnings.append('MISSING_MAIN_SCENE: project.godot lacks run/main_scene="res://...".')
+            return warnings
+        main_rel = m_ms.group(1)
+        main_fp = self.proj_dir / main_rel
+        if not main_fp.is_file():
+            warnings.append(f"MISSING_MAIN_SCENE_FILE: run/main_scene `{main_rel}` does not exist on disk.")
+            return warnings
+
+        main_txt = main_fp.read_text(encoding="utf-8", errors="replace")
+        main_size = main_fp.stat().st_size
+
+        # Detect stub main scene when a richer scenes/main.tscn exists
+        scenes_dir = self.proj_dir / "scenes"
+        if main_size < 1000 and scenes_dir.is_dir():
+            alt_scenes = [
+                f for f in scenes_dir.glob("*.tscn")
+                if f != main_fp and f.stat().st_size > max(1500, main_size * 2)
+            ]
+            if alt_scenes:
+                warnings.append(
+                    f"STUB_MAIN_SCENE: project.godot points to small `{main_rel}` ({main_size}B) while `{alt_scenes[0].relative_to(self.proj_dir).as_posix()}` ({alt_scenes[0].stat().st_size}B) exists — consolidate into ONE authoritative scenes/main.tscn!"
+                )
+
+        # Duplicate script attachment in main scene
+        ext_map = {
+            m.group(2): m.group(1)
+            for m in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"[^\]]*id="([^"]+)"', main_txt, flags=re.MULTILINE)
+        }
+        attached_ids = re.findall(r'^script\s*=\s*ExtResource\("([^"]+)"\)', main_txt, flags=re.MULTILINE)
+        if len(attached_ids) != len(set(attached_ids)):
+            warnings.append(f"DUPLICATE_SCRIPT_ATTACHMENT: `{main_rel}` attaches the same script to multiple nodes — attach MainController ONCE.")
+
+        # Check all ext_resource paths exist on disk
+        for m_ext in re.finditer(r'^\[ext_resource\s+[^\]]*path="(res://[^"]+)"', main_txt, flags=re.MULTILINE):
+            rrel = m_ext.group(1)[len("res://"):]
+            if not (self.proj_dir / rrel).is_file():
+                warnings.append(f"BROKEN_EXT_RESOURCE: `{main_rel}` references missing `res://{rrel}`.")
+
+        # Check WorldEnvironment + DirectionalLight3D + Camera3D across main_scene + linked scripts
+        combined_main = main_txt
+        for eid in set(attached_ids):
+            rpath = ext_map.get(eid, "")
+            if rpath.startswith("res://"):
+                sfp = self.proj_dir / rpath[len("res://"):]
+                if sfp.is_file():
+                    combined_main += "\n" + sfp.read_text(encoding="utf-8", errors="replace")
+        for req_node in ("WorldEnvironment", "DirectionalLight3D", "Camera3D"):
+            if req_node not in combined_main:
+                warnings.append(
+                    f"MISSING_SCENE_LIGHTING_OR_CAMERA: Neither `{main_rel}` nor its attached script creates `{req_node}` — 3D scene will render black/flat!"
+                )
+
+        # Detect fragile hardcoded /root/MainController in autoloads/scripts
+        scripts_dir = self.proj_dir / "scripts"
+        if scripts_dir.is_dir():
+            for gdf in scripts_dir.rglob("*.gd"):
+                gtxt = gdf.read_text(encoding="utf-8", errors="replace")
+                if '"/root/MainController"' in gtxt or "'/root/MainController'" in gtxt:
+                    warnings.append(
+                        f"FRAGILE_NODE_LOOKUP: `{gdf.relative_to(self.proj_dir).as_posix()}` uses hardcoded `/root/MainController` (returns null if child of Main scene). Use get_tree().current_scene.find_child(\"MainController\", true, false) or group lookup."
+                    )
+        return warnings
 
     @staticmethod
     def _run_with_killpg(cmd: list[str], env: dict[str, str], timeout_s: int) -> tuple[int, str]:
@@ -586,19 +713,38 @@ class AgentToolBelt:
         files_info: dict[str, Any] = {}
         hashes: set[str] = set()
         all_valid = True
+        flat_count = 0
         for fn in REQUIRED_AUDIT_SCREENSHOTS:
             fp = self.screenshots_dir / fn
             w, h = _png_dimensions(fp)
             kb = round(fp.stat().st_size / 1024.0, 1) if fp.is_file() else 0.0
             sha = hashlib.sha256(fp.read_bytes()).hexdigest()[:16] if fp.is_file() else ""
+            vis = self._analyze_png_visual(fp)
+            if vis.get("is_flat"):
+                flat_count += 1
             if sha:
                 hashes.add(sha)
-            valid = fp.is_file() and w == 1280 and h == 720 and kb >= 8.0
+            valid = fp.is_file() and w == 1280 and h == 720 and kb >= 8.0 and not bool(vis.get("is_flat"))
             if not valid:
                 all_valid = False
-            files_info[fn] = {"exists": fp.is_file(), "width": w, "height": h, "size_kb": kb, "sha16": sha, "valid": valid}
+            files_info[fn] = {
+                "exists": fp.is_file(),
+                "width": w,
+                "height": h,
+                "size_kb": kb,
+                "sha16": sha,
+                "mean_luma": vis.get("mean_luma", 0.0),
+                "stddev_luma": vis.get("stddev_luma", 0.0),
+                "is_flat": bool(vis.get("is_flat")),
+                "valid": valid,
+            }
 
+        scene_warnings = self._inspect_scene_wiring()
         all_distinct = len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)
+        if flat_count > 0:
+            errors.append(
+                f"BLANK_FLAT_SCREENSHOTS: {flat_count}/4 PNGs are solid flat/blank frames (stddev_luma < 4.5 or < 8KB). Ensure WorldEnvironment + DirectionalLight3D + active Camera3D + real 3D models + visible UI render on all 4 states."
+            )
         if all_valid and not all_distinct:
             errors.append(
                 f"DUPLICATE_SCREENSHOTS: Only {len(hashes)}/4 audit screenshots are visually distinct "
@@ -610,9 +756,11 @@ class AgentToolBelt:
             "all_valid": all_valid,
             "all_distinct": all_distinct,
             "distinct_count": len(hashes),
+            "flat_count": flat_count,
             "returncode": rc,
             "files": files_info,
             "errors": errors[:20],
+            "scene_warnings": scene_warnings,
             "telemetry": telemetry,
             "log_tail": "\n".join(combined.splitlines()[-25:]),
         }
