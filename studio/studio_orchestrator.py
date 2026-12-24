@@ -38,7 +38,7 @@ logger = logging.getLogger("studio.orchestrator")
 
 VISUAL_QA_TARGET_SCORE = 8.5
 MAX_VISUAL_HEAL_ROUNDS = 7
-MAX_SMOKE_HEAL_ROUNDS = 4
+MAX_SMOKE_HEAL_ROUNDS = 2
 
 # Non-negotiable runtime contract between any generated Godot 4.8 game and the CI test harness
 RUNTIME_INTERFACE_CONTRACT = """
@@ -55,19 +55,20 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
    - ZERO runtime `queue_free()` in active gameplay loops (use visibility toggle / object pooling).
    - Disable heavy post-FX (`ssao_enabled = false`, `ssr_enabled = false`, `sdfgi_enabled = false`).
    - Use `MultiMeshInstance3D` for repeated environment props; keep estimated draw calls < 100.
-   - Include 5 Autoloads in `scripts/autoloads/`: `save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`.
+   - Include 5 Autoloads in `scripts/autoloads/`: `save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`. NEVER declare `class_name <AutoloadName>` inside an autoload script (Godot 4.8 rejects it as hiding the autoload singleton!).
    - Support English (`en`) and Hindi (`hi`) via `OS.get_environment("SK_LOCALE")`.
    - SINGLE AUTHORITATIVE MAIN SCENE: Put `run/main_scene="res://scenes/main.tscn"` in `project.godot`. NEVER create a separate stub `scenes/main_menu.tscn`!
-   - `.tscn` format lock: NEVER declare Node types (`Node3D`, `Camera3D`, `DirectionalLight3D`, `WorldEnvironment`, `CanvasLayer`, `Control`, `AudioStreamPlayer3D`) as `sub_resource` entries — they MUST be `node` entries! NEVER pass a `res://` path string into `ExtResource(...)` (always reference the declared external resource ID). Use `type="Sky"` with `sky_material` + `sky =` on `Environment` (NEVER Godot 3 `ProceduralSky` or `background_sky`). Put `groups=["..."]` on the node header line (never as a body property). Attach `main_controller.gd` ONCE strictly via `script = ExtResource("<id>")` (NEVER `main_controller = ExtResource(...)`) and wire `screen_builder` explicitly!
+   - `.tscn` format lock: NEVER declare Node types (`Node3D`, `Camera3D`, `DirectionalLight3D`, `WorldEnvironment`, `CanvasLayer`, `Control`, `AudioStreamPlayer3D`) as `sub_resource` entries — they MUST be `node` entries! NEVER pass a `res://` path string into `ExtResource(...)` (always reference the declared external resource ID), and NEVER reference an undeclared `ExtResource` or `SubResource` ID! Use `type="Sky"` with `sky_material` + `sky =` on `Environment` (NEVER Godot 3 `ProceduralSky` or `background_sky`). Put `groups=["..."]` on the node header line (never as a body property). Attach `main_controller.gd` ONCE strictly via `script = ExtResource("<id>")` (NEVER `main_controller = ExtResource(...)`) and wire `screen_builder` explicitly!
    - GDScript 2.0 (Godot 4.8) syntax locks:
-     * `class_name` MUST ONLY appear unindented at the very top of a `.gd` file (NEVER inside a class body, after var/const/func, or in an inner class).
+     * `class_name` MUST ONLY appear unindented at the very top of a `.gd` file (NEVER inside a class body, after var/const/func, or in an inner class, and NEVER equal to an autoload singleton name).
      * NEVER use Python booleans/null (`True`, `False`, `None`) — use lowercase `true`, `false`, `null`.
      * NEVER define a method named `tr()` (overrides native `Object.tr()` and fails to parse); use `translate_key()` or `t()`.
      * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` or non-existent `RenderingServer.environment_use_sky_fog`; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` and sky/fog directly on `WorldEnvironment.environment`.
      * `Viewport`/`Window` has NO `get_environment()` or `.environment` property — look up the `WorldEnvironment` node (`get_tree().current_scene.find_child("WorldEnvironment", true, false)`) and update `.environment` on it.
      * Use `get_viewport().get_texture().get_image()` (NEVER Godot 3 `.get_data()`).
      * `AudioStreamPlayer` has NO `.loop` property — set loop on the stream (`stream.loop = true` for `AudioStreamOggVorbis` / `loop_mode` for `AudioStreamWAV`).
-     * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial` + `ambient_light_energy >= 0.8`), `DirectionalLight3D` (`light_energy >= 1.2`), and active `Camera3D` (`current = true`). (a) Home Showcase frames the real 3D hero clearly with strong lighting + legible title & CTA; (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport with camera aimed directly at the 3D hero, right 40% styled panel — NEVER leave an empty solid-color screen or overlap the 3D hero); (c) Live Gameplay keeps the center viewport unobstructed with compact corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + celebratory particles + unclipped hero framing.
+     * 3D Visual Craft & PBR Material Lock (ALL genres): NEVER overwrite every mesh inside an imported `.glb` with one flat solid monochrome color — preserve embedded PBR textures (glass, tires, lights, chrome, details). NEVER spawn extra floating wheel/part `.glb` meshes at guessed offsets when the hero `.glb` is already complete! Use `inspect_glb_bounds` or keep the clean complete hero silhouette. Ground/world planes MUST use rich tiled PBR textures from `res://assets/textures/` (`uv1_scale` tiled, dark/rich albedo `<= 0.25` — NEVER blown-out glaring white `mean_luma > 180`!). Use balanced lighting (`ambient_light_energy = 0.5–0.75`, `DirectionalLight3D.light_energy = 0.9–1.2`, rich dusk/twilight/neon or crisp sky gradient, `tonemap_mode = Environment.TONE_MAPPER_ACES` or `FILMIC`). Frame heroes with a low dynamic 3/4 or chase camera angle showing both the hero AND rich horizon/track/props (NEVER a steep top-down view of a blank floor!).
+     * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial`), `DirectionalLight3D`, and active `Camera3D` (`current = true`). (a) Home Showcase frames the real 3D hero clearly in the center with a legible dark-glass title banner at TOP and styled buttons anchored at BOTTOM/SIDE (NEVER covering the 3D hero!); (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% high-contrast styled panel with stat bars, price/currency, upgrade buttons — zero white-on-white unreadable text!); (c) Live Gameplay keeps the center viewport unobstructed with compact dark-glass corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + colorful alpha-billboard celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
      * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
      * In `SK_SCREENSHOT_AUDIT=1`: `AuditRunner` MUST locate `MainController` robustly via `get_tree().current_scene` / `find_child("MainController", true, false)` / group lookup (NEVER hardcoded `/root/MainController` which returns `null` when it is a child node!). All 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`. State 3 (`03_race_gameplay.png`) MUST show unobstructed active mid-action gameplay with NO result/defeat/pause popup; State 4 (`04_finish_celebration.png`) MUST explicitly showcase the VICTORY celebration state (1st place / level cleared, positive earned rewards, celebration particles) — NEVER a Defeat screen.
@@ -395,8 +396,9 @@ class StudioOrchestratorV7:
                 system_prompt=heal_spec["system_prompt"],
                 task_prompt=heal_prompt,
                 tool_belt=tool_belt,
-                max_turns=12,
-                prefer_nim=True,
+                max_turns=10,
+                prefer_nim=(smoke_heal_rounds == 1),
+                require_write=True,
             )
             import_res = tool_belt.run_godot_import()
             smoke_res = tool_belt.run_godot_smoke(frames=120) if import_res.get("ok") else {
@@ -498,7 +500,8 @@ class StudioOrchestratorV7:
             "- Floating or misaligned 3D objects, detached parts, Z-fighting, or BoxMesh primitives\n"
             "- Black/empty screens, broken lighting, missing PBR textures, or clipped cameras\n"
             "- Overlapping/unreadable UI text, crowded HUD blocking gameplay, or broken proportions\n"
-            "- Missing visual polish, weak framing, or unconvincing celebration/result screen\n\n"
+            "- Missing visual polish, weak framing, or unconvincing celebration/result screen\n"
+            "- Godot 4.8 camera convention: -Z is forward, rotation_degrees.x = 0 is horizontal toward the horizon, -5 to -18 is a low rear/3-quarter view, and -60 to -90 is steep top-down — NEVER suggest -60 to -75 for a 3D chase or showroom camera!\n\n"
             "Return STRICT JSON ONLY:\n"
             "{\n"
             '  "overall_score": <float 0.0-10.0>,\n'
@@ -561,7 +564,7 @@ class StudioOrchestratorV7:
                 nim_content.append({"type": "text", "text": f"Screenshot `{fn}`:"})
                 nim_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
             nim_content.append({"type": "text", "text": prompt})
-            for vmodel in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "google/gemma-3-12b-it"):
+            for vmodel in ("nvidia/nemotron-3.5-super-vl-120b-a12b",):
                 try:
                     self.dsh._wait_nim_gap()
                     nim_payload = {
@@ -572,6 +575,7 @@ class StudioOrchestratorV7:
                         ],
                         "temperature": 0.15,
                         "max_tokens": 2048,
+                        "chat_template_kwargs": {"enable_thinking": False},
                     }
                     nim_req = urlrequest.Request(
                         "https://integrate.api.nvidia.com/v1/chat/completions",
@@ -619,7 +623,7 @@ class StudioOrchestratorV7:
         history: list[dict[str, Any]] = []
         last_audit: dict[str, Any] = {}
         last_verdict: dict[str, Any] = {}
-        best_rank: tuple[int, float] = (-1, -1.0)
+        best_rank: tuple[int, int, int, int, float] = (-1, -1, -1, -999, -1.0)
         best_score = -1.0
         best_audit: dict[str, Any] = {}
         best_verdict: dict[str, Any] = {}
@@ -716,16 +720,28 @@ class StudioOrchestratorV7:
             logger.info("[Phase C Round %d/%d] Score=%.2f/10 | critical_bugs=%d | scene_warnings=%d", rnd, max_rounds, score, crit, len(scene_warnings))
 
             judge_failed = str(last_verdict.get("judge_model", "")) == "failed"
-            is_clean = (not judge_failed) and bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
-            cur_rank = (1 if is_clean else 0, score)
+            err_cnt = len(last_audit.get("errors") or [])
+            is_clean = (not judge_failed) and bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and err_cnt == 0
+            cur_rank = (
+                1 if is_clean else 0,
+                1 if last_audit.get("all_valid") else 0,
+                1 if (last_audit.get("all_valid") and last_audit.get("all_distinct", True)) else 0,
+                -err_cnt,
+                score,
+            )
+            if not isinstance(best_rank, tuple) or len(best_rank) != 5:
+                best_rank = (-1, -1, -1, -999, -1.0)
             if (not judge_failed) and cur_rank >= best_rank:
                 best_rank = cur_rank
                 best_score = score
                 best_audit = dict(last_audit)
                 best_verdict = dict(last_verdict)
                 _save_best_snapshot()
-            elif (not judge_failed) and best_rank[0] == cur_rank[0] and best_score > score + 0.8:
-                logger.warning("[Phase C Round %d] Regression detected (%.2f < best %.2f) — restoring best snapshot!", rnd, score, best_score)
+            elif (not judge_failed) and (
+                (best_rank[1] > cur_rank[1])
+                or (best_rank[0] == cur_rank[0] and best_score > score + 0.8)
+            ):
+                logger.warning("[Phase C Round %d] Regression detected (rank=%s < best=%s) — restoring best snapshot!", rnd, cur_rank, best_rank)
                 _restore_best_snapshot()
                 last_audit = dict(best_audit)
                 last_verdict = dict(best_verdict)
@@ -801,7 +817,7 @@ class StudioOrchestratorV7:
                 })
 
             by_spec: dict[str, list[dict[str, Any]]] = {}
-            if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads or scene_warnings:
+            if score < 3.5 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads or scene_warnings:
                 by_spec["system_architect"] = list(contract_tickets) + list(tickets)
                 if last_audit.get("errors"):
                     by_spec["system_architect"].append({
@@ -825,13 +841,13 @@ class StudioOrchestratorV7:
                     genre,
                 )
                 proj_info = tool_belt.godot_mcp_inspect("project_info")
-                if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads or scene_warnings:
+                if score < 3.5 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads or scene_warnings:
                     fix_instructions = (
                         "INSTRUCTIONS (CRITICAL RECOVERY — EDIT FILES IMMEDIATELY, DO NOT LOOP list_files):\n"
                         "1. DO NOT call `list_files` on `assets/` — the full grouped asset tree and `code_files` are ALREADY listed above.\n"
                         "2. Call `read_file` ONLY on the 1–3 exact existing files you are about to modify (check `scene_warnings` and `Godot runtime/parse errors`!).\n"
                         "3. Immediately apply fixes via `patch_file` or `write_file`. Every `.gd` write/patch automatically returns `godot_syntax_ok` and `godot_syntax_errors` with exact `res://...:LINE` — if `godot_syntax_ok` is `false`, FIX that exact line immediately on your next turn!\n"
-                        "4. Fix EVERY `scene_warning`: single authoritative `scenes/main.tscn`, real 3D lighting (`WorldEnvironment` + `ProceduralSkyMaterial` + `DirectionalLight3D`), active `Camera3D` aimed directly at real `.glb` models from `res://assets/models/`, single `MainController` wired to `ScreenBuilder`, robust `AuditRunner` lookup (NOT `/root/MainController`), non-zero `estimated_draw_calls`, `MultiMeshInstance3D`, all 5 required autoloads, and full styled UI HUD for ALL 4 states (especially State 2 Upgrade/Shop split layout: left 60% 3D hero + right 40% panel).\n"
+                        "4. Fix EVERY `scene_warning` and silent-empty-viewport bug: single authoritative `scenes/main.tscn`, real 3D lighting (`WorldEnvironment` — cast to `WorldEnvironment`, NEVER `as Node3D`! — + `ProceduralSkyMaterial` + `DirectionalLight3D`), active `Camera3D` using `look_at()` aimed directly at the 3D hero, `screen_builder` resolved via `find_child(\"ScreenBuilder\", true, false)` / `get_node_or_null(...)` (NEVER left `= null`!), EVERY `.instantiate()` or `assemble_*()` 3D node attached via `add_child(...)` (check `ORPHANED_NODES_LEAK`!), robust `AuditRunner` lookup (NOT `/root/MainController`), non-zero `estimated_draw_calls`, `MultiMeshInstance3D`, all 5 required autoloads, and full styled UI HUD for ALL 4 states (especially State 2 Upgrade/Shop split layout: left 60% 3D hero + right 40% panel).\n"
                         "5. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`), ZERO runtime `queue_free()`, lowercase `true`/`false`/`null`. Call `run_godot_smoke` after editing to verify 0 errors and empty `scene_warnings`."
                     )
                 else:
@@ -839,8 +855,10 @@ class StudioOrchestratorV7:
                         "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS — EDIT FILES IMMEDIATELY):\n"
                         "1. DO NOT call `list_files` on `assets/` — read only the exact `target_file` scripts listed in your tickets.\n"
                         "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_file` (watch `godot_syntax_ok`/`godot_syntax_errors` in the tool response!):\n"
-                        "   - For Upgrade/Shop overlap: enforce a clean split layout (left 60% open 3D hero viewport, right 40% styled panel with zero overlap over the 3D model).\n"
-                        "   - For Victory/Result screen: add a full-screen dark translucent backdrop behind a centered high-contrast styled result card (title, rewards, stats, buttons), add celebratory particles (alpha billboard), and pull the camera back slightly so the 3D hero is cleanly framed without clipping edges.\n"
+                        "   - Lighting & Ground: NEVER leave blown-out bright white floors (`mean_luma > 180`!). Use dark rich PBR textured asphalt/terrain (albedo <= 0.25 with tiled `uv1_scale` textures from `res://assets/textures/`), balanced `ambient_light_energy` (0.5–0.75), `DirectionalLight3D` energy (0.9–1.2), and `Environment.TONE_MAPPER_ACES`/`FILMIC` with rich twilight/neon sky.\n"
+                        "   - Hero 3D Integrity: NEVER attach floating detached wheels/parts at guessed offsets when the hero `.glb` already has them! NEVER overwrite all embedded `.glb` materials with one flat solid color — preserve glass/tire/headlight/chrome PBR textures.\n"
+                        "   - Camera Framing: ALWAYS inspect `Camera3D` position/rotation/`look_at()` in `scenes/main.tscn` AND `main_controller.gd`! Place `Camera3D` at a LOW dynamic rear/3-quarter eye height (y = 2.0–3.5, distance = 6.0–9.0) aiming horizontally toward the hero + horizon/environment props (NEVER a steep overhead top-down angle looking down at a flat floor!).\n"
+                        "   - UI Polish: Home puts dark-glass title at TOP + styled buttons at BOTTOM (clear center hero!). Upgrade/Shop uses strict left-60% hero / right-40% styled panel with high-contrast text, stat bars, prices, zero white-on-white! Victory uses dark translucent dimmer + centered high-contrast result card + alpha-billboard celebratory particles + unclipped hero.\n"
                         "   - Preserve all 4 distinct states and working 3D rendering.\n"
                         "3. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
                     )
@@ -863,7 +881,7 @@ class StudioOrchestratorV7:
                     task_prompt=fix_prompt,
                     tool_belt=tool_belt,
                     max_turns=12 if score < 3.0 else 10,
-                    prefer_nim=True,
+                    prefer_nim=(rnd == 1),
                     require_write=True,
                 )
                 if not fix_sess.get("files_written"):
@@ -880,14 +898,21 @@ class StudioOrchestratorV7:
                         ),
                         tool_belt=tool_belt,
                         max_turns=10,
-                        prefer_nim=True,
+                        prefer_nim=False,
                         require_write=True,
                         skip_models=list(fix_sess.get("models_used") or []),
                     )
 
         finally:
-            cur_is_clean = bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and not bool(last_audit.get("errors"))
-            final_rank = (1 if cur_is_clean else 0, float(last_verdict.get("overall_score", -1.0)))
+            cur_errs = len(last_audit.get("errors") or [])
+            cur_is_clean = bool(last_audit.get("all_valid")) and bool(last_audit.get("all_distinct", True)) and cur_errs == 0
+            final_rank = (
+                1 if cur_is_clean else 0,
+                1 if last_audit.get("all_valid") else 0,
+                1 if (last_audit.get("all_valid") and last_audit.get("all_distinct", True)) else 0,
+                -cur_errs,
+                float(last_verdict.get("overall_score", -1.0)),
+            )
             if best_rank > final_rank:
                 _restore_best_snapshot()
                 last_audit = dict(best_audit)

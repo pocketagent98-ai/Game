@@ -40,7 +40,6 @@ NIM_AGENT_MODELS = [
 
 GEMINI_AGENT_MODELS = [
     "gemini-2.5-flash",
-    "gemini-2.5-pro",
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
@@ -246,8 +245,8 @@ class DSHRunnerV7:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 6144,
-        timeout_s: float = 25.0,
-        max_stream_s: float = 75.0,
+        timeout_s: float = 18.0,
+        max_stream_s: float = 45.0,
     ) -> dict[str, Any]:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
@@ -377,7 +376,7 @@ class DSHRunnerV7:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
-        timeout_s: float = 120.0,
+        timeout_s: float = 45.0,
     ) -> dict[str, Any]:
         """Convert OpenAI-style messages+tools into Gemini function-calling REST payload."""
         if not self.gemini_api_key:
@@ -744,6 +743,8 @@ class DSHRunnerV7:
                             seen_readonly_calls = {sig for sig in seen_readonly_calls if not sig[1].startswith(norm_fpath + ":")}
                     if result.get("written"):
                         turn_wrote_file = True
+                elif not result.get("ok") and "old_text not found" in str(result.get("error", "")) and norm_arg_path:
+                    seen_readonly_calls = {sig for sig in seen_readonly_calls if not sig[1].startswith(norm_arg_path + ":")}
 
                 result_str = json.dumps(result, ensure_ascii=False)
                 if len(result_str) > 12000:
@@ -765,6 +766,15 @@ class DSHRunnerV7:
                     "path": args.get("rel_path") or args.get("rel_dir") or args.get("path") or "",
                     "ok": bool(result.get("ok", False)),
                 })
+                if not result.get("ok", False):
+                    logger.warning(
+                        "[dsh_runner] %s turn %d TOOL_FAIL %s(%s): %s",
+                        session_name,
+                        turn_idx,
+                        fn_name,
+                        str(args.get("rel_path") or args.get("path") or "")[:60],
+                        str(result.get("error") or result.get("godot_syntax_errors") or "")[:180],
+                    )
 
             if turn_wrote_file:
                 read_only_turns = 0

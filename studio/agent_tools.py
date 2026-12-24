@@ -291,6 +291,36 @@ class AgentToolBelt:
                 rel_r = rpath[len("res://"):]
                 if proj_dir is not None and (rel_r.startswith("assets/") or rel_r.endswith(".tres")) and not (proj_dir / rel_r).is_file():
                     return f"REJECTED: External resource references non-existent file `{rpath}`. Verify exact path from the grouped asset tree before writing the scene."
+            declared_ext_ids = {
+                m.group(1) for m in re.finditer(r'^\[ext_resource\s+[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
+            }
+            declared_sub_ids = {
+                m.group(1) for m in re.finditer(r'^\[sub_resource\s+[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
+            }
+            for ref_id in re.findall(r'ExtResource\("([^"]+)"\)', content):
+                if ref_id not in declared_ext_ids:
+                    return f'REJECTED: Undeclared ExtResource("{ref_id}") in .tscn — declare its external resource header with id="{ref_id}" first!'
+            for ref_id in re.findall(r'SubResource\("([^"]+)"\)', content):
+                if ref_id not in declared_sub_ids:
+                    return f'REJECTED: Undeclared SubResource("{ref_id}") in .tscn — declare its sub_resource header with id="{ref_id}" first!'
+            return None
+        if ext == ".tres":
+            if re.search(r'type\s*=\s*"ProceduralSky"|^\s*background_sky\s*=', content, flags=re.MULTILINE):
+                return "REJECTED: ProceduralSky/background_sky is Godot 3 syntax. Use Sky + sky_material + sky = SubResource(...)."
+            declared_ext_ids = {
+                m.group(1) for m in re.finditer(r'^\[ext_resource\s+[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
+            }
+            declared_sub_ids = {
+                m.group(1) for m in re.finditer(r'^\[sub_resource\s+[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
+            }
+            for ref_id in re.findall(r'ExtResource\("([^"]+)"\)', content):
+                if ref_id not in declared_ext_ids:
+                    return f'REJECTED: Undeclared ExtResource("{ref_id}") in .tres!'
+            for ref_id in re.findall(r'SubResource\("([^"]+)"\)', content):
+                if ref_id not in declared_sub_ids:
+                    return f'REJECTED: Undeclared SubResource("{ref_id}") in .tres!'
+            if "[resource]" not in content and not declared_sub_ids:
+                return "REJECTED: Incomplete .tres file — missing resource section."
             return None
         if ext != ".gd":
             return None
@@ -304,13 +334,22 @@ class AgentToolBelt:
         # Strip inline # comments before checking keywords
         code_kw = "\n".join(ln.split("#", 1)[0] for ln in code_no_strings.splitlines())
 
+        if proj_dir is not None:
+            pg_fp = proj_dir / "project.godot"
+            if pg_fp.is_file():
+                pg_txt = pg_fp.read_text(encoding="utf-8", errors="replace")
+                autoload_names = set(re.findall(r'^([A-Za-z0-9_]+)="\*?res://[^"]+"', pg_txt, flags=re.MULTILINE))
+                m_cn = re.search(r"^class_name\s+([A-Za-z_][A-Za-z0-9_]*)", code_only, flags=re.MULTILINE)
+                if m_cn and m_cn.group(1) in autoload_names:
+                    return f'REJECTED: `class_name {m_cn.group(1)}` hides the autoload singleton `{m_cn.group(1)}` declared in project.godot! Remove `class_name` from autoload scripts.'
+
         if "BoxMesh" in code_only:
             return "REJECTED: BoxMesh is forbidden in GDScript. Load real .glb models from res://assets/models/."
         if "queue_free(" in code_only:
             return "REJECTED: queue_free() is forbidden in runtime gameplay scripts (mobile GC lock). Hide/deactivate pooled nodes (visible = false; set_process(false)) instead."
         if re.search(r"\b(?:True|False|None)\b", code_kw):
             return "REJECTED: Python literals True/False/None are invalid in GDScript 2.0 — use lowercase true, false, null."
-        if re.search(r"\.get_environment\s*\(|\b(?:vp|viewport|get_viewport\(\))\s*\.\s*environment\b", code_kw):
+        if re.search(r"\b(?:vp|viewport|get_viewport\(\))\s*\.\s*(?:get_environment\s*\(|environment\b)", code_kw):
             return "REJECTED: Viewport/Window has NO get_environment() or .environment property in Godot 4.8. Locate the WorldEnvironment node via find_child(\"WorldEnvironment\", true, false) and update its .environment property."
         if re.search(r"get_texture\s*\(\s*\)\s*\.\s*get_data\s*\(", code_kw):
             return "REJECTED: ViewportTexture.get_data() is Godot 3 syntax. In Godot 4.8 use get_texture().get_image()."
@@ -410,16 +449,35 @@ class AgentToolBelt:
         validation_err = self._validate_godot_file_content(target, updated, is_patch_snippet=False, proj_dir=self.proj_dir)
         if validation_err:
             return {"ok": False, "error": validation_err}
-        target.write_text(updated, encoding="utf-8")
         rel_posix = target.relative_to(self.proj_dir).as_posix()
+        is_gd = target.suffix.lower() == ".gd"
+        before_ok = False
+        if is_gd:
+            before_chk = self._quick_gd_check(rel_posix)
+            before_ok = bool(before_chk.get("godot_syntax_ok", False))
+        target.write_text(updated, encoding="utf-8")
         resp: dict[str, Any] = {
             "ok": True,
             "path": rel_posix,
             "bytes": len(updated.encode("utf-8")),
             "lines": len(updated.splitlines()),
         }
-        if target.suffix.lower() == ".gd":
-            resp.update(self._quick_gd_check(rel_posix))
+        if is_gd:
+            after_chk = self._quick_gd_check(rel_posix)
+            if before_ok and after_chk and not after_chk.get("godot_syntax_ok", True):
+                target.write_text(current, encoding="utf-8")
+                return {
+                    "ok": False,
+                    "reverted": True,
+                    "path": rel_posix,
+                    "error": (
+                        "REVERTED: Your patch introduced GDScript parse error(s) into a previously clean file. "
+                        "Original file restored; fix the syntax and retry!"
+                    ),
+                    "godot_syntax_ok": False,
+                    "godot_syntax_errors": after_chk.get("godot_syntax_errors", []),
+                }
+            resp.update(after_chk)
         return resp
 
     # ── 2. 3D GLB Bounds Inspector ───────────────────────────────────────────
@@ -655,15 +713,25 @@ class AgentToolBelt:
                     f"MISSING_SCENE_LIGHTING_OR_CAMERA: Neither `{main_rel}` nor its attached script creates `{req_node}` — 3D scene will render black/flat!"
                 )
 
-        # Detect fragile hardcoded /root/MainController in autoloads/scripts
+        # Detect fragile hardcoded /root/MainController & missing CI audit hooks in scripts/
         scripts_dir = self.proj_dir / "scripts"
         if scripts_dir.is_dir():
+            all_gd_txt = ""
             for gdf in scripts_dir.rglob("*.gd"):
                 gtxt = gdf.read_text(encoding="utf-8", errors="replace")
+                all_gd_txt += "\n" + gtxt
                 if '"/root/MainController"' in gtxt or "'/root/MainController'" in gtxt:
                     warnings.append(
                         f"FRAGILE_NODE_LOOKUP: `{gdf.relative_to(self.proj_dir).as_posix()}` uses hardcoded `/root/MainController` (returns null if child of Main scene). Use get_tree().current_scene.find_child(\"MainController\", true, false) or group lookup."
                     )
+            missing_hooks = [
+                hk for hk in ("SK_SCREENSHOT_AUDIT", "SK_SMOKE_TEST", "SK_WALKTHROUGH", "01_home_showroom.png", "04_finish_celebration.png")
+                if hk not in all_gd_txt
+            ]
+            if missing_hooks:
+                warnings.append(
+                    f"MISSING_CI_AUDIT_HOOKS: No script handles {missing_hooks}! Restore/implement them in `scripts/autoloads/audit_runner.gd` using OS.get_environment(...) and save_png() to SK_SCREENSHOT_DIR."
+                )
         return warnings
 
     @staticmethod
@@ -710,7 +778,7 @@ class AgentToolBelt:
         env["SK_SCREENSHOT_DIR"] = str(self.screenshots_dir)
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
-        cmd = [godot_bin, "--path", str(self.proj_dir), "--rendering-driver", "opengl3", "--resolution", "1280x720"]
+        cmd = [godot_bin, "--path", str(self.proj_dir), "--rendering-driver", "opengl3", "--resolution", "1280x720", "--quit-after", "300"]
         if xvfb:
             cmd = [xvfb, "-a", "-s", "-screen 0 1280x720x24"] + cmd
         else:
@@ -746,21 +814,25 @@ class AgentToolBelt:
         hashes: set[str] = set()
         all_valid = True
         flat_count = 0
+        missing_count = 0
         for fn in REQUIRED_AUDIT_SCREENSHOTS:
             fp = self.screenshots_dir / fn
+            exists = fp.is_file()
             w, h = _png_dimensions(fp)
-            kb = round(fp.stat().st_size / 1024.0, 1) if fp.is_file() else 0.0
-            sha = hashlib.sha256(fp.read_bytes()).hexdigest()[:16] if fp.is_file() else ""
-            vis = self._analyze_png_visual(fp)
-            if vis.get("is_flat"):
+            kb = round(fp.stat().st_size / 1024.0, 1) if exists else 0.0
+            sha = hashlib.sha256(fp.read_bytes()).hexdigest()[:16] if exists else ""
+            vis = self._analyze_png_visual(fp) if exists else {"mean_luma": 0.0, "stddev_luma": 0.0, "is_flat": False}
+            if not exists:
+                missing_count += 1
+            elif vis.get("is_flat"):
                 flat_count += 1
             if sha:
                 hashes.add(sha)
-            valid = fp.is_file() and w == 1280 and h == 720 and kb >= 8.0 and not bool(vis.get("is_flat"))
+            valid = exists and w == 1280 and h == 720 and kb >= 8.0 and not bool(vis.get("is_flat"))
             if not valid:
                 all_valid = False
             files_info[fn] = {
-                "exists": fp.is_file(),
+                "exists": exists,
                 "width": w,
                 "height": h,
                 "size_kb": kb,
@@ -772,22 +844,57 @@ class AgentToolBelt:
             }
 
         scene_warnings = self._inspect_scene_wiring()
-        all_distinct = len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)
+        # Perceptual similarity check (catches near-identical empty sky frames with different SHA256 bytes)
+        pair_maes: list[float] = []
+        existing_pngs = [self.screenshots_dir / fn for fn in REQUIRED_AUDIT_SCREENSHOTS if (self.screenshots_dir / fn).is_file()]
+        if len(existing_pngs) == len(REQUIRED_AUDIT_SCREENSHOTS):
+            try:
+                from PIL import Image, ImageChops, ImageStat
+                thumbs = [Image.open(fp).convert("L").resize((48, 27)) for fp in existing_pngs]
+                for i in range(len(thumbs)):
+                    for j in range(i + 1, len(thumbs)):
+                        diff = ImageChops.difference(thumbs[i], thumbs[j])
+                        pair_maes.append(round(float(ImageStat.Stat(diff).mean[0]), 2))
+            except Exception:
+                pass
+        min_pair_mae = min(pair_maes) if pair_maes else -1.0
+        near_identical = bool(pair_maes) and (min_pair_mae < 3.5)
+
+        if "ObjectDB instances were leaked" in combined or "RID allocations of type" in combined:
+            scene_warnings.append(
+                "ORPHANED_NODES_LEAK: Godot exited with leaked ObjectDB/RID allocations — instantiated 3D models (e.g., from assemble_car() or .instantiate()) were likely NEVER attached to the SceneTree via add_child()!"
+            )
+
+        all_distinct = (len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)) and (not near_identical)
+        if missing_count > 0:
+            errors.append(
+                f"MISSING_AUDIT_SCREENSHOTS: {missing_count}/4 PNGs were NOT saved to SK_SCREENSHOT_DIR! "
+                "Ensure scripts/autoloads/audit_runner.gd checks OS.get_environment(\"SK_SCREENSHOT_AUDIT\") == \"1\", "
+                "steps through all 4 distinct states (>= 12 process_frame ticks each), saves 01_home_showroom.png..04_finish_celebration.png via get_viewport().get_texture().get_image().save_png(), prints SK_TELEMETRY_JSON, and quits(0)."
+            )
         if flat_count > 0:
             errors.append(
                 f"BLANK_FLAT_SCREENSHOTS: {flat_count}/4 PNGs are solid flat/blank frames (stddev_luma < 4.5 or < 8KB). Ensure WorldEnvironment + DirectionalLight3D + active Camera3D + real 3D models + visible UI render on all 4 states."
             )
         if all_valid and not all_distinct:
-            errors.append(
-                f"DUPLICATE_SCREENSHOTS: Only {len(hashes)}/4 audit screenshots are visually distinct "
-                "(identical PNG bytes across states). Ensure AuditRunner switches states/cameras/UI and awaits >= 12 process_frame ticks before each save_png()."
-            )
+            if near_identical:
+                errors.append(
+                    f"NEAR_IDENTICAL_SCREENSHOTS: Audit PNGs look nearly identical (min perceptual MAE={min_pair_mae:.2f}/255 < 3.5 — likely empty sky with no visible 3D hero or UI). "
+                    "Verify screen_builder is NOT null, every instantiated/assembled 3D model is added via add_child(), and Camera3D uses look_at() aimed directly at the 3D hero on all 4 states!"
+                )
+            else:
+                errors.append(
+                    f"DUPLICATE_SCREENSHOTS: Only {len(hashes)}/4 audit screenshots are visually distinct "
+                    "(identical PNG bytes across states). Ensure AuditRunner switches states/cameras/UI and awaits >= 12 process_frame ticks before each save_png()."
+                )
 
         return {
             "ok": rc == 0 and len(errors) == 0 and all_valid and all_distinct,
             "all_valid": all_valid,
             "all_distinct": all_distinct,
             "distinct_count": len(hashes),
+            "min_pair_mae": min_pair_mae,
+            "missing_count": missing_count,
             "flat_count": flat_count,
             "returncode": rc,
             "files": files_info,
