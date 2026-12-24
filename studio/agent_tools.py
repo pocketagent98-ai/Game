@@ -309,6 +309,23 @@ class AgentToolBelt:
             for ref_id in re.findall(r'SubResource\("([^"]+)"\)', content):
                 if ref_id not in declared_sub_ids:
                     return f'REJECTED: Undeclared SubResource("{ref_id}") in .tscn — declare its sub_resource header with id="{ref_id}" first!'
+            if re.search(r"^\s*instance\s*=\s*ExtResource\(", content, flags=re.MULTILINE):
+                return 'REJECTED: In Godot 4.8 .tscn files, instance=ExtResource("id") MUST be placed on the node header line (WITHOUT type="..."), NEVER as a body property line (Godot ignores it and spawns an empty invisible Node3D!).'
+            sub_types = {
+                m.group(2): m.group(1)
+                for m in re.finditer(r'^\[sub_resource\s+[^\]]*type="([^"]+)"[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
+            }
+            for m_env in re.finditer(r'\[sub_resource\s+[^\]]*type="Environment"[^\]]*\]([\s\S]*?)(?:\n\[|\Z)', content):
+                env_body = m_env.group(1)
+                if re.search(r"^\s*sky_material\s*=", env_body, flags=re.MULTILINE):
+                    return 'REJECTED: Environment has NO sky_material property in Godot 4.8 — wrap ProceduralSkyMaterial inside a separate Sky sub_resource (with sky_material = SubResource(...)), then assign sky = SubResource("<sky_id>") and background_mode = 2 on Environment!'
+                m_sky = re.search(r'^\s*sky\s*=\s*SubResource\("([^"]+)"\)', env_body, flags=re.MULTILINE)
+                if m_sky:
+                    sid = m_sky.group(1)
+                    if sub_types.get(sid) and sub_types.get(sid) != "Sky":
+                        return f'REJECTED: Environment sky = SubResource("{sid}") points to `{sub_types.get(sid)}`, NOT `Sky`! Wrap ProceduralSkyMaterial inside a `type="Sky"` sub_resource first!'
+                    if not re.search(r"^\s*background_mode\s*=\s*2\b", env_body, flags=re.MULTILINE):
+                        return 'REJECTED: Environment defines sky = SubResource(...) without `background_mode = 2` (BG_SKY) — Godot will ignore the sky and render flat #4D4D4D gray! Add `background_mode = 2` inside the Environment sub_resource.'
             return None
         if ext == ".tres":
             if re.search(r'type\s*=\s*"ProceduralSky"|^\s*background_sky\s*=', content, flags=re.MULTILINE):
@@ -357,6 +374,8 @@ class AgentToolBelt:
             return "REJECTED: Python literals True/False/None are invalid in GDScript 2.0 — use lowercase true, false, null."
         if re.search(r"\b(?:vp|viewport|get_viewport\(\))\s*\.\s*(?:get_environment\s*\(|environment\b)", code_kw):
             return "REJECTED: Viewport/Window has NO get_environment() or .environment property in Godot 4.8. Locate the WorldEnvironment node via find_child(\"WorldEnvironment\", true, false) and update its .environment property."
+        if re.search(r"\.shadow_atlas_size\s*=", code_kw):
+            return "REJECTED: Viewport/Window has NO `shadow_atlas_size` property in Godot 4.8 — use `positional_shadow_atlas_size` instead!"
         if re.search(r"get_texture\s*\(\s*\)\s*\.\s*get_data\s*\(", code_kw):
             return "REJECTED: ViewportTexture.get_data() is Godot 3 syntax. In Godot 4.8 use get_texture().get_image()."
         if re.search(r"\bfunc\s+tr\s*\(", code_only):
@@ -695,6 +714,21 @@ class AgentToolBelt:
             warnings.append(f"GODOT3_SKY_RESOURCE: `{main_rel}` uses Godot 3 ProceduralSky/background_sky — use Sky + sky_material + sky = SubResource(...).")
         if re.search(r"^\s*groups\s*=", main_txt, flags=re.MULTILINE):
             warnings.append(f'BODY_GROUPS_PROPERTY: `{main_rel}` puts groups= in the node body instead of the node header line.')
+        if re.search(r"^\s*instance\s*=\s*ExtResource\(", main_txt, flags=re.MULTILINE):
+            warnings.append(f'BODY_INSTANCE_PROPERTY: `{main_rel}` puts instance=ExtResource() in the node body instead of the node header line (creates an empty invisible Node3D!). Move instance=ExtResource("...") into the node header without type="...".')
+        sub_types_main = {
+            m.group(2): m.group(1)
+            for m in re.finditer(r'^\[sub_resource\s+[^\]]*type="([^"]+)"[^\]]*id="([^"]+)"', main_txt, flags=re.MULTILINE)
+        }
+        for m_env in re.finditer(r'\[sub_resource\s+[^\]]*type="Environment"[^\]]*\]([\s\S]*?)(?:\n\[|\Z)', main_txt):
+            eb = m_env.group(1)
+            if re.search(r"^\s*sky_material\s*=", eb, flags=re.MULTILINE):
+                warnings.append(f"INVALID_ENVIRONMENT_SKY: `{main_rel}` sets sky_material directly on Environment instead of wrapping ProceduralSkyMaterial inside a Sky sub_resource!")
+            m_sky = re.search(r'^\s*sky\s*=\s*SubResource\("([^"]+)"\)', eb, flags=re.MULTILINE)
+            if m_sky and sub_types_main.get(m_sky.group(1)) not in (None, "Sky"):
+                warnings.append(f'INVALID_ENVIRONMENT_SKY: `{main_rel}` assigns `{sub_types_main.get(m_sky.group(1))}` to Environment.sky instead of `Sky`!')
+            if m_sky and not re.search(r"^\s*background_mode\s*=\s*2\b", eb, flags=re.MULTILINE):
+                warnings.append(f"INVALID_ENVIRONMENT_SKY: `{main_rel}` Environment lacks `background_mode = 2` (BG_SKY) — renders flat #4D4D4D gray!")
         attached_ids = re.findall(r'^script\s*=\s*ExtResource\("([^"]+)"\)', main_txt, flags=re.MULTILINE)
         if len(attached_ids) != len(set(attached_ids)):
             warnings.append(f"DUPLICATE_SCRIPT_ATTACHMENT: `{main_rel}` attaches the same script to multiple nodes — attach MainController ONCE.")

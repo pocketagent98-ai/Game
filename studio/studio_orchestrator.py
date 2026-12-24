@@ -58,7 +58,7 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
    - Include 5 Autoloads in `scripts/autoloads/`: `save_manager.gd`, `locale_manager.gd`, `audio_manager.gd`, `economy_manager.gd`, `graphics_manager.gd`. NEVER declare `class_name <AutoloadName>` inside an autoload script (Godot 4.8 rejects it as hiding the autoload singleton!).
    - Support English (`en`) and Hindi (`hi`) via `OS.get_environment("SK_LOCALE")`.
    - SINGLE AUTHORITATIVE MAIN SCENE: Put `run/main_scene="res://scenes/main.tscn"` in `project.godot`. NEVER create a separate stub `scenes/main_menu.tscn`!
-   - `.tscn` format lock: NEVER declare Node types (`Node3D`, `Camera3D`, `DirectionalLight3D`, `WorldEnvironment`, `CanvasLayer`, `Control`, `AudioStreamPlayer3D`) as `sub_resource` entries — they MUST be `node` entries! NEVER pass a `res://` path string into `ExtResource(...)` (always reference the declared external resource ID), and NEVER reference an undeclared `ExtResource` or `SubResource` ID! Use `type="Sky"` with `sky_material` + `sky =` on `Environment` (NEVER Godot 3 `ProceduralSky` or `background_sky`). Put `groups=["..."]` on the node header line (never as a body property). Attach `main_controller.gd` ONCE strictly via `script = ExtResource("<id>")` (NEVER `main_controller = ExtResource(...)`) and wire `screen_builder` explicitly!
+   - `.tscn` format lock: NEVER declare Node types (`Node3D`, `Camera3D`, `DirectionalLight3D`, `WorldEnvironment`, `CanvasLayer`, `Control`, `AudioStreamPlayer3D`) as `sub_resource` entries — they MUST be `node` entries! NEVER pass a `res://` path string into `ExtResource(...)` (always reference the declared external resource ID), and NEVER reference an undeclared `ExtResource` or `SubResource` ID! Put `instance=ExtResource("<id>")` on the `node` HEADER line (WITHOUT `type=...`, NEVER as a body property line `instance = ExtResource(...)` which creates an empty invisible node!). Use `type="Sky"` wrapping `ProceduralSkyMaterial` via `sky_material =`, and set BOTH `background_mode = 2` AND `sky = SubResource("<sky_id>")` on `Environment` (NEVER assign `ProceduralSkyMaterial` or `sky_material` directly to `Environment`, and NEVER use Godot 3 `ProceduralSky` or `background_sky`). Put `groups=["..."]` on the node header line (never as a body property). Attach `main_controller.gd` ONCE strictly via `script = ExtResource("<id>")` (NEVER `main_controller = ExtResource(...)`) and wire `screen_builder` explicitly!
    - GDScript 2.0 (Godot 4.8) syntax locks:
      * `class_name` MUST ONLY appear unindented at the very top of a `.gd` file (NEVER inside a class body, after var/const/func, or in an inner class, and NEVER equal to an autoload singleton name).
      * NEVER use Python booleans/null (`True`, `False`, `None`) — use lowercase `true`, `false`, `null`.
@@ -391,7 +391,8 @@ class StudioOrchestratorV7:
                 f"Godot 4.8 headless import/smoke test failed on `{title}`.\n"
                 f"Errors:\n" + "\n".join(str(e) for e in errs[:15]) + "\n\n"
                 f"Log tail:\n{smoke_res.get('log_tail', '')[-1200:]}\n\n"
-                "Use `read_file` on the failing scripts, fix every parse/type/runtime error via `patch_file` or `write_file`, "
+                "Use `read_file` on the failing scripts, fix every parse/type/runtime error via `patch_file` or `write_file` "
+                "MINIMALLY (NEVER strip rich 3D scenes, models, lighting, or styled UI screens down to bare stub label/button layouts!), "
                 "then call `run_godot_import` and `run_godot_smoke` to confirm 0 errors."
             )
             self.dsh.run_agent_session(
@@ -851,7 +852,7 @@ class StudioOrchestratorV7:
                         "1. DO NOT call `list_files` on `assets/` — the full grouped asset tree and `code_files` are ALREADY listed above.\n"
                         "2. Call `read_file` ONLY on the 1–3 exact existing files you are about to modify (check `scene_warnings` and `Godot runtime/parse errors`!).\n"
                         "3. Immediately apply fixes via `patch_file` or `write_file`. Every `.gd` write/patch automatically returns `godot_syntax_ok` and `godot_syntax_errors` with exact `res://...:LINE` — if `godot_syntax_ok` is `false`, FIX that exact line immediately on your next turn!\n"
-                        "4. Fix EVERY `scene_warning` and silent-empty-viewport bug: single authoritative `scenes/main.tscn`, `.glb` loaded as `PackedScene` (NEVER `type=\"Mesh\"`!), real 3D lighting (`WorldEnvironment` — cast to `WorldEnvironment`, NEVER `as Node3D`! — + `ProceduralSkyMaterial` + `DirectionalLight3D`), active `Camera3D` at positive `+Z` using `look_at(hero_pos, Vector3.UP)` (NEVER negative `-Z` with identity `Basis()`!), `screen_builder` resolved via `find_child(\"ScreenBuilder\", true, false)` / `get_node_or_null(...)` (NEVER left `= null`!), EVERY `.instantiate()` or `assemble_*()` 3D node attached via `add_child(...)`, `AuditRunner` checking `current_scene` itself FIRST before `find_child()` / case-insensitive group lookup, `set_anchors_and_offsets_preset()` or BOTH opposite offsets on `BOTTOM_WIDE`/`TOP_RIGHT`/`RIGHT_WIDE` controls (never 0px collapsed UI!), non-zero `estimated_draw_calls`, `MultiMeshInstance3D`, all 5 required autoloads, and distinct 3D+UI framing for ALL 4 states.\n"
+                        "4. Fix EVERY `scene_warning` and silent-empty-viewport bug: single authoritative `scenes/main.tscn`, `.glb` loaded as `PackedScene` (NEVER `type=\"Mesh\"`!), `instance=ExtResource(...)` on the `node` HEADER line (NO `type=...`, NEVER body property!), `Environment` with `background_mode = 2` + `sky = SubResource(\"<sky_id>\")` wrapping `ProceduralSkyMaterial` inside `type=\"Sky\"`, real `DirectionalLight3D`, active `Camera3D` at positive `+Z` using `look_at(hero_pos, Vector3.UP)` (NEVER negative `-Z` with identity `Basis()`!), `screen_builder` resolved via `find_child(\"ScreenBuilder\", true, false)` / `get_node_or_null(...)` (NEVER left `= null`!), EVERY `.instantiate()` or `assemble_*()` 3D node attached via `add_child(...)`, `AuditRunner` checking `current_scene` itself FIRST before `find_child()` / case-insensitive group lookup, `set_anchors_and_offsets_preset()` or BOTH opposite offsets on `BOTTOM_WIDE`/`TOP_RIGHT`/`RIGHT_WIDE` controls (never 0px collapsed UI!), non-zero `estimated_draw_calls`, `MultiMeshInstance3D`, all 5 required autoloads, and distinct 3D+UI framing for ALL 4 states.\n"
                         "5. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`), ZERO runtime `queue_free()`, lowercase `true`/`false`/`null`. Call `run_godot_smoke` after editing to verify 0 errors and empty `scene_warnings`."
                     )
                 else:
@@ -878,14 +879,15 @@ class StudioOrchestratorV7:
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
                     + fix_instructions
                 )
+                use_nim_primary = not (score < 2.5 and rnd in (3, 5))
                 fix_sess = self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
                     specialist_label=",".join(spec["ccgs_files"]),
                     system_prompt=spec["system_prompt"],
                     task_prompt=fix_prompt,
                     tool_belt=tool_belt,
-                    max_turns=12 if score < 3.0 else 10,
-                    prefer_nim=True,
+                    max_turns=10,
+                    prefer_nim=use_nim_primary,
                     require_write=True,
                 )
                 if not fix_sess.get("files_written"):
