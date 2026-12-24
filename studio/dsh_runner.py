@@ -39,10 +39,10 @@ NIM_AGENT_MODELS = [
 ]
 
 GEMINI_AGENT_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
 ]
 
 
@@ -115,6 +115,7 @@ class DSHRunnerV7:
     _last_gemini_ts: float = 0.0
     _dead_providers: set[str] = set()
     _cooldown_until: dict[str, float] = {}
+    _timeout_strikes: dict[str, int] = {}
     _discovered_nim_models: list[str] | None = None
 
     def __init__(self, router: StudioRouterV6 | None = None) -> None:
@@ -244,8 +245,9 @@ class DSHRunnerV7:
         model: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
-        max_tokens: int = 8192,
-        timeout_s: float = 75.0,
+        max_tokens: int = 6144,
+        timeout_s: float = 25.0,
+        max_stream_s: float = 150.0,
     ) -> dict[str, Any]:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
@@ -255,32 +257,118 @@ class DSHRunnerV7:
         for m in messages:
             cm = {k: v for k, v in m.items() if k not in ("gemini_parts", "gemini_model")}
             clean_msgs.append(cm)
-        payload: dict[str, Any] = {
+
+        def _post(payload_obj: dict[str, Any], use_stream: bool) -> dict[str, Any]:
+            req = urlrequest.Request(
+                NIM_ENDPOINT,
+                data=json.dumps(payload_obj).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.nvidia_api_key}",
+                },
+                method="POST",
+            )
+            if not use_stream:
+                with urlrequest.urlopen(req, timeout=max(timeout_s, 45.0)) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                choices = body.get("choices") or []
+                if not choices:
+                    raise RuntimeError(f"NIM {model} returned no choices")
+                ch0 = choices[0]
+                msg = dict(ch0.get("message") or {})
+                msg["_finish_reason"] = str(ch0.get("finish_reason") or "")
+                return msg
+
+            t_start = time.monotonic()
+            content_parts: list[str] = []
+            tc_map: dict[int, dict[str, Any]] = {}
+            finish_reason = ""
+            with urlrequest.urlopen(req, timeout=timeout_s) as resp:
+                for raw_line in resp:
+                    if time.monotonic() - t_start > max_stream_s:
+                        raise TimeoutError(f"NIM {model} SSE stream exceeded {max_stream_s:.0f}s cap")
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    if not data_str:
+                        continue
+                    try:
+                        chunk = json.loads(data_str)
+                    except Exception:
+                        continue
+                    ch_list = chunk.get("choices") or []
+                    if not ch_list:
+                        continue
+                    ch0 = ch_list[0]
+                    if ch0.get("finish_reason"):
+                        finish_reason = str(ch0["finish_reason"])
+                    delta = ch0.get("delta") or {}
+                    if delta.get("content"):
+                        content_parts.append(str(delta["content"]))
+                    for tc in delta.get("tool_calls") or []:
+                        idx = int(tc.get("index", 0))
+                        entry = tc_map.setdefault(idx, {
+                            "id": tc.get("id") or f"nim_tc_{idx}_{int(time.time() * 1000)}",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        })
+                        if tc.get("id"):
+                            entry["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["function"]["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["function"]["arguments"] += str(fn["arguments"])
+            tool_calls = [tc_map[k] for k in sorted(tc_map)]
+            return {
+                "role": "assistant",
+                "content": "".join(content_parts),
+                "tool_calls": tool_calls,
+                "_finish_reason": finish_reason,
+            }
+
+        base_payload: dict[str, Any] = {
             "model": model,
             "messages": clean_msgs,
             "tools": tools,
             "tool_choice": "auto",
             "max_tokens": max_tokens,
             "temperature": 0.15,
+            "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False},
         }
-        req = urlrequest.Request(
-            NIM_ENDPOINT,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.nvidia_api_key}",
-            },
-            method="POST",
-        )
-        with urlrequest.urlopen(req, timeout=timeout_s) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        choices = body.get("choices") or []
-        if not choices:
-            raise RuntimeError(f"NIM {model} returned no choices")
-        ch0 = choices[0]
-        msg = dict(ch0.get("message") or {})
-        msg["_finish_reason"] = str(ch0.get("finish_reason") or "")
-        return msg
+        try:
+            return _post(base_payload, use_stream=True)
+        except urlerror.HTTPError as exc:
+            if exc.code not in (400, 422):
+                raise
+            err_txt = ""
+            try:
+                err_txt = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            low = err_txt.lower()
+            fallback_payload = dict(base_payload)
+            if "chat_template" in low or "enable_thinking" in low or "extra" in low or "unknown" in low:
+                fallback_payload.pop("chat_template_kwargs", None)
+                try:
+                    return _post(fallback_payload, use_stream=True)
+                except urlerror.HTTPError as exc2:
+                    if exc2.code not in (400, 422):
+                        raise
+                    err_txt = ""
+                    try:
+                        err_txt = exc2.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                    low = err_txt.lower()
+            if "stream" in low:
+                fallback_payload.pop("stream", None)
+                return _post(fallback_payload, use_stream=False)
+            raise urlerror.HTTPError(exc.url, exc.code, err_txt[:200], exc.hdrs, None)
 
     def _call_gemini_tool_turn(
         self,
@@ -498,6 +586,7 @@ class DSHRunnerV7:
                         else:
                             msg = self._call_gemini_tool_turn(model, system_prompt, messages, tools)
                         model_used = prov_key
+                        DSHRunnerV7._timeout_strikes[prov_key] = 0
                         break
                     except urlerror.HTTPError as exc:
                         err_body = ""
@@ -512,13 +601,15 @@ class DSHRunnerV7:
                         elif exc.code == 429:
                             cooldown = 120.0 if (kind == "gemini" and "quota" in err_body.lower()) else 55.0
                             DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + cooldown
-                        elif exc.code in (500, 502, 503, 504):
-                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 20.0
-                            time.sleep(1.5)
+                        elif exc.code in (500, 502, 503, 504, 529):
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + (120.0 if exc.code == 529 else 30.0)
+                            time.sleep(1.0)
                     except Exception as exc:
                         last_err = f"{prov_key} {type(exc).__name__}: {exc}"
                         logger.warning("[%s turn %d] %s", session_name, turn_idx, last_err)
-                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + 120.0
+                        strikes = DSHRunnerV7._timeout_strikes.get(prov_key, 0) + 1
+                        DSHRunnerV7._timeout_strikes[prov_key] = strikes
+                        DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + (900.0 if strikes >= 2 else 300.0)
                 if msg is not None:
                     break
 
