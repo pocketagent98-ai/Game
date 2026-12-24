@@ -247,7 +247,7 @@ class DSHRunnerV7:
         tools: list[dict[str, Any]],
         max_tokens: int = 6144,
         timeout_s: float = 25.0,
-        max_stream_s: float = 150.0,
+        max_stream_s: float = 75.0,
     ) -> dict[str, Any]:
         if not self.nvidia_api_key:
             raise RuntimeError("NVIDIA_API_KEY not configured")
@@ -710,8 +710,9 @@ class DSHRunnerV7:
                 else:
                     norm_fn = fn_name.lower().replace("_", "")
                     is_readonly = norm_fn in ("listfiles", "listdir", "ls", "readfile", "viewfile", "inspectglbbounds", "godotmcpinspect")
-                    arg_path = str(args.get("rel_path") or args.get("rel_dir") or args.get("dir") or args.get("path") or ".")
-                    call_sig = (norm_fn, f"{arg_path}:{args.get('start_line', 1)}")
+                    arg_path = str(args.get("rel_path") or args.get("rel_dir") or args.get("dir") or args.get("path") or ".").strip()
+                    norm_arg_path = arg_path.removeprefix("res://").lstrip("./") or "."
+                    call_sig = (norm_fn, f"{norm_arg_path}:{args.get('start_line', 1)}")
                     if is_readonly and require_write and call_sig in seen_readonly_calls:
                         result = {
                             "ok": False,
@@ -726,14 +727,21 @@ class DSHRunnerV7:
                         result = tool_belt.execute_tool(fn_name, args)
 
                 if result.get("ok") and result.get("path") and any(w in fn_name.lower() for w in ("write", "patch", "create", "edit", "save", "update")):
-                    fpath = str(result.get("path", ""))
+                    fpath = str(result.get("path", "")).strip()
+                    norm_fpath = fpath.removeprefix("res://").lstrip("./")
                     if fpath and fpath not in session_log["files_written"]:
                         session_log["files_written"].append(fpath)
+                    if norm_fpath:
+                        seen_readonly_calls = {sig for sig in seen_readonly_calls if not sig[1].startswith(norm_fpath + ":")}
                     turn_wrote_file = True
                 elif result.get("written") and isinstance(result.get("written"), list):
                     for fpath in result.get("written", []):
-                        if fpath and fpath not in session_log["files_written"]:
-                            session_log["files_written"].append(fpath)
+                        fpath_s = str(fpath).strip()
+                        norm_fpath = fpath_s.removeprefix("res://").lstrip("./")
+                        if fpath_s and fpath_s not in session_log["files_written"]:
+                            session_log["files_written"].append(fpath_s)
+                        if norm_fpath:
+                            seen_readonly_calls = {sig for sig in seen_readonly_calls if not sig[1].startswith(norm_fpath + ":")}
                     if result.get("written"):
                         turn_wrote_file = True
 

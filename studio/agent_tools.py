@@ -38,6 +38,11 @@ GODOT_ERROR_PATTERNS = (
     "no main scene defined",
     "Couldn't load project",
     "Project file version",
+    "Parse Error",
+    "Could not parse global class",
+    "Failed loading resource",
+    "Failed to instantiate",
+    "Cannot load source code",
 )
 
 REQUIRED_AUDIT_SCREENSHOTS = (
@@ -290,6 +295,43 @@ class AgentToolBelt:
                         return "REJECTED: class_name MUST appear unindented at the very top of the .gd file (never inside an inner class)."
         return None
 
+    @staticmethod
+    def _extract_godot_errors_with_context(combined: str, limit: int = 24) -> list[str]:
+        """Extract Godot errors while keeping the immediately following `at: res://...:LINE` line."""
+        lines = combined.splitlines()
+        out: list[str] = []
+        i = 0
+        while i < len(lines) and len(out) < limit:
+            ln = lines[i]
+            if any(pat in ln for pat in GODOT_ERROR_PATTERNS):
+                msg = ln.strip()[:220]
+                if i + 1 < len(lines) and lines[i + 1].lstrip().startswith("at:"):
+                    msg = f"{msg} [{lines[i + 1].strip()[:140]}]"
+                    i += 1
+                if msg not in out:
+                    out.append(msg)
+            i += 1
+        return out
+
+    def _quick_gd_check(self, rel_posix: str, timeout_s: int = 12) -> dict[str, Any]:
+        """Run fast `godot --headless --check-only -s res://<file>` for instant file:line syntax feedback."""
+        godot_bin = shutil.which("godot")
+        if not godot_bin or not (self.proj_dir / "project.godot").is_file():
+            return {}
+        try:
+            rc, combined = self._run_with_killpg(
+                [godot_bin, "--headless", "--path", str(self.proj_dir), "--check-only", "-s", f"res://{rel_posix}"],
+                os.environ.copy(),
+                timeout_s,
+            )
+            errs = self._extract_godot_errors_with_context(combined, limit=6)
+            return {
+                "godot_syntax_ok": rc == 0 and len(errs) == 0,
+                "godot_syntax_errors": errs,
+            }
+        except Exception:
+            return {}
+
     def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
         target = self._safe_path(rel_path)
         validation_err = self._validate_godot_file_content(target, content, is_patch_snippet=False)
@@ -297,12 +339,16 @@ class AgentToolBelt:
             return {"ok": False, "error": validation_err}
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        return {
+        rel_posix = target.relative_to(self.proj_dir).as_posix()
+        resp: dict[str, Any] = {
             "ok": True,
-            "path": target.relative_to(self.proj_dir).as_posix(),
+            "path": rel_posix,
             "bytes": len(content.encode("utf-8")),
             "lines": len(content.splitlines()),
         }
+        if target.suffix.lower() == ".gd":
+            resp.update(self._quick_gd_check(rel_posix))
+        return resp
 
     def patch_file(self, rel_path: str, old_text: str, new_text: str) -> dict[str, Any]:
         target = self._safe_path(rel_path)
@@ -319,12 +365,16 @@ class AgentToolBelt:
         if validation_err:
             return {"ok": False, "error": validation_err}
         target.write_text(updated, encoding="utf-8")
-        return {
+        rel_posix = target.relative_to(self.proj_dir).as_posix()
+        resp: dict[str, Any] = {
             "ok": True,
-            "path": target.relative_to(self.proj_dir).as_posix(),
+            "path": rel_posix,
             "bytes": len(updated.encode("utf-8")),
             "lines": len(updated.splitlines()),
         }
+        if target.suffix.lower() == ".gd":
+            resp.update(self._quick_gd_check(rel_posix))
+        return resp
 
     # ── 2. 3D GLB Bounds Inspector ───────────────────────────────────────────
 
@@ -392,11 +442,13 @@ class AgentToolBelt:
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         cmd = [godot_bin, "--headless", "--path", str(self.proj_dir), "--import", "--quit"]
         rc, combined = self._run_with_killpg(cmd, env, timeout_s)
-        errors = [
-            ln.strip()[:220]
-            for ln in combined.splitlines()
-            if any(pat in ln for pat in GODOT_ERROR_PATTERNS)
-        ]
+        errors = self._extract_godot_errors_with_context(combined, limit=20)
+        # Flag any autoload file declared in project.godot that does not exist on disk
+        pg_txt = (self.proj_dir / "project.godot").read_text(encoding="utf-8", errors="replace")
+        for aname, apath in re.findall(r'^([A-Za-z0-9_]+)="\*?(res://[^"]+)"', pg_txt, flags=re.MULTILINE):
+            rel_a = apath[len("res://") :]
+            if not (self.proj_dir / rel_a).is_file():
+                errors.append(f"MISSING_AUTOLOAD_FILE: `{aname}` points to `{apath}` which does not exist — create it now!")
         if rc == -1:
             errors.append(f"Godot --import timed out after {timeout_s}s")
         return {
@@ -438,11 +490,9 @@ class AgentToolBelt:
 
         rc, combined = self._run_with_killpg(cmd, env, timeout_s)
 
-        errors: list[str] = []
+        errors = self._extract_godot_errors_with_context(combined, limit=20)
         telemetry: dict[str, Any] = {}
         for ln in combined.splitlines():
-            if any(pat in ln for pat in GODOT_ERROR_PATTERNS):
-                errors.append(ln.strip()[:220])
             if "SK_TELEMETRY_JSON:" in ln:
                 try:
                     telemetry = json.loads(ln.split("SK_TELEMETRY_JSON:", 1)[1].strip())
@@ -509,11 +559,24 @@ class AgentToolBelt:
 
         rc, combined = self._run_with_killpg(cmd, env, timeout_s)
 
-        errors: list[str] = []
+        errors = self._extract_godot_errors_with_context(combined, limit=20)
+        # Expand cascading "Could not parse global class" lines into exact root-cause file:line syntax errors
+        expanded: list[str] = []
+        seen_check: set[str] = set()
+        for err_ln in errors:
+            m = re.search(r'Could not parse global class "[^"]+" from "res://([^"]+)"', err_ln)
+            if m and m.group(1) not in seen_check:
+                seen_check.add(m.group(1))
+                chk = self._quick_gd_check(m.group(1), timeout_s=10)
+                for root_err in chk.get("godot_syntax_errors") or []:
+                    if root_err not in expanded:
+                        expanded.append(root_err)
+            if err_ln not in expanded:
+                expanded.append(err_ln)
+        errors = expanded[:20]
+
         telemetry: dict[str, Any] = {}
         for ln in combined.splitlines():
-            if any(pat in ln for pat in GODOT_ERROR_PATTERNS):
-                errors.append(ln.strip()[:220])
             if "SK_TELEMETRY_JSON:" in ln:
                 try:
                     telemetry = json.loads(ln.split("SK_TELEMETRY_JSON:", 1)[1].strip())

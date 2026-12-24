@@ -308,32 +308,45 @@ class StudioOrchestratorV7:
                 system_prompt=spec["system_prompt"],
                 task_prompt=task_prompt,
                 tool_belt=tool_belt,
-                max_turns=10,
+                max_turns=14,
                 prefer_nim=True,
                 require_write=True,
             )
-            if not sess.get("files_written"):
-                logger.warning("[Phase B] %s wrote 0 files (status=%s, models=%s) — retrying with write-only directive!", mod_id, sess.get("status"), sess.get("models_used"))
+            missing_targets = [
+                str(t) for t in targets
+                if isinstance(t, str) and t.strip()
+                and not (tool_belt.proj_dir / t.strip().removeprefix("res://").lstrip("/")).is_file()
+            ]
+            if not sess.get("files_written") or missing_targets:
+                logger.warning(
+                    "[Phase B] %s incomplete (written=%d, missing=%s) — running focused completion pass!",
+                    mod_id,
+                    len(sess.get("files_written") or []),
+                    missing_targets[:8],
+                )
+                todo_list = missing_targets if missing_targets else list(targets)
                 retry_prompt = (
-                    f"PREVIOUS ATTEMPT WROTE 0 FILES for `{mod_id}` ({mod_name}).\n"
-                    f"You MUST immediately write the target files one or two at a time using `write_file` (preferred to avoid JSON truncation):\n"
-                    f"{json.dumps(targets)}\n\n"
+                    f"COMPLETION PASS for `{mod_id}` ({mod_name}).\n"
+                    f"The following target files are STILL MISSING on disk — write them NOW using `write_file` (1–2 files per turn, do NOT read `data/` again!):\n"
+                    f"{json.dumps(todo_list)}\n\n"
                     f"Assets (grouped):\n{assets_tree}\n\n"
                     f"Requirements:\n- " + "\n- ".join(str(r) for r in reqs) + "\n\n"
-                    "Start your VERY FIRST turn by calling `write_file` on the first target file. Do NOT call `list_files` first."
+                    "Start Turn 1 by calling `write_file` on the first missing file. Keep scripts concise, strictly typed Godot 4.8 GDScript 2.0 (include `MultiMeshInstance3D` for repeated environment props in the world/track generator!)."
                 )
                 retry_sess = self.dsh.run_agent_session(
-                    session_name=f"phase_b_{mod_id}_retry",
+                    session_name=f"phase_b_{mod_id}_complete",
                     specialist_label=",".join(spec["ccgs_files"]),
                     system_prompt=spec["system_prompt"],
                     task_prompt=retry_prompt,
                     tool_belt=tool_belt,
-                    max_turns=10,
+                    max_turns=12,
                     prefer_nim=True,
                     require_write=True,
-                    skip_models=list(sess.get("models_used") or []),
+                    skip_models=list(sess.get("models_used") or []) if not sess.get("files_written") else None,
                 )
-                sess = retry_sess
+                for fp in retry_sess.get("files_written") or []:
+                    if fp not in sess.setdefault("files_written", []):
+                        sess["files_written"].append(fp)
             module_results.append({
                 "module_id": mod_id,
                 "specialist_key": spec_key,
@@ -712,9 +725,46 @@ class StudioOrchestratorV7:
                     "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
                 }]
 
+            # Check generic studio contract items so Stage 3 anti-cheat never fails after Phase C
+            req_autoloads = (
+                "save_manager.gd",
+                "locale_manager.gd",
+                "audio_manager.gd",
+                "economy_manager.gd",
+                "graphics_manager.gd",
+            )
+            gd_names = {Path(f).name for f in code_files if f.endswith(".gd")}
+            missing_autoloads = [fn for fn in req_autoloads if fn not in gd_names]
+            has_multimesh = any(
+                "MultiMeshInstance3D" in (tool_belt.proj_dir / f).read_text(encoding="utf-8", errors="replace")
+                for f in code_files
+                if f.endswith(".gd") and (tool_belt.proj_dir / f).is_file()
+            )
+            contract_tickets: list[dict[str, Any]] = []
+            if missing_autoloads:
+                contract_tickets.append({
+                    "id": f"R{rnd}_MISSING_AUTOLOADS",
+                    "severity": "critical",
+                    "screen": "all",
+                    "responsible_specialist": "system_architect",
+                    "target_file": "project.godot",
+                    "issue": f"Missing required autoload script file(s): {missing_autoloads}",
+                    "fix_instruction": f"Create each missing script under scripts/autoloads/ ({missing_autoloads}) and register them cleanly once in project.godot [autoload].",
+                })
+            if not has_multimesh:
+                contract_tickets.append({
+                    "id": f"R{rnd}_MISSING_MULTIMESH",
+                    "severity": "major",
+                    "screen": "03_race_gameplay.png",
+                    "responsible_specialist": "tech_vfx_artist",
+                    "target_file": next((f for f in code_files if "track" in f.lower() or "world" in f.lower() or "biome" in f.lower()), code_files[0] if code_files else "scripts/main_controller.gd"),
+                    "issue": "MultiMeshInstance3D is not used yet in any .gd script (required by Mobile 60 FPS Lock).",
+                    "fix_instruction": "Instantiate MultiMeshInstance3D for repeated environment scenery props along the world/track.",
+                })
+
             by_spec: dict[str, list[dict[str, Any]]] = {}
-            if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
-                by_spec["system_architect"] = list(tickets)
+            if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads:
+                by_spec["system_architect"] = list(tickets) + contract_tickets
                 if last_audit.get("errors"):
                     by_spec["system_architect"].append({
                         "id": f"R{rnd}_GODOT_ERRORS",
@@ -722,11 +772,11 @@ class StudioOrchestratorV7:
                         "screen": "all",
                         "responsible_specialist": "system_architect",
                         "target_file": next((f for f in code_files if "audit" in f.lower()), code_files[0] if code_files else "project.godot"),
-                        "issue": "Godot runtime/parse or duplicate screenshot errors: " + "; ".join(last_audit.get("errors", [])[:5]),
-                        "fix_instruction": "Fix every GDScript parse/runtime error first, then ensure all 4 distinct 3D+UI states render (>= 12 process_frame ticks per state) before saving each PNG.",
+                        "issue": "Godot runtime/parse or duplicate screenshot errors: " + "; ".join(last_audit.get("errors", [])[:6]),
+                        "fix_instruction": "Fix every GDScript parse/runtime error at the EXACT file:line reported first, then ensure all 4 distinct 3D+UI states render (>= 12 process_frame ticks per state) before saving each PNG.",
                     })
             else:
-                for tk in tickets:
+                for tk in tickets + contract_tickets:
                     skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
                     by_spec.setdefault(skey, []).append(tk)
 
@@ -737,19 +787,20 @@ class StudioOrchestratorV7:
                     genre,
                 )
                 proj_info = tool_belt.godot_mcp_inspect("project_info")
-                if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors"):
+                if score < 5.0 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads:
                     fix_instructions = (
                         "INSTRUCTIONS (CRITICAL RECOVERY — EDIT FILES IMMEDIATELY, DO NOT LOOP list_files):\n"
                         "1. DO NOT call `list_files` on `assets/` — the full grouped asset tree and `code_files` are ALREADY listed above.\n"
-                        "2. Call `read_file` ONLY on the 1–3 exact existing files you are about to modify (`run/main_scene` script, `AuditRunner`, etc.).\n"
-                        "3. Immediately apply fixes via `patch_file` or `write_file` (do NOT send >3 files in one `write_files_batch`). Wire real 3D lighting (`WorldEnvironment` + `ProceduralSkyMaterial` + `DirectionalLight3D`), active `Camera3D` aimed directly at real `.glb` models from `res://assets/models/`, PBR textured ground/environment, `MultiMeshInstance3D`, and full styled UI HUD for ALL 4 states (especially ensure State 2 Upgrade/Shop has visible 3D hero on left 60% + styled panel on right 40%, NEVER an empty solid color!).\n"
-                        "4. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`) and ZERO runtime `queue_free()`. Call `run_godot_smoke` after editing to verify 0 errors."
+                        "2. Call `read_file` ONLY on the 1–3 exact existing files you are about to modify (check the EXACT `file:line` in `Godot runtime/parse errors`!).\n"
+                        "3. Immediately apply fixes via `patch_file` or `write_file`. Every `.gd` write/patch automatically returns `godot_syntax_ok` and `godot_syntax_errors` with exact `res://...:LINE` — if `godot_syntax_ok` is `false`, FIX that exact line immediately on your next turn!\n"
+                        "4. Wire real 3D lighting (`WorldEnvironment` + `ProceduralSkyMaterial` + `DirectionalLight3D`), active `Camera3D` aimed directly at real `.glb` models from `res://assets/models/`, PBR textured ground/environment, `MultiMeshInstance3D`, all 5 required autoloads, and full styled UI HUD for ALL 4 states (especially ensure State 2 Upgrade/Shop has visible 3D hero on left 60% + styled panel on right 40%, NEVER an empty solid color!).\n"
+                        "5. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`) and ZERO runtime `queue_free()`. Call `run_godot_smoke` after editing to verify 0 errors."
                     )
                 else:
                     fix_instructions = (
                         "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS — EDIT FILES IMMEDIATELY):\n"
                         "1. DO NOT call `list_files` on `assets/` — read only the exact `target_file` scripts listed in your tickets.\n"
-                        "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_file`:\n"
+                        "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_file` (watch `godot_syntax_ok`/`godot_syntax_errors` in the tool response!):\n"
                         "   - For Upgrade/Shop overlap: enforce a clean split layout (left 60% open 3D hero viewport, right 40% styled panel with zero overlap over the 3D model).\n"
                         "   - For Victory/Result screen: add a full-screen dark translucent backdrop behind a centered high-contrast styled result card (title, rewards, stats, buttons), add celebratory particles (alpha billboard), and pull the camera back slightly so the 3D hero is cleanly framed without clipping edges.\n"
                         "   - Preserve all 4 distinct states and working 3D rendering.\n"
