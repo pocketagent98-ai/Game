@@ -37,7 +37,7 @@ from studio.skills_router import SkillsRouterV6
 logger = logging.getLogger("studio.orchestrator")
 
 VISUAL_QA_TARGET_SCORE = 8.5
-MAX_VISUAL_HEAL_ROUNDS = 7
+MAX_VISUAL_HEAL_ROUNDS = 10
 MAX_SMOKE_HEAL_ROUNDS = 2
 
 # Non-negotiable runtime contract between any generated Godot 4.8 game and the CI test harness
@@ -65,10 +65,12 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
      * NEVER define a method named `tr()` (overrides native `Object.tr()` and fails to parse); use `translate_key()` or `t()`.
      * NEVER call `RenderingServer.viewport_set_shadow_atlas_size()` or non-existent `RenderingServer.environment_use_sky_fog`; configure shadow atlas via `get_viewport().positional_shadow_atlas_size` and sky/fog directly on `WorldEnvironment.environment`.
      * `Viewport`/`Window` has NO `get_environment()` or `.environment` property — look up the `WorldEnvironment` node (`get_tree().current_scene.find_child("WorldEnvironment", true, false)`) and update `.environment` on it.
+     * `Label`/`Button` has NO `.font` property and `FontFile` has NO `.size` property — use `add_theme_font_override("font", ...)` and `add_theme_font_size_override("font_size", px)`.
      * Use `get_viewport().get_texture().get_image()` (NEVER Godot 3 `.get_data()`).
      * `AudioStreamPlayer` has NO `.loop` property — set loop on the stream (`stream.loop = true` for `AudioStreamOggVorbis` / `loop_mode` for `AudioStreamWAV`).
-     * `.glb`/`.gltf` AS `PackedScene` (NEVER `type="Mesh"`!): Imported `.glb`/`.gltf` files are `PackedScene` resources, NEVER `Mesh`/`ArrayMesh`! Attach them via `type="PackedScene"` + `instance=ExtResource(...)` on a `Node3D`, OR `load("res://...glb").instantiate()` + `add_child()` in GDScript (NEVER `MeshInstance3D.mesh = glb`, which renders invisible!).
+     * `.glb`/`.gltf` AS `PackedScene` (NEVER `type="Mesh"`!): Imported `.glb`/`.gltf` files are `PackedScene` resources, NEVER `Mesh`/`ArrayMesh`! Attach them via `type="PackedScene"` + `instance=ExtResource(...)` on a `Node3D`, OR `load("res://...glb").instantiate()` + `add_child()` in GDScript (NEVER `MeshInstance3D.mesh = glb`, which renders invisible!). Always instance at least ONE real hero `.glb` + PBR ground/environment right inside `scenes/main.tscn` (or `main_controller.gd _ready()`).
      * Godot 4.8 `Camera3D` looks along **`-Z`**! NEVER place `Camera3D` at negative Z (e.g. `z = -6.0`) with identity `Basis()` — it faces AWAY from the hero at `(0,0,0)`! Always place it at positive `+Z` (e.g. `Vector3(0, 2.2, 6.5)`) AND call `camera_3d.look_at(hero_pos, Vector3.UP)` after adding to the tree (and update camera framing distinctly for Home, Upgrade, Gameplay, and Result states!).
+     * `MainController` MUST define `func set_screen_state(state_name: String) -> void:` accepting `"home"`, `"upgrade"`, `"gameplay"`, `"victory"` (case-insensitive) so `AuditRunner` switches BOTH 3D camera framing and UI overlay cleanly!
      * `Node.find_child("MainController", true, false)` does NOT return the root node itself! In `AuditRunner`, check `if scene.name == "MainController" or scene.has_method("set_screen_state"): return scene` FIRST before calling `find_child()` or checking BOTH `"MainController"` and `"main_controller"` groups.
      * `Control` Anchor/Offset Lock: On `FULL_RECT` (`anchors_preset = 15`), ALL 4 offsets MUST stay `0.0` (NEVER put negative offsets on `FULL_RECT`!). Only when calling `set_anchors_preset(Control.PRESET_BOTTOM_WIDE)` set a negative `offset_top` AND `offset_bottom`, and only on `PRESET_RIGHT_WIDE`/`PRESET_TOP_RIGHT` set a negative `offset_left` (or use `set_anchors_and_offsets_preset()`).
      * 3D Visual Craft & PBR Material Lock (ALL genres): NEVER overwrite every mesh inside an imported `.glb` with one flat solid monochrome color — preserve embedded PBR textures (glass, tires, lights, chrome, details). NEVER spawn extra floating wheel/part `.glb` meshes at guessed offsets when the hero `.glb` is already complete! Use `inspect_glb_bounds` or keep the clean complete hero silhouette. Ground/world planes MUST use rich tiled PBR textures from `res://assets/textures/` (`uv1_scale` tiled, dark/rich albedo `<= 0.25` — NEVER blown-out glaring white `mean_luma > 180`!). Use balanced lighting (`ambient_light_energy = 0.5–0.75`, `DirectionalLight3D.light_energy = 0.9–1.2`, rich dusk/twilight/neon or crisp sky gradient, `tonemap_mode = Environment.TONE_MAPPER_ACES` or `FILMIC`). Frame heroes with a low dynamic 3/4 or chase camera angle showing both the hero AND rich horizon/track/props (NEVER a steep top-down view of a blank floor!).
@@ -879,7 +881,7 @@ class StudioOrchestratorV7:
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
                     + fix_instructions
                 )
-                use_nim_primary = not (score < 2.5 and rnd in (3, 5))
+                use_nim_primary = not (score < 5.0 and rnd in (3, 6, 9))
                 fix_sess = self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
                     specialist_label=",".join(spec["ccgs_files"]),

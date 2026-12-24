@@ -381,6 +381,10 @@ class AgentToolBelt:
             return "REJECTED: Viewport/Window has NO get_environment() or .environment property in Godot 4.8. Locate the WorldEnvironment node via find_child(\"WorldEnvironment\", true, false) and update its .environment property."
         if re.search(r"\.shadow_atlas_size\s*=", code_kw):
             return "REJECTED: Viewport/Window has NO `shadow_atlas_size` property in Godot 4.8 — use `positional_shadow_atlas_size` instead!"
+        if re.search(r"\b[a-z0-9_]*(?:lbl|label|title|btn|button)[a-z0-9_]*\s*\.\s*font\s*=(?!=)", code_kw, flags=re.IGNORECASE):
+            return 'REJECTED: Label/Button/Control has NO `.font` property in Godot 4.8 — use `add_theme_font_override("font", font_obj)` (or `LabelSettings.font`)!'
+        if re.search(r"\b[a-z0-9_]*font[a-z0-9_]*\s*\.\s*size\s*=(?!=)", code_kw, flags=re.IGNORECASE):
+            return 'REJECTED: FontFile has NO `.size` property in Godot 4.8 — use `add_theme_font_size_override("font_size", px)` on the Control!'
         if re.search(r"get_texture\s*\(\s*\)\s*\.\s*get_data\s*\(", code_kw):
             return "REJECTED: ViewportTexture.get_data() is Godot 3 syntax. In Godot 4.8 use get_texture().get_image()."
         if re.search(r"\bfunc\s+tr\s*\(", code_only):
@@ -470,12 +474,34 @@ class AgentToolBelt:
         if not target.is_file():
             return {"ok": False, "error": f"File not found for patch: {rel_path}"}
         current = target.read_text(encoding="utf-8")
-        if old_text not in current:
-            return {
-                "ok": False,
-                "error": f"old_text not found in {rel_path}; call read_file first to get exact lines.",
-            }
-        updated = current.replace(old_text, new_text, 1)
+        if old_text in current:
+            updated = current.replace(old_text, new_text, 1)
+        else:
+            # Unique whitespace-normalized line-block fallback (handles tabs vs spaces drift safely)
+            cur_lines = current.splitlines(keepends=True)
+            old_lines = [ln.strip() for ln in old_text.splitlines()]
+            while old_lines and old_lines[0] == "":
+                old_lines.pop(0)
+            while old_lines and old_lines[-1] == "":
+                old_lines.pop()
+            matches: list[int] = []
+            if old_lines:
+                k = len(old_lines)
+                for idx in range(len(cur_lines) - k + 1):
+                    if [cur_lines[idx + j].strip() for j in range(k)] == old_lines:
+                        matches.append(idx)
+            if len(matches) == 1:
+                m_idx = matches[0]
+                replacement = new_text if (new_text.endswith("\n") or not cur_lines[m_idx + len(old_lines) - 1].endswith("\n")) else (new_text + "\n")
+                updated = "".join(cur_lines[:m_idx]) + replacement + "".join(cur_lines[m_idx + len(old_lines):])
+            else:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"old_text not found in {rel_path}; STOP guessing — call read_file on the exact lines "
+                        "or use write_file with the complete corrected file."
+                    ),
+                }
         validation_err = self._validate_godot_file_content(target, updated, is_patch_snippet=False, proj_dir=self.proj_dir)
         if validation_err:
             return {"ok": False, "error": validation_err}
@@ -839,6 +865,19 @@ class AgentToolBelt:
                     warnings.append(
                         'AUDIT_RUNNER_NOT_IN_AUTOLOAD: `scripts/autoloads/audit_runner.gd` exists but is NOT registered inside `[autoload]` of `project.godot`! Add `AuditRunner="*res://scripts/autoloads/audit_runner.gd"` strictly under `[autoload]` (NEVER `[export_presets]`).'
                     )
+                ar_txt = (self.proj_dir / "scripts/autoloads/audit_runner.gd").read_text(encoding="utf-8", errors="replace")
+                mc_fp = self.proj_dir / "scripts/main_controller.gd"
+                if mc_fp.is_file() and "set_screen_state" in ar_txt:
+                    mc_txt = mc_fp.read_text(encoding="utf-8", errors="replace")
+                    if "func set_screen_state" not in mc_txt:
+                        warnings.append(
+                            'STATE_METHOD_MISMATCH: `scripts/autoloads/audit_runner.gd` calls `set_screen_state(...)` but `scripts/main_controller.gd` does NOT define `func set_screen_state(state_name)`! Add it to switch BOTH 3D camera framing and UI overlay for "home", "upgrade", "gameplay", "victory".'
+                        )
+            # Check main scene + attached scripts actually load at least one .glb/.gltf 3D model
+            if not re.search(r"\.(?:glb|gltf)\b", combined_main, flags=re.IGNORECASE):
+                warnings.append(
+                    f"NO_3D_MODELS_IN_MAIN_SCENE: `{main_rel}` and its attached scripts reference ZERO `.glb`/`.gltf` 3D models — viewport will only show empty sky! Instance a real hero `.glb` as `PackedScene` (in node header) plus PBR ground/environment."
+                )
             missing_hooks = [
                 hk for hk in ("SK_SCREENSHOT_AUDIT", "SK_SCREENSHOT_DIR", "SK_SMOKE_TEST", "SK_WALKTHROUGH", "01_home_showroom.png", "04_finish_celebration.png")
                 if hk not in all_gd_txt
