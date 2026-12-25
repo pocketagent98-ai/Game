@@ -1032,6 +1032,45 @@ class AgentToolBelt:
                     warnings.append(
                         f"DARK_SKY_COLOR: `{main_rel}` ProceduralSkyMaterial sky_top_color is too dark ({m_top.group(1)},{m_top.group(2)},{m_top.group(3)}) — brighten to vibrant twilight/daylight (e.g. sky_top_color (0.22,0.42,0.78), sky_horizon_color (0.85,0.58,0.42)) and bump DirectionalLight3D energy to 1.4."
                     )
+
+            # Detect generic GLB/world/UI traps discovered across autonomous runs
+            for gdf in scripts_dir.rglob("*.gd"):
+                grel = gdf.relative_to(self.proj_dir).as_posix()
+                gtxt = gdf.read_text(encoding="utf-8", errors="replace")
+                if re.search(r'get_node_or_null\(\s*"MeshInstance3D"\s*\)', gtxt):
+                    warnings.append(
+                        f'GLB_DIRECT_MESH_LOOKUP: `{grel}` calls `get_node_or_null("MeshInstance3D")` which returns null on almost every imported `.glb`! Use `node.find_children("*", "MeshInstance3D", true, false)` or directly `add_child(packed_scene.instantiate())` for full multi-material props.'
+                    )
+                if "scripts/world/" in grel and re.search(r"var\s+z\s*(?::\s*float)?\s*=\s*t\s*\*\s*(?:track_length|level_length|length|distance)", gtxt):
+                    warnings.append(
+                        f"PROPS_BEHIND_CAMERA_POS_Z: `{grel}` spawns world/track props along positive `+Z` (`z = t * length`), which is BEHIND a Godot `Camera3D` looking down `-Z`! Negate Z (`z = -8.0 - t * length`) so props, road, and finish arch appear IN FRONT of the camera."
+                    )
+                if "scripts/world/" in grel and re.search(r"prop_[a-z_]*rock\.glb", gtxt) and "ground" in gtxt.lower() and "PlaneMesh" not in gtxt:
+                    warnings.append(
+                        f"PROP_USED_AS_GROUND: `{grel}` stretches a rock/prop `.glb` as the ground plane! Build the ground/road using a real `PlaneMesh` (e.g. `size = Vector2(28, 1200)`) with `StandardMaterial3D` (`albedo_color = Color.WHITE`, real `albedo_texture`/`normal_texture`/`roughness_texture` from `res://assets/textures/`, and proportional `uv1_scale = Vector3(size.x / 10.0, size.y / 10.0, 1.0)`)."
+                    )
+                if "PRESET_RIGHT_WIDE" in gtxt:
+                    glines = gtxt.splitlines()
+                    for idx_ln, ln_txt in enumerate(glines):
+                        if "PRESET_RIGHT_WIDE" in ln_txt:
+                            blk = "\n".join(glines[idx_ln : idx_ln + 6])
+                            if "offset_left" not in blk and "grow_horizontal" not in blk:
+                                warnings.append(
+                                    f"OFFSCREEN_RIGHT_PANEL: `{grel}:{idx_ln + 1}` uses `PRESET_RIGHT_WIDE` with `custom_minimum_size.x` but no negative `offset_left` or `GROW_DIRECTION_BEGIN` — the panel expands OFF-SCREEN past x=1280! Set `panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN` AND `panel.offset_left = -460` (and `offset_right = -24`)."
+                                )
+                                break
+            if sb_fp.is_file():
+                sb_txt = sb_fp.read_text(encoding="utf-8", errors="replace")
+                if "StyleBoxFlat" not in sb_txt or len(sb_txt.splitlines()) < 90:
+                    warnings.append(
+                        "MINIMAL_UI_STUB: `scripts/ui/screen_builder.gd` is bare/unstyled (missing `StyleBoxFlat` cards or < 90 lines). Build polished dark-glass translucent `StyleBoxFlat` panels & buttons (`Color(0.05,0.08,0.14,0.85)`, rounded corners, accent border, bright white text) for ALL 4 states: Home (title + Play/Garage/Settings), Upgrade (right-side 40% panel with stat bars & Upgrade button), Gameplay HUD (speed/score/nitro corners), and Victory (centered card + earned rewards + buttons + alpha-billboard particles)."
+                    )
+            if mc_fp2.is_file():
+                mc_txt_chk = mc_fp2.read_text(encoding="utf-8", errors="replace")
+                if re.search(r"\b(?:hide_track|hide_world|hide_environment)\s*\(|\b(?:track|world|ground|env)[a-z0-9_]*\s*\.\s*visible\s*=\s*false", mc_txt_chk, flags=re.IGNORECASE):
+                    warnings.append(
+                        "WORLD_HIDDEN_IN_MENUS: `scripts/main_controller.gd` hides the world/track/ground (`hide_track()` / `.visible = false`), causing the hero to float in an empty sky void on Home/Upgrade/Victory! Keep the lit PBR ground/road and flanking environment props VISIBLE (`visible = true`) across ALL 4 states (or show a real textured showroom platform on Home/Upgrade)."
+                    )
         return warnings
 
     @staticmethod
@@ -1170,7 +1209,7 @@ class AgentToolBelt:
             avg_luma = sum(valid_lumas) / len(valid_lumas)
             min_luma = min(valid_lumas)
             max_luma = max(valid_lumas)
-            if min_luma < 28.0 or avg_luma < 35.0:
+            if min_luma < 18.0 or avg_luma < 35.0:
                 scene_warnings.append(
                     f"TOO_DARK_EXPOSURE: Rendered screenshots are severely underexposed (avg_luma={avg_luma:.1f}, min_luma={min_luma:.1f}, target=50–155)! Set `albedo_color = Color.WHITE` on materials using `albedo_texture`, brighten ProceduralSkyMaterial (`sky_top_color`, warm `sky_horizon_color`), set `ambient_light_energy = 0.85–1.15`, and `DirectionalLight3D.light_energy = 1.3–1.8`."
                 )
@@ -1178,6 +1217,21 @@ class AgentToolBelt:
                 scene_warnings.append(
                     f"OVEREXPOSED_BRIGHT_FRAME: Rendered screenshots are washed out / glaring bright (max_luma={max_luma:.1f}, target=50–155)! Lower DirectionalLight3D energy, ambient_light_energy, or use a darker textured ground material with ACES tonemapping."
                 )
+        gp_ss = self.screenshots_dir / "03_race_gameplay.png"
+        if gp_ss.is_file():
+            try:
+                from PIL import Image, ImageStat
+                with Image.open(gp_ss) as img:
+                    g = img.convert("L").resize((160, 90))
+                    # Sample road/ground band in front of camera (avoiding bottom foreground bevel & top sky)
+                    band = g.crop((24, 52, 136, 76))
+                    band_luma = float(ImageStat.Stat(band).mean[0])
+                if band_luma > 195.0:
+                    scene_warnings.append(
+                        f"OVEREXPOSED_GROUND_GLARE: Gameplay ground/road band is blown-out white (band_luma={band_luma:.1f} > 195)! Use a darker matte PBR ground texture from `res://assets/textures/` with `roughness = 0.92`, `metallic_specular = 0.1`, `DirectionalLight3D.light_energy = 1.0–1.15`, `ambient_light_energy = 0.55–0.7`, and place dense flanking environment props along `-Z`!"
+                    )
+            except Exception:
+                pass
 
         all_distinct = (len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)) and (not near_identical)
         if missing_count > 0:

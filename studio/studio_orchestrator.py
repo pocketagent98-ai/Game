@@ -829,6 +829,8 @@ class StudioOrchestratorV7:
                 "UNMATCHED_LOCALE_KEYS",
                 "COLLAPSED_UI_CONTROL",
                 "FULL_RECT_NEGATIVE_OFFSET",
+                "OFFSCREEN_RIGHT_PANEL",
+                "MINIMAL_UI_STUB",
             )
             world_warn_prefixes = (
                 "UNATTACHED_WORLD_GENERATOR",
@@ -837,10 +839,15 @@ class StudioOrchestratorV7:
                 "DARK_TEXTURE_MULTIPLY",
                 "TOO_DARK_EXPOSURE",
                 "OVEREXPOSED_BRIGHT_FRAME",
+                "OVEREXPOSED_GROUND_GLARE",
                 "UV_STRETCH_ON_LARGE_PLANE",
                 "DARK_SKY_COLOR",
                 "UNRESOLVED_UNIQUE_NODE_NAME",
                 "ORPHANED_NODES_LEAK",
+                "GLB_DIRECT_MESH_LOOKUP",
+                "PROPS_BEHIND_CAMERA_POS_Z",
+                "PROP_USED_AS_GROUND",
+                "WORLD_HIDDEN_IN_MENUS",
             )
             hard_arch_warnings: list[str] = []
             domain_tickets: list[dict[str, Any]] = []
@@ -939,7 +946,12 @@ class StudioOrchestratorV7:
             else:
                 for tk in domain_tickets + tickets:
                     skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
-                    if skey not in ("ui_ux_audio", "tech_vfx_artist", "gameplay_engineer", "system_architect"):
+                    tf_low = str(tk.get("target_file") or "").lower()
+                    if "scripts/world/" in tf_low or "track_generator" in tf_low or "biome" in tf_low:
+                        skey = "tech_vfx_artist"
+                    elif "scripts/ui/" in tf_low or "screen_builder" in tf_low or "locale_manager" in tf_low:
+                        skey = "ui_ux_audio"
+                    elif skey not in ("ui_ux_audio", "tech_vfx_artist", "gameplay_engineer", "system_architect"):
                         skey = "tech_vfx_artist"
                     by_spec.setdefault(skey, []).append(tk)
                 # Run at most 2 highest-priority domains per round to stay surgical & avoid cross-file clobbering
@@ -985,8 +997,8 @@ class StudioOrchestratorV7:
                         "1. DO NOT call `list_files` on `assets/` — EVERY real `.glb` and `res://assets/textures/` file is listed ABOVE with zero truncation! NEVER invent filenames.\n"
                         "2. Read ONLY the 1–3 exact files you will modify (max 5 read calls per turn), then immediately edit via `patch_file` or `write_file` (watch `godot_syntax_ok`/`godot_syntax_errors`!).\n"
                         "3. Apply real AAA craft for your domain:\n"
-                        "   - `ui_ux_audio`: Keep `ScreenBuilder`/UI root INSIDE `CanvasLayer` with `anchors_preset = 15`, `anchor_right = 1.0`, `anchor_bottom = 1.0` (NEVER a 0x0 `Control` under `Node3D` — collapses every screen to top-left `(0,0)`!). NEVER set dark `.modulate` on a parent `Control`/`Panel` (turns child text invisible black!). Keep `modulate = Color.WHITE` and use `StyleBoxFlat` `bg_color = Color(0.05,0.08,0.14,0.84)` with rounded corners & accent border + bright text `Color(0.96,0.97,1.0)`! NEVER assign `.anchors_preset = ...` at runtime — AND ALWAYS call `parent.add_child(node)` FIRST **before** calling `node.set_anchors_and_offsets_preset(...)` (and never call `add_child()` twice on the same node!). Guard `build_all_screens()` with `if _built: return; _built = true` (hide old nodes with `visible = false`, NEVER `queue_free()`!) and hide ALL inactive panels on every state switch! Match EVERY `LocaleManager.t(\"KEY\")` call to real human-readable English & Hindi strings in `locale_manager.gd`! Home: title banner TOP, buttons BOTTOM, open center hero! Upgrade/Shop: left 60% open hero viewport, right 40% high-contrast styled panel with stat bars & prices! Gameplay HUD: compact dark-glass corner clusters (speed/score TOP-LEFT, nitro/controls BOTTOM-RIGHT) leaving center clear! Victory/Result: dark translucent dimmer + centered (`CenterContainer`) result card + earned rewards!\n"
-                        "   - `tech_vfx_artist`: NEVER leave `%UniqueName` null lookups or pitch-black/empty voids! Build/attach textured PBR ground/road (`PlaneMesh` with proportional `uv1_scale = Vector3(size.x / 10.0, size.y / 10.0, 1.0)` so textures NEVER stretch into grainy noise! + REAL `albedo`/`normal`/`roughness` maps from `res://assets/textures/` listed above, KEEP `albedo_color = Color.WHITE` whenever `albedo_texture` is set!, at `y = 0.0` directly under hero!). Load & place REAL environment `.glb` props (barriers, arches, lamps, trees, billboards) IN FRONT of camera (`z < 0`) flanking the path — attach any temporary `.instantiate()` template node under a hidden child node (`visible = false`) so zero ObjectDB/RID leaks occur! Use vibrant dusk/golden-hour/daylight lighting (`sky_top_color` e.g. `(0.22,0.42,0.78)`, warm bright `sky_horizon_color` `(0.85,0.58,0.42)`, `ambient_light_energy = 0.85–1.15`, `DirectionalLight3D` energy `1.3–1.8`, `TONE_MAPPER_ACES`) so rendered `mean_luma` is `55–155`, alpha-billboard celebratory `CPUParticles3D` for Victory, and preserve embedded hero `.glb` PBR materials (never flat-tint or add floating detached wheels!). Hide old nodes with `visible = false` instead of `queue_free()`!\n"
+                        "   - `ui_ux_audio`: Keep `ScreenBuilder`/UI root INSIDE `CanvasLayer` with `anchors_preset = 15`, `anchor_right = 1.0`, `anchor_bottom = 1.0` (NEVER a 0x0 `Control` under `Node3D` — collapses every screen to top-left `(0,0)`!). NEVER set dark `.modulate` on a parent `Control`/`Panel` (turns child text invisible black!). Keep `modulate = Color.WHITE` and use `StyleBoxFlat` `bg_color = Color(0.05,0.08,0.14,0.84)` with rounded corners & accent border + bright text `Color(0.96,0.97,1.0)`! NEVER assign `.anchors_preset = ...` at runtime — AND ALWAYS call `parent.add_child(node)` FIRST **before** calling `node.set_anchors_and_offsets_preset(...)` (and on `PRESET_RIGHT_WIDE` ALWAYS set `grow_horizontal = Control.GROW_DIRECTION_BEGIN`, `offset_left = -460`, `offset_right = -24` so it stays ON-SCREEN!). Guard `build_all_screens()` with `if _built: return; _built = true` (hide old nodes with `visible = false`, NEVER `queue_free()`!) and hide ALL inactive panels on every state switch! Match EVERY `LocaleManager.t(\"KEY\")` call to real human-readable English & Hindi strings in `locale_manager.gd`! Home: title banner TOP, Play/Garage/Settings styled buttons BOTTOM, open center hero! Upgrade/Shop: left 60% open hero viewport, right 40% high-contrast styled panel with stat bars & Upgrade button! Gameplay HUD: compact dark-glass corner clusters (speed/score TOP-LEFT, nitro/controls BOTTOM-RIGHT) leaving center clear! Victory/Result: dark translucent dimmer + centered (`CenterContainer`) styled result card + earned rewards + buttons!\n"
+                        "   - `tech_vfx_artist`: KEEP ground/road & flanking props VISIBLE (`visible = true`) across ALL 4 states (NEVER call `hide_track()` in Home/Upgrade/Victory!). NEVER leave `%UniqueName` null lookups, pitch-black voids, or stretch a rock `.glb` as ground! Build/attach a REAL matte textured PBR ground/road (`PlaneMesh` e.g. `size = Vector2(28, 1200)` with proportional `uv1_scale = Vector3(size.x / 10.0, size.y / 10.0, 1.0)` + REAL `albedo`/`normal`/`roughness` maps from `res://assets/textures/` listed above, `albedo_color = Color.WHITE`, `roughness = 0.9`, `metallic_specular = 0.2` so roads NEVER glare bright white!, at `y = 0.0` directly under hero!). Spawn DENSE flanking `.glb` props (barriers, arches, lamps, trees, billboards) every `12–18m` on BOTH sides (`x = ±10..16m`) along **NEGATIVE `-Z`** (`z = -8.0 - i * spacing`, NEVER positive `+Z` behind the camera!). NEVER use `preview.get_node_or_null(\"MeshInstance3D\")` — use `find_children(\"*\", \"MeshInstance3D\", true, false)` or directly `add_child(scene.instantiate())` for crisp multi-material props! Attach any temporary template node under a hidden child (`visible = false`) so zero ObjectDB/RID leaks occur (NEVER `queue_free()`!). Use balanced golden-hour/dusk lighting (`sky_top_color` `(0.22,0.42,0.78)`, `sky_horizon_color` `(0.85,0.58,0.42)`, `ambient_light_energy = 0.65–0.85`, `DirectionalLight3D` energy `1.1–1.35`, `TONE_MAPPER_ACES`), alpha-billboard celebratory `CPUParticles3D` for Victory, and preserve embedded hero `.glb` PBR materials.\n"
                         "   - `gameplay_engineer`: Frame `Camera3D` cleanly via `look_at(hero_pos, Vector3.UP)` at low dynamic 3/4 / chase height (`y = 2.0–3.2`, distance `6.0–8.5`, positive `+Z` — NEVER steep top-down or clipping hero at screen top edge!) with 4 VISUALLY DISTINCT camera framings for Home, Upgrade/Shop (shifted so hero sits in left 60%!), Gameplay chase, and Victory celebration!\n"
                         "4. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` after editing to verify 0 errors."
                     )
