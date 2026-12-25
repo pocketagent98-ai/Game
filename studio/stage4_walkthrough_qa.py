@@ -423,45 +423,50 @@ def _judge_video_audio_native_gemini(
         logger.info("[Stage4 Gemini Files API] File ACTIVE: %s", file_name)
 
         last_err = ""
-        for model in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
-            try:
-                url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
-                payload = {
-                    "contents": [
-                        {
-                            "role": "user",
-                            "parts": [
-                                {"file_data": {"mime_type": "video/mp4", "file_uri": file_uri}},
-                                {"text": prompt},
-                            ],
-                        }
-                    ],
-                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1200},
-                }
-                req = urlrequest.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urlrequest.urlopen(req, timeout=180) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                parts = body["candidates"][0]["content"]["parts"]
-                raw = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict))
-                parsed = safe_extract_json(raw)
-                if isinstance(parsed, dict) and "overall_score" in parsed:
-                    score = round(float(parsed["overall_score"]), 2)
-                    auto_fail = bool(parsed.get("auto_fail_triggered", False))
-                    parsed["overall_score"] = score
-                    parsed["passed_qa_gate"] = (score >= QA_TARGET_SCORE) and (not auto_fail)
-                    parsed["pass_threshold"] = QA_TARGET_SCORE
-                    parsed["judge_model"] = model
-                    parsed["judge_mode"] = "native_video_audio_files_api"
-                    return parsed
-                last_err = f"Non-JSON response from {model}: {raw[:200]}"
-            except Exception as exc:
-                last_err = f"{model}: {str(exc)[:200]}"
-                logger.warning("Native Video+Audio Judge %s failed: %s", model, last_err)
+        for attempt in range(2):
+            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+                try:
+                    url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
+                    payload = {
+                        "contents": [
+                            {
+                                "role": "user",
+                                "parts": [
+                                    {"file_data": {"mime_type": "video/mp4", "file_uri": file_uri}},
+                                    {"text": prompt},
+                                ],
+                            }
+                        ],
+                        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1200, "thinkingConfig": {"thinkingBudget": 0}},
+                    }
+                    req = urlrequest.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlrequest.urlopen(req, timeout=180) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    parts = body["candidates"][0]["content"]["parts"]
+                    raw = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict))
+                    parsed = safe_extract_json(raw)
+                    if isinstance(parsed, dict) and "overall_score" in parsed:
+                        score = round(float(parsed["overall_score"]), 2)
+                        auto_fail = bool(parsed.get("auto_fail_triggered", False))
+                        parsed["overall_score"] = score
+                        parsed["passed_qa_gate"] = (score >= QA_TARGET_SCORE) and (not auto_fail)
+                        parsed["pass_threshold"] = QA_TARGET_SCORE
+                        parsed["judge_model"] = model
+                        parsed["judge_mode"] = "native_video_audio_files_api"
+                        return parsed
+                    last_err = f"Non-JSON response from {model}: {raw[:200]}"
+                except Exception as exc:
+                    last_err = f"{model}: {str(exc)[:200]}"
+                    logger.warning("Native Video+Audio Judge attempt %d %s failed: %s", attempt + 1, model, last_err)
+                    time.sleep(6.2)
+            if attempt == 0:
+                logger.warning("Native Video+Audio Judge transient error across models — backing off 20s before retry...")
+                time.sleep(20.0)
 
         return {
             "overall_score": 0.0,

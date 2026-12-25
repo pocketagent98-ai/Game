@@ -39,12 +39,17 @@ NIM_CODE_MODELS = [
 ]
 
 GEMINI_DECISION_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-4-hydrogen",
+    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
 ]
 
 GEMINI_VISION_MODELS = [
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
@@ -57,13 +62,15 @@ GEMINI_LYRIA_MODELS = [
 ]
 
 GEMINI_STRONG_CODE_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3-flash-preview",
     "gemini-2.5-flash",
-    "gemini-3.8-flash",
 ]
 
 GEMINI_QA_JUDGE_MODELS = [
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
 ]
 
@@ -194,25 +201,35 @@ class StudioRouterV6:
             "generationConfig": {
                 "temperature": temperature,
                 "maxOutputTokens": max_tokens,
+                "thinkingConfig": {"thinkingBudget": 0},
             },
         }
         if system_instruction:
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
-        data = json.dumps(payload).encode("utf-8")
-        req = urlrequest.Request(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urlrequest.urlopen(req, timeout=timeout_s) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        def _send(pl: dict[str, Any]) -> dict[str, Any]:
+            req = urlrequest.Request(
+                url,
+                data=json.dumps(pl).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlrequest.urlopen(req, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            body = _send(payload)
+        except urlerror.HTTPError as exc:
+            if exc.code == 400 and "thinkingConfig" in payload["generationConfig"]:
+                payload["generationConfig"].pop("thinkingConfig", None)
+                body = _send(payload)
+            else:
+                raise
         candidates = body.get("candidates") or []
         if not candidates:
             raise RuntimeError(f"Gemini {model} returned no candidates")
         resp_parts = candidates[0].get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in resp_parts if isinstance(p, dict)).strip()
+        text = "".join(p.get("text", "") for p in resp_parts if isinstance(p, dict) and not p.get("thought")).strip()
         if not text:
             raise RuntimeError(f"Gemini {model} returned empty text")
         return text

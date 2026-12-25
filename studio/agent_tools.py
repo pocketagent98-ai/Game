@@ -919,6 +919,115 @@ class AgentToolBelt:
                 warnings.append(
                     f"MISSING_CI_AUDIT_HOOKS: No script handles {missing_hooks}! Restore/implement them in `scripts/autoloads/audit_runner.gd` using OS.get_environment(...) and save_png() to SK_SCREENSHOT_DIR."
                 )
+
+            # Generic UI/Localization/World wiring guards (all game genres)
+            for gdf in scripts_dir.rglob("*.gd"):
+                grel = gdf.relative_to(self.proj_dir).as_posix()
+                gtxt = gdf.read_text(encoding="utf-8", errors="replace")
+                if re.search(r"\b(?:panel|screen|root|container|overlay|modal|hud)[a-z0-9_]*\s*\.\s*modulate\s*=\s*(?:COLOR_BG_DARK|COLOR_DARK|Color\(\s*0?\.[0-2])", gtxt, flags=re.IGNORECASE):
+                    warnings.append(
+                        f"DARK_CONTAINER_MODULATE: `{grel}` sets dark `.modulate` on a UI container/panel — in Godot 4 this multiplies ALL child Label/Button text to near-invisible black! Keep `modulate = Color.WHITE` and use `StyleBoxFlat.bg_color` on a `Panel`/`PanelContainer` instead."
+                    )
+                if re.search(r"\.\s*anchors_preset\s*=\s*", gtxt):
+                    warnings.append(
+                        f"RUNTIME_ANCHORS_PRESET: `{grel}` assigns `.anchors_preset = ...` at runtime in GDScript — use `set_anchors_and_offsets_preset(...)` or explicit `VBoxContainer`/`HBoxContainer`/`MarginContainer` so controls do NOT collapse at (0,0)!"
+                    )
+                for m_uniq in re.finditer(r'get_node_or_null\(\s*"%([A-Za-z0-9_]+)"\s*\)', gtxt):
+                    uname = m_uniq.group(1)
+                    if not re.search(rf'name="{re.escape(uname)}"[\s\S]{{0,160}}unique_name_in_owner\s*=\s*true', main_txt):
+                        warnings.append(
+                            f'UNRESOLVED_UNIQUE_NODE_NAME: `{grel}` calls `get_node_or_null("%{uname}")` but `{main_rel}` has NO node named `{uname}` with `unique_name_in_owner = true` — node will always be null!'
+                        )
+                        break
+
+            # Detect double build_all_screens() invocation without an idempotency guard
+            sb_fp = self.proj_dir / "scripts/ui/screen_builder.gd"
+            mc_fp2 = self.proj_dir / "scripts/main_controller.gd"
+            if sb_fp.is_file() and mc_fp2.is_file():
+                sb_txt = sb_fp.read_text(encoding="utf-8", errors="replace")
+                mc_txt2 = mc_fp2.read_text(encoding="utf-8", errors="replace")
+                if ('call_deferred("build_all_screens")' in sb_txt or re.search(r"^\s+build_all_screens\(\)", sb_txt, flags=re.MULTILINE)) and "build_all_screens()" in mc_txt2:
+                    if not re.search(r"if\s+_?(?:screens_)?built\b|if\s+is_built\b|if\s+get_child_count\(\)\s*>\s*0", sb_txt):
+                        warnings.append(
+                            "DOUBLE_BUILD_SCREENS: Both `screen_builder.gd` and `main_controller.gd` call `build_all_screens()` with NO idempotency guard (`if _built: return`), spawning duplicate overlapping UI panels!"
+                        )
+
+            # Detect raw unmatched LocaleManager.t("KEY") keys across UI scripts
+            lm_fp = self.proj_dir / "scripts/autoloads/locale_manager.gd"
+            if lm_fp.is_file() and sb_fp.is_file():
+                lm_txt = lm_fp.read_text(encoding="utf-8", errors="replace")
+                sb_txt = sb_fp.read_text(encoding="utf-8", errors="replace")
+                defined_keys = set(re.findall(r'"([A-Za-z0-9_]+)"\s*:', lm_txt))
+                used_keys = sorted(set(re.findall(r'\bt\(\s*"([A-Za-z0-9_]+)"\s*\)', sb_txt)))
+                missing_lkeys = [k for k in used_keys if k not in defined_keys]
+                if missing_lkeys:
+                    warnings.append(
+                        f"UNMATCHED_LOCALE_KEYS: `screen_builder.gd` calls `t(...)` for keys missing in `locale_manager.gd`: {missing_lkeys[:12]} — raw key strings will render on screen! Define human-readable EN & HI entries for every key."
+                    )
+
+            # Warn if Stage 2 PBR textures exist but ZERO are referenced by any script or main scene
+            tex_dir = self.proj_dir / "assets" / "textures"
+            if tex_dir.is_dir() and any(p.is_file() and p.suffix.lower() in (".jpg", ".png", ".hdr") for p in tex_dir.rglob("*")):
+                if "assets/textures/" not in (all_gd_txt + "\n" + main_txt):
+                    warnings.append(
+                        "UNUSED_STAGE2_TEXTURES: `assets/textures/` contains verified PBR maps/HDRIs/UI icons/VFX sheets, but ZERO scripts reference `res://assets/textures/`! Wire albedo/normal/roughness ground textures, sky/horizon, decals, and VFX textures."
+                    )
+
+            # Detect dark albedo_color double-darkening a real PBR albedo_texture + set_anchors_and_offsets_preset() called before add_child()
+            for gdf in scripts_dir.rglob("*.gd"):
+                grel = gdf.relative_to(self.proj_dir).as_posix()
+                gtxt = gdf.read_text(encoding="utf-8", errors="replace")
+                if "albedo_texture" in gtxt and re.search(r"albedo_color\s*=\s*Color\(\s*0?\.[0-4]\d*\s*,\s*0?\.[0-4]\d*\s*,\s*0?\.[0-4]", gtxt):
+                    warnings.append(
+                        f"DARK_TEXTURE_MULTIPLY: `{grel}` sets a dark `albedo_color` on a material alongside `albedo_texture`, double-darkening PBR ground/road to near-black! Keep `albedo_color = Color.WHITE` when `albedo_texture` is set."
+                    )
+                glines = gtxt.splitlines()
+                for idx_ln, ln_txt in enumerate(glines):
+                    m_pr = re.search(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\.\s*set_anchors(?:_and_offsets)?_preset\(", ln_txt)
+                    if m_pr:
+                        vname = m_pr.group(1)
+                        before_blk = "\n".join(glines[max(0, idx_ln - 6) : idx_ln])
+                        after_blk = "\n".join(glines[idx_ln + 1 : min(len(glines), idx_ln + 10)])
+                        if (f"add_child({vname})" in after_blk) and (f"add_child({vname})" not in before_blk):
+                            warnings.append(
+                                f"PRESET_BEFORE_ADD_CHILD: `{grel}:{idx_ln + 1}` calls `{vname}.set_anchors_and_offsets_preset(...)` BEFORE `add_child({vname})`! In Godot 4, calling anchor presets on an unparented Control collapses it to top-left `(0, 0)`! Call `parent.add_child({vname})` FIRST, then set anchors/offsets."
+                            )
+                            break
+
+                # Detect huge PlaneMesh with tiny uv1_scale causing stretched noise
+                m_pm = re.search(r"\.size\s*=\s*Vector2\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)", gtxt)
+                m_uv = re.search(r"\.uv1_scale\s*=\s*Vector3\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)", gtxt)
+                if m_pm and m_uv and "PlaneMesh" in gtxt:
+                    pw, ph = float(m_pm.group(1)), float(m_pm.group(2))
+                    ux, uy = float(m_uv.group(1)), float(m_uv.group(2))
+                    if (ph >= 200.0 and uy < ph / 30.0) or (pw >= 200.0 and ux < pw / 30.0):
+                        warnings.append(
+                            f"UV_STRETCH_ON_LARGE_PLANE: `{grel}` uses PlaneMesh({pw:.0f}x{ph:.0f}) with tiny uv1_scale=({ux:.1f},{uy:.1f}) — texture stretches into grainy noise! Scale uv1_scale proportionally (`Vector3(size.x / 10.0, size.y / 10.0, 1.0)`)."
+                        )
+
+            # Detect Control UI root (e.g., ScreenBuilder) placed directly under Node3D without CanvasLayer or full-rect anchors
+            for m_ctrl in re.finditer(r'\[node\s+name="([^"]+)"\s+type="Control"\s+parent="\."\]([\s\S]*?)(?:\n\[|\Z)', main_txt):
+                cname, cbody = m_ctrl.group(1), m_ctrl.group(2)
+                if ("anchor_right = 1" not in cbody) or ("anchor_bottom = 1" not in cbody):
+                    sb_has_self_rect = False
+                    if "screenbuilder" in cname.lower() and sb_fp.is_file():
+                        sbt = sb_fp.read_text(encoding="utf-8", errors="replace")
+                        if re.search(r"^\s*(?:self\.)?set_anchors_and_offsets_preset\(Control\.PRESET_FULL_RECT\)", sbt, flags=re.MULTILINE):
+                            sb_has_self_rect = True
+                    if not sb_has_self_rect:
+                        warnings.append(
+                            f"ZERO_SIZE_UI_ROOT: `{main_rel}` declares Control `{cname}` directly under `parent=\".\"` (Node3D) without `anchor_right = 1.0` and `anchor_bottom = 1.0` (and outside `CanvasLayer`)! All child UI panels collapse into a 0x0 box at top-left `(0, 0)`! Reparent `{cname}` under `CanvasLayer` with `anchors_preset = 15`, `anchor_right = 1.0`, `anchor_bottom = 1.0`, `grow_horizontal = 2`, `grow_vertical = 2`."
+                        )
+
+            # Detect overly dark ProceduralSkyMaterial in main scene
+            m_sky_mat = re.search(r'\[sub_resource\s+[^\]]*type="ProceduralSkyMaterial"[^\]]*\]([\s\S]*?)(?:\n\[|\Z)', main_txt)
+            if m_sky_mat:
+                sbody = m_sky_mat.group(1)
+                m_top = re.search(r"sky_top_color\s*=\s*Color\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)", sbody)
+                if m_top and max(float(m_top.group(1)), float(m_top.group(2)), float(m_top.group(3))) < 0.4:
+                    warnings.append(
+                        f"DARK_SKY_COLOR: `{main_rel}` ProceduralSkyMaterial sky_top_color is too dark ({m_top.group(1)},{m_top.group(2)},{m_top.group(3)}) — brighten to vibrant twilight/daylight (e.g. sky_top_color (0.22,0.42,0.78), sky_horizon_color (0.85,0.58,0.42)) and bump DirectionalLight3D energy to 1.4."
+                    )
         return warnings
 
     @staticmethod
@@ -1051,6 +1160,20 @@ class AgentToolBelt:
             scene_warnings.append(
                 "ORPHANED_NODES_LEAK: Godot exited with leaked ObjectDB/RID allocations — instantiated 3D models (e.g., from assemble_car() or .instantiate()) were likely NEVER attached to the SceneTree via add_child()!"
             )
+
+        valid_lumas = [float(v.get("mean_luma", 0.0)) for v in files_info.values() if v.get("exists") and not v.get("is_flat")]
+        if valid_lumas:
+            avg_luma = sum(valid_lumas) / len(valid_lumas)
+            min_luma = min(valid_lumas)
+            max_luma = max(valid_lumas)
+            if min_luma < 28.0 or avg_luma < 35.0:
+                scene_warnings.append(
+                    f"TOO_DARK_EXPOSURE: Rendered screenshots are severely underexposed (avg_luma={avg_luma:.1f}, min_luma={min_luma:.1f}, target=50–155)! Set `albedo_color = Color.WHITE` on materials using `albedo_texture`, brighten ProceduralSkyMaterial (`sky_top_color`, warm `sky_horizon_color`), set `ambient_light_energy = 0.85–1.15`, and `DirectionalLight3D.light_energy = 1.3–1.8`."
+                )
+            elif max_luma > 185.0:
+                scene_warnings.append(
+                    f"OVEREXPOSED_BRIGHT_FRAME: Rendered screenshots are washed out / glaring bright (max_luma={max_luma:.1f}, target=50–155)! Lower DirectionalLight3D energy, ambient_light_energy, or use a darker textured ground material with ACES tonemapping."
+                )
 
         all_distinct = (len(hashes) == len(REQUIRED_AUDIT_SCREENSHOTS)) and (not near_identical)
         if missing_count > 0:

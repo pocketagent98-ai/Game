@@ -74,8 +74,8 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
      * `MainController` MUST define `func set_screen_state(state_name: String) -> void:` accepting `"home"`, `"upgrade"`, `"gameplay"`, `"victory"` (case-insensitive) so `AuditRunner` switches BOTH 3D camera framing and UI overlay cleanly!
      * `Node.find_child("MainController", true, false)` does NOT return the root node itself! In `AuditRunner`, check `if scene.name == "MainController" or scene.has_method("set_screen_state"): return scene` FIRST before calling `find_child()` or checking BOTH `"MainController"` and `"main_controller"` groups.
      * `Control` Anchor/Offset Lock: On `FULL_RECT` (`anchors_preset = 15`), ALL 4 offsets MUST stay `0.0` (NEVER put negative offsets on `FULL_RECT`!). Only when calling `set_anchors_preset(Control.PRESET_BOTTOM_WIDE)` set a negative `offset_top` AND `offset_bottom`, and only on `PRESET_RIGHT_WIDE`/`PRESET_TOP_RIGHT` set a negative `offset_left` (or use `set_anchors_and_offsets_preset()`).
-     * 3D Visual Craft & PBR Material Lock (ALL genres): NEVER overwrite every mesh inside an imported `.glb` with one flat solid monochrome color — preserve embedded PBR textures (glass, tires, lights, chrome, details). NEVER spawn extra floating wheel/part `.glb` meshes at guessed offsets when the hero `.glb` is already complete! Use `inspect_glb_bounds` or keep the clean complete hero silhouette. Ground/world planes MUST use rich tiled PBR textures from `res://assets/textures/` (`uv1_scale` tiled, dark/rich albedo `<= 0.25` — NEVER blown-out glaring white `mean_luma > 180`!), resting cleanly at `y = 0.0` directly under the hero (NEVER leave `scripts/world/*` unattached or float the hero over an empty brown sky void!). Place scenery props (`MultiMeshInstance3D`, arches, trees, barriers, lamps) IN FRONT of the camera (`z < 0`) and flanking the path/arena (NEVER behind the camera!). Use balanced lighting (`ambient_light_energy = 0.5–0.75`, `DirectionalLight3D.light_energy = 0.9–1.2`, rich dusk/twilight/neon or crisp sky gradient, `tonemap_mode = Environment.TONE_MAPPER_ACES` or `FILMIC`). Frame heroes with a low dynamic 3/4 or chase camera angle showing both the hero AND rich horizon/track/props (NEVER a steep top-down view of a blank floor!).
-     * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial`), `DirectionalLight3D`, and active `Camera3D` (`current = true`). MUTUALLY EXCLUSIVE SCREENS: On every state transition, hide ALL non-active screen panels so UI labels from Home/Garage/HUD/Result NEVER stack or overlap! HIGH CONTRAST & READABLE TEXT: ALWAYS use bright light text (`Color(0.96, 0.97, 1.0)`) with subtle dark shadow/outline inside dark translucent `StyleBoxFlat` panels (`Color(0.05, 0.08, 0.14, 0.82)` with rounded corners & accent border) — NEVER dark text on dark panels! `LocaleManager.t(key)` MUST return real human-readable English/Hindi words (NEVER raw keys like `"UI_PLAY"` or `"UI_GARAGE"`!). (a) Home Showcase frames the real 3D hero clearly in the center with a legible dark-glass title banner at TOP and styled buttons anchored at BOTTOM/SIDE (NEVER covering the 3D hero!); (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% high-contrast styled panel with stat bars, price/currency, upgrade buttons — zero white-on-white unreadable text!); (c) Live Gameplay keeps the center viewport unobstructed with compact dark-glass corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + colorful alpha-billboard celebratory particles + unclipped hero framing.
+     * 3D Visual Craft & PBR Material Lock (ALL genres): NEVER overwrite every mesh inside an imported `.glb` with one flat solid monochrome color — preserve embedded PBR textures (glass, tires, lights, chrome, details). NEVER spawn extra floating wheel/part `.glb` meshes at guessed offsets when the hero `.glb` is already complete! Use `inspect_glb_bounds` or keep the clean complete hero silhouette. Ground/world planes MUST use rich tiled PBR textures from `res://assets/textures/` (`uv1_scale` tiled, KEEP `albedo_color = Color.WHITE` whenever `albedo_texture` is assigned so you NEVER double-darken roads/ground into pitch black! Keep rendered `mean_luma` balanced at `50–155` — NEVER dark void `< 28` and NEVER blown-out white `> 185`!), resting cleanly at `y = 0.0` directly under the hero (NEVER leave `scripts/world/*` unattached or float the hero over an empty sky void!). Place scenery props (`MultiMeshInstance3D`, arches, trees, barriers, lamps) IN FRONT of the camera (`z < 0`) and flanking the path/arena (NEVER behind the camera!). Use vibrant dusk/golden-hour/daylight lighting (`sky_top_color` luminance >= 0.25, warm bright `sky_horizon_color`, `ambient_light_energy = 0.85–1.15`, `DirectionalLight3D.light_energy = 1.3–1.8`, `tonemap_mode = Environment.TONE_MAPPER_ACES` or `FILMIC`). Frame heroes with a low dynamic 3/4 or chase camera angle showing both the hero AND rich horizon/track/props (NEVER a steep top-down view of a blank floor!).
+     * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial`), `DirectionalLight3D`, and active `Camera3D` (`current = true`). MUTUALLY EXCLUSIVE SCREENS: On every state transition, hide ALL non-active screen panels so UI labels from Home/Garage/HUD/Result NEVER stack or overlap! `build_all_screens()` MUST be idempotent (`if _built: return; _built = true`) and called ONCE (never double-built in both `screen_builder._ready()` and `main_controller._ready()`!). NEVER set dark `.modulate` on a parent `Control`/`Panel` container (in Godot 4 `modulate` multiplies ALL child text to invisible black!) — keep `modulate = Color.WHITE` and style backgrounds via `Panel`/`PanelContainer` + `StyleBoxFlat.bg_color`! NEVER assign `.anchors_preset = ...` at runtime in `.gd` — AND ALWAYS call `parent.add_child(node)` FIRST **before** calling `node.set_anchors_and_offsets_preset(...)` (calling presets on an unparented Control in Godot 4 collapses it to `(0,0)` top-left!). Prefer `MarginContainer`, `CenterContainer`, `VBoxContainer`, `HBoxContainer`! NEVER use `%UniqueNode` (`get_node_or_null("%Ground")`) unless `unique_name_in_owner = true` exists in `.tscn`! Wire REAL `res://assets/textures/` PBR maps (`albedo`/`normal`/`roughness`), HDRIs, decals, UI icons, and VFX sheets — never leave `@export` textures `null`! HIGH CONTRAST & READABLE TEXT: ALWAYS use bright light text (`Color(0.96, 0.97, 1.0)`) with subtle dark shadow/outline inside dark translucent `StyleBoxFlat` panels (`Color(0.05, 0.08, 0.14, 0.82)` with rounded corners & accent border) — NEVER dark text on dark panels! `LocaleManager.t(key)` MUST return real human-readable English/Hindi words matching EVERY exact key used by UI scripts (NEVER raw keys like `"UI_PLAY"` or `"UI_GARAGE"`!). (a) Home Showcase frames the real 3D hero clearly in the center with a legible dark-glass title banner at TOP and styled buttons anchored at BOTTOM (NEVER overlapping the title or covering the 3D hero!); (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% high-contrast styled panel with stat bars, price/currency, upgrade buttons — zero white-on-white unreadable text!); (c) Live Gameplay keeps the center viewport unobstructed with compact dark-glass corner HUD (speed/score top-left, nitro/controls bottom-right!) and real lit textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered (`CenterContainer`) high-contrast styled card + colorful alpha-billboard celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
      * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
      * In `SK_SCREENSHOT_AUDIT=1`: Register `AuditRunner="*res://scripts/autoloads/audit_runner.gd"` strictly under `[autoload]` in `project.godot` (NEVER under `[export_presets]`!). `AuditRunner` MUST read `OS.get_environment("SK_SCREENSHOT_DIR")` (NEVER hardcode `user://screenshots`!), locate `MainController` lazily/safely (checking `current_scene` itself FIRST, then `find_child("MainController", true, false)`, then case-insensitive group lookup — NEVER calling `get_tree().quit(1)` in `_ready()` before `current_scene` finishes loading!). All 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`. State 3 (`03_race_gameplay.png`) MUST show unobstructed active mid-action gameplay with NO result/defeat/pause popup; State 4 (`04_finish_celebration.png`) MUST explicitly showcase the VICTORY celebration state (1st place / level cleared, positive earned rewards, celebration particles) — NEVER a Defeat screen.
@@ -103,25 +103,41 @@ def _summarize_json_file(path: Path, max_chars: int = 4500) -> str:
     return txt[:max_chars] + "\n... [truncated; use read_file on res://data/" + path.name + " for full details]"
 
 
-def _summarize_assets_tree(proj_dir: Path, max_per_group: int = 18) -> str:
-    """Generic, compact directory-grouped listing of res://assets/ so agents never burn turns calling list_files."""
+def _summarize_assets_tree(proj_dir: Path, max_per_group: int = 0) -> str:
+    """Compact UNTRUNCATED directory-grouped manifest of all .glb/.gltf models, assets/textures/** maps, and audio counts."""
     assets_root = proj_dir / "assets"
     if not assets_root.is_dir():
         return "(assets/ directory empty)"
     groups: dict[str, list[str]] = {}
+    audio_groups: dict[str, int] = {}
     for fp in sorted(assets_root.rglob("*")):
         if not fp.is_file() or fp.suffix.lower() == ".import":
             continue
-        rel = fp.relative_to(proj_dir).as_posix()
-        parts = fp.relative_to(assets_root).parts
-        grp = "/".join(parts[:2]) if len(parts) >= 2 else (parts[0] if parts else "assets")
-        groups.setdefault(grp, []).append(rel)
+        rel_assets = fp.relative_to(assets_root)
+        parts = rel_assets.parts
+        top = parts[0] if parts else ""
+        ext = fp.suffix.lower()
+        if top == "audio":
+            grp = "/".join(parts[:2]) if len(parts) >= 2 else "audio"
+            audio_groups[grp] = audio_groups.get(grp, 0) + 1
+            continue
+        # Skip extracted embedded textures living inside assets/models/** (keep only .glb/.gltf there!)
+        if top == "models" and ext not in (".glb", ".gltf"):
+            continue
+        dir_key = rel_assets.parent.as_posix()
+        groups.setdefault(dir_key, []).append(fp.name)
     lines: list[str] = []
     for grp in sorted(groups):
         items = groups[grp]
-        shown = items[:max_per_group]
-        extra = f" ... (+{len(items) - max_per_group} more)" if len(items) > max_per_group else ""
-        lines.append(f"- {grp} ({len(items)} files): " + ", ".join(shown) + extra)
+        if max_per_group and max_per_group > 0 and len(items) > max_per_group:
+            shown = items[:max_per_group]
+            extra = f" ... (+{len(items) - max_per_group} more)"
+        else:
+            shown = items
+            extra = ""
+        lines.append(f"- res://assets/{grp}/ ({len(items)}): " + ", ".join(shown) + extra)
+    for agrp in sorted(audio_groups):
+        lines.append(f"- res://assets/{agrp}/ ({audio_groups[agrp]} audio files)")
     return "\n".join(lines) if lines else "(no asset files found)"
 
 
@@ -194,7 +210,7 @@ class StudioOrchestratorV7:
         vs_summary = _summarize_json_file(data_dir / "reference_video_study.json", 2600)
         bridge_summary = _summarize_json_file(data_dir / "stage2_master_bridge.json", 4200)
         assets_listing = tool_belt.list_files("assets", max_entries=180)
-        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=12)
+        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=0)
 
         spec = self._compose_specialist_system_prompt(
             "producer",
@@ -268,7 +284,7 @@ class StudioOrchestratorV7:
         data_dir = tool_belt.proj_dir / "data"
         bridge_compact = _summarize_json_file(data_dir / "stage2_master_bridge.json", 3200)
         bp_compact = _summarize_json_file(data_dir / "blueprint.json", 1800)
-        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=16)
+        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=0)
 
         for mod in plan.get("modules", []):
             mod_id = str(mod.get("id", "module"))
@@ -310,7 +326,7 @@ class StudioOrchestratorV7:
                 "1. DO NOT call `list_files` on `assets/` AND DO NOT spend Turns 1–3 reading `data/*.json` files — their excerpts and the grouped asset tree are ALREADY provided above! Start writing code on Turn 1 or Turn 2!\n"
                 "2. Use `write_file` (1–2 files per turn) or `write_files_batch` with AT MOST 2 files per call so tool-call JSON is NEVER truncated by max_tokens.\n"
                 "3. If working with 3D `.glb` models, call `inspect_glb_bounds` on at most 1 representative `.glb` file.\n"
-                "4. Write complete, production-grade Godot 4.8 GDScript 2.0 files (ZERO `BoxMesh` in `.gd` or `.tscn`, ZERO `queue_free()` in gameplay loops, strict typed GDScript, lowercase `true`/`false`/`null`, `class_name` only at top, no `func tr(`, no `RenderingServer.viewport_set_shadow_atlas_size()`, NO Node types under `[sub_resource]` in `.tscn`).\n"
+                "4. Write complete, production-grade Godot 4.8 GDScript 2.0 files (ZERO `BoxMesh` in `.gd` or `.tscn`, ZERO `queue_free()` in gameplay loops, strict typed GDScript, lowercase `true`/`false`/`null`, `class_name` only at top, no `func tr(`, no `RenderingServer.viewport_set_shadow_atlas_size()`, NO Node types under `[sub_resource]` in `.tscn`, keep `ScreenBuilder`/UI root INSIDE `CanvasLayer` full-rect, call `add_child(node)` BEFORE `set_anchors_and_offsets_preset()`, NEVER set dark `.modulate` on parent UI panels, guard `build_all_screens()` with `if _built: return`, keep `albedo_color = Color.WHITE` when `albedo_texture` is set, and use vibrant sky + `ambient_light_energy = 0.85–1.15` + `DirectionalLight3D = 1.3–1.8`).\n"
                 "5. Do NOT call `run_godot_import` inside modules 1–3 (full import/smoke runs automatically after module 4). Once ALL target files are actually written, reply with DONE."
                 + integration_note
             )
@@ -537,8 +553,9 @@ class StudioOrchestratorV7:
         last_err = ""
         nim_key = os.environ.get("NVIDIA_API_KEY", "").strip()
         for attempt in range(2):
-            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
                 try:
+                    self.dsh._wait_gemini_gap()
                     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                     payload = {
                         "contents": [{"role": "user", "parts": parts}],
@@ -644,7 +661,7 @@ class StudioOrchestratorV7:
         best_audit: dict[str, Any] = {}
         best_verdict: dict[str, Any] = {}
         snap_root = Path(tempfile.mkdtemp(prefix="sk_phase_c_best_"))
-        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=14)
+        assets_tree = _summarize_assets_tree(tool_belt.proj_dir, max_per_group=0)
 
         def _save_best_snapshot() -> None:
             for sub_name in ("code", "shots"):
@@ -749,7 +766,7 @@ class StudioOrchestratorV7:
             )
             if not isinstance(best_rank, tuple) or len(best_rank) != 5:
                 best_rank = (-1, -1, -1, -999, -1.0)
-            if (not judge_failed) and cur_rank >= best_rank:
+            if (not judge_failed) and cur_rank > best_rank:
                 best_rank = cur_rank
                 best_score = score
                 best_audit = dict(last_audit)
@@ -757,7 +774,7 @@ class StudioOrchestratorV7:
                 _save_best_snapshot()
             elif (not judge_failed) and (
                 (best_rank[1] > cur_rank[1])
-                or (best_rank[0] == cur_rank[0] and best_score > score + 0.8)
+                or (best_rank[0] == cur_rank[0] and best_score > score + 0.4)
             ):
                 logger.warning("[Phase C Round %d] Regression detected (rank=%s < best=%s) — restoring best snapshot!", rnd, cur_rank, best_rank)
                 _restore_best_snapshot()
@@ -775,13 +792,13 @@ class StudioOrchestratorV7:
             if rnd >= max_rounds:
                 break
 
-            tickets = last_verdict.get("tickets") or []
+            tickets = list(last_verdict.get("tickets") or [])
             if not tickets and last_audit.get("errors"):
                 tickets = [{
                     "id": f"R{rnd}_RUNTIME",
                     "severity": "critical",
                     "screen": "all",
-                    "responsible_specialist": "gameplay_engineer",
+                    "responsible_specialist": "system_architect",
                     "target_file": code_files[0] if code_files else "scripts/main_controller.gd",
                     "issue": "; ".join(last_audit.get("errors", [])[:5]),
                     "fix_instruction": "Fix runtime/script errors so all 4 screenshots render cleanly.",
@@ -802,19 +819,68 @@ class StudioOrchestratorV7:
                 for f in code_files
                 if f.endswith(".gd") and (tool_belt.proj_dir / f).is_file()
             )
-            contract_tickets: list[dict[str, Any]] = []
-            if scene_warnings:
-                contract_tickets.append({
-                    "id": f"R{rnd}_SCENE_WIRING",
-                    "severity": "critical",
-                    "screen": "all",
-                    "responsible_specialist": "system_architect",
-                    "target_file": "project.godot",
-                    "issue": "Static scene-wiring warnings detected: " + "; ".join(scene_warnings[:6]),
-                    "fix_instruction": "Resolve EVERY scene warning: use one authoritative scenes/main.tscn, add WorldEnvironment + DirectionalLight3D + Camera3D, attach MainController once, wire ScreenBuilder, and replace hardcoded /root/MainController with get_tree().current_scene.find_child(\"MainController\", true, false).",
-                })
+
+            # Classify static scene/UI/world warnings by responsible specialist (100% genre-agnostic)
+            ui_warn_prefixes = (
+                "DARK_CONTAINER_MODULATE",
+                "RUNTIME_ANCHORS_PRESET",
+                "PRESET_BEFORE_ADD_CHILD",
+                "DOUBLE_BUILD_SCREENS",
+                "UNMATCHED_LOCALE_KEYS",
+                "COLLAPSED_UI_CONTROL",
+                "FULL_RECT_NEGATIVE_OFFSET",
+            )
+            world_warn_prefixes = (
+                "UNATTACHED_WORLD_GENERATOR",
+                "MISSING_GROUND_MESH",
+                "UNUSED_STAGE2_TEXTURES",
+                "DARK_TEXTURE_MULTIPLY",
+                "TOO_DARK_EXPOSURE",
+                "OVEREXPOSED_BRIGHT_FRAME",
+                "UV_STRETCH_ON_LARGE_PLANE",
+                "DARK_SKY_COLOR",
+                "UNRESOLVED_UNIQUE_NODE_NAME",
+                "ORPHANED_NODES_LEAK",
+            )
+            hard_arch_warnings: list[str] = []
+            domain_tickets: list[dict[str, Any]] = []
+            for w in scene_warnings:
+                w_str = str(w)
+                if w_str.startswith(ui_warn_prefixes):
+                    domain_tickets.append({
+                        "id": f"R{rnd}_UI_WARN",
+                        "severity": "critical",
+                        "screen": "all",
+                        "responsible_specialist": "ui_ux_audio",
+                        "target_file": next((f for f in code_files if "screen_builder" in f.lower()), "scripts/ui/screen_builder.gd"),
+                        "issue": w_str,
+                        "fix_instruction": "Fix this UI/locale bug strictly inside scripts/ui/* and scripts/autoloads/locale_manager.gd. Never set dark modulate on parent containers, never assign .anchors_preset at runtime, guard build_all_screens() idempotently, and define EN+HI entries for every t(...) key.",
+                    })
+                elif w_str.startswith(world_warn_prefixes):
+                    domain_tickets.append({
+                        "id": f"R{rnd}_WORLD_WARN",
+                        "severity": "critical",
+                        "screen": "03_race_gameplay.png",
+                        "responsible_specialist": "tech_vfx_artist",
+                        "target_file": next((f for f in code_files if "world/" in f.lower() or "biome" in f.lower() or "track" in f.lower()), "scripts/main_controller.gd"),
+                        "issue": w_str,
+                        "fix_instruction": "Fix this world/environment bug cleanly: remove unresolved %UniqueName lookups, instantiate/attach real ground + PBR textures from res://assets/textures/ + flanking MultiMeshInstance3D props in front of camera (z < 0) at y=0.0.",
+                    })
+                elif w_str.startswith("CAMERA_FACING_AWAY_FROM_ORIGIN"):
+                    domain_tickets.append({
+                        "id": f"R{rnd}_CAM_WARN",
+                        "severity": "critical",
+                        "screen": "all",
+                        "responsible_specialist": "gameplay_engineer",
+                        "target_file": next((f for f in code_files if "main_controller" in f.lower()), code_files[0] if code_files else "scripts/main_controller.gd"),
+                        "issue": w_str,
+                        "fix_instruction": "Place Camera3D at positive +Z with explicit look_at(hero_pos, Vector3.UP) and a low 3/4 eye height framing both hero and horizon props.",
+                    })
+                else:
+                    hard_arch_warnings.append(w_str)
+
             if missing_autoloads:
-                contract_tickets.append({
+                domain_tickets.append({
                     "id": f"R{rnd}_MISSING_AUTOLOADS",
                     "severity": "critical",
                     "screen": "all",
@@ -824,7 +890,7 @@ class StudioOrchestratorV7:
                     "fix_instruction": f"Create each missing script under scripts/autoloads/ ({missing_autoloads}) and register them cleanly once in project.godot [autoload].",
                 })
             if not has_multimesh:
-                contract_tickets.append({
+                domain_tickets.append({
                     "id": f"R{rnd}_MISSING_MULTIMESH",
                     "severity": "major",
                     "screen": "03_race_gameplay.png",
@@ -834,11 +900,31 @@ class StudioOrchestratorV7:
                     "fix_instruction": "Instantiate MultiMeshInstance3D for repeated environment scenery props along the world/track.",
                 })
 
+            has_hard_blockers = bool(
+                (not last_audit.get("all_valid"))
+                or (not last_audit.get("all_distinct", True))
+                or bool(last_audit.get("errors"))
+                or bool(missing_autoloads)
+                or bool(hard_arch_warnings)
+            )
+
             by_spec: dict[str, list[dict[str, Any]]] = {}
-            if score < 3.5 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads or scene_warnings:
-                by_spec["system_architect"] = list(contract_tickets) + list(tickets)
+            if has_hard_blockers:
+                blocker_tickets: list[dict[str, Any]] = []
+                if hard_arch_warnings:
+                    blocker_tickets.append({
+                        "id": f"R{rnd}_SCENE_WIRING",
+                        "severity": "critical",
+                        "screen": "all",
+                        "responsible_specialist": "system_architect",
+                        "target_file": "project.godot",
+                        "issue": "Hard scene-wiring blockers: " + "; ".join(hard_arch_warnings[:6]),
+                        "fix_instruction": "Fix ONLY these hard scene/wiring blockers. Do NOT rewrite unrelated working UI or world art files.",
+                    })
+                if missing_autoloads:
+                    blocker_tickets.extend(t for t in domain_tickets if t.get("id") == f"R{rnd}_MISSING_AUTOLOADS")
                 if last_audit.get("errors"):
-                    by_spec["system_architect"].append({
+                    blocker_tickets.append({
                         "id": f"R{rnd}_GODOT_ERRORS",
                         "severity": "critical",
                         "screen": "all",
@@ -847,38 +933,62 @@ class StudioOrchestratorV7:
                         "issue": "Godot runtime/parse or duplicate screenshot errors: " + "; ".join(last_audit.get("errors", [])[:6]),
                         "fix_instruction": "Fix every GDScript parse/runtime error at the EXACT file:line reported first, then ensure all 4 distinct 3D+UI states render (>= 12 process_frame ticks per state) before saving each PNG.",
                     })
+                if not blocker_tickets:
+                    blocker_tickets = [t for t in tickets if str(t.get("severity", "")).lower() == "critical"][:2] or tickets[:2]
+                by_spec["system_architect"] = blocker_tickets
             else:
-                for tk in tickets + contract_tickets:
+                for tk in domain_tickets + tickets:
                     skey = str(tk.get("responsible_specialist") or "tech_vfx_artist")
+                    if skey not in ("ui_ux_audio", "tech_vfx_artist", "gameplay_engineer", "system_architect"):
+                        skey = "tech_vfx_artist"
                     by_spec.setdefault(skey, []).append(tk)
+                # Run at most 2 highest-priority domains per round to stay surgical & avoid cross-file clobbering
+                if len(by_spec) > 2:
+                    def _spec_priority(item: tuple[str, list[dict[str, Any]]]) -> tuple[int, int]:
+                        tks = item[1]
+                        crit_cnt = sum(1 for t in tks if str(t.get("severity", "")).lower() == "critical")
+                        return (-crit_cnt, -len(tks))
+                    top_items = sorted(by_spec.items(), key=_spec_priority)[:2]
+                    by_spec = dict(top_items)
+
+            # Domain file-scope hints (strictly enforced in prompt so one specialist never breaks another's work)
+            scope_map: dict[str, list[str]] = {
+                "ui_ux_audio": [f for f in code_files if "scripts/ui/" in f or "locale_manager" in f or "audio_manager" in f],
+                "tech_vfx_artist": [f for f in code_files if "scripts/world/" in f or f == "scripts/main_controller.gd"],
+                "gameplay_engineer": [f for f in code_files if "scripts/gameplay/" in f or f == "scripts/main_controller.gd"],
+                "system_architect": [f for f in code_files if f in ("project.godot", "scenes/main.tscn") or "audit_runner" in f or "autoloads/" in f or f == "scripts/main_controller.gd"],
+            }
 
             for skey, spec_tickets in by_spec.items():
+                allowed_scope = scope_map.get(skey) or code_files
                 spec = self._compose_specialist_system_prompt(
                     skey,
                     "Fix visual QA bug tickets in Godot 4.8: " + "; ".join(str(t.get("issue", "")) for t in spec_tickets[:3]),
                     genre,
                 )
                 proj_info = tool_belt.godot_mcp_inspect("project_info")
-                if score < 3.5 or not last_audit.get("all_valid") or not last_audit.get("all_distinct", True) or last_audit.get("errors") or missing_autoloads or scene_warnings:
+                if has_hard_blockers:
                     fix_instructions = (
-                        "INSTRUCTIONS (CRITICAL RECOVERY — EDIT FILES IMMEDIATELY, DO NOT LOOP list_files):\n"
-                        "1. DO NOT call `list_files` on `assets/` — the full grouped asset tree and `code_files` are ALREADY listed above.\n"
-                        "2. Call `read_file` ONLY on the 1–3 exact existing files you are about to modify (check `scene_warnings` and `Godot runtime/parse errors`!).\n"
-                        "3. Immediately apply fixes via `patch_file` or `write_file`. Every `.gd` write/patch automatically returns `godot_syntax_ok` and `godot_syntax_errors` with exact `res://...:LINE` — if `godot_syntax_ok` is `false`, FIX that exact line immediately on your next turn!\n"
-                        "4. Fix EVERY `scene_warning` and silent-empty-viewport bug: single authoritative `scenes/main.tscn`, `.glb` loaded as `PackedScene` (NEVER `type=\"Mesh\"`!), `instance=ExtResource(...)` on the `node` HEADER line (NO `type=...`, NEVER body property!), `Environment` with `background_mode = 2` + `sky = SubResource(\"<sky_id>\")` wrapping `ProceduralSkyMaterial` inside `type=\"Sky\"`, real `DirectionalLight3D`, active `Camera3D` at positive `+Z` using `look_at(hero_pos, Vector3.UP)` (NEVER negative `-Z` with identity `Basis()`!), `screen_builder` resolved via `find_child(\"ScreenBuilder\", true, false)` / `get_node_or_null(...)` (NEVER left `= null`!), EVERY `.instantiate()` or `assemble_*()` 3D node attached via `add_child(...)`, `AuditRunner` checking `current_scene` itself FIRST before `find_child()` / case-insensitive group lookup, `set_anchors_and_offsets_preset()` or BOTH opposite offsets on `BOTTOM_WIDE`/`TOP_RIGHT`/`RIGHT_WIDE` controls (never 0px collapsed UI!), non-zero `estimated_draw_calls`, `MultiMeshInstance3D`, all 5 required autoloads, and distinct 3D+UI framing for ALL 4 states.\n"
-                        "5. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`), ZERO runtime `queue_free()`, lowercase `true`/`false`/`null`. Call `run_godot_smoke` after editing to verify 0 errors and empty `scene_warnings`."
+                        "INSTRUCTIONS (CRITICAL STRUCTURAL RECOVERY — MINIMAL SURGICAL FIXES ONLY):\n"
+                        f"STRICT FOCUS: Fix ONLY the hard blocker errors/warnings below. Preserve working UI, hero 3D models, and world scripts!\n"
+                        "1. DO NOT call `list_files` on `assets/` — the COMPLETE untruncated asset manifest and `code_files` are ALREADY listed above.\n"
+                        "2. Call `read_file` ONLY on the 1–3 exact files cited in the errors/warnings (max 5 read calls per turn).\n"
+                        "3. Immediately apply minimal fixes via `patch_file` or `write_file`. Check `godot_syntax_ok`/`godot_syntax_errors` in every response.\n"
+                        "4. Fix EVERY hard scene warning: single authoritative `scenes/main.tscn`, `.glb` loaded as `PackedScene` (NEVER `type=\"Mesh\"`!), `instance=ExtResource(...)` on the `node` HEADER line (NO `type=...`, NEVER body property!), `Environment` with `background_mode = 2` + `sky = SubResource(\"<sky_id>\")` wrapping `ProceduralSkyMaterial` inside `type=\"Sky\"`, real `DirectionalLight3D`, active `Camera3D` at positive `+Z` with `look_at(hero_pos, Vector3.UP)`, `AuditRunner` checking `current_scene` itself FIRST, non-zero `estimated_draw_calls`, all 5 required autoloads.\n"
+                        "5. Enforce ZERO `BoxMesh` (in `.gd` AND `.tscn`), ZERO runtime `queue_free()`, lowercase `true`/`false`/`null`. Call `run_godot_smoke` after editing."
                     )
                 else:
                     fix_instructions = (
-                        "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS — EDIT FILES IMMEDIATELY):\n"
-                        "1. DO NOT call `list_files` on `assets/` — read only the exact `target_file` scripts listed in your tickets.\n"
-                        "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_file` (watch `godot_syntax_ok`/`godot_syntax_errors` in the tool response!):\n"
-                        "   - Lighting & Ground: NEVER leave blown-out bright white floors (`mean_luma > 180`!) or empty brown sky voids! Attach/instantiate `scripts/world/*` (or a dark rich PBR textured road/terrain `PlaneMesh` with `uv1_scale` tiling and albedo <= 0.25 from `res://assets/textures/`) right at `y = 0.0` beneath the hero (`hero.position.y = 0.0`!), flank it with visible props (`MultiMeshInstance3D`, barriers, lamps, trees, arches) IN FRONT of the camera (`z < 0`, NEVER behind the camera!), balanced `ambient_light_energy` (0.5–0.75), `DirectionalLight3D` energy (0.9–1.2), and `Environment.TONE_MAPPER_ACES`/`FILMIC`.\n"
-                        "   - Hero 3D Integrity: NEVER attach floating detached wheels/parts at guessed offsets when the hero `.glb` already has them! NEVER overwrite all embedded `.glb` materials with one flat solid color — preserve glass/tire/headlight/chrome PBR textures.\n"
-                        "   - Camera Framing: ALWAYS inspect `Camera3D` position/rotation/`look_at()` in `scenes/main.tscn` AND `main_controller.gd`! Place `Camera3D` at a LOW dynamic rear/3-quarter eye height (y = 2.0–3.5, distance = 6.0–9.0, positive `+Z` or explicit `look_at()`) aiming horizontally toward the hero + horizon/environment props (NEVER a steep overhead top-down angle looking down at a flat floor!).\n"
-                        "   - UI Polish: Hide ALL inactive screen panels on every state switch so Home/Garage/HUD/Result NEVER stack or overlap! Use bright crisp light text (`Color(0.96,0.97,1.0)`) on dark translucent `StyleBoxFlat` cards (NEVER black text on dark navy!). Ensure `LocaleManager` returns real English/Hindi text (NEVER raw keys like `UI_PLAY`/`UI_GARAGE`!). Home puts dark-glass title at TOP + styled buttons at BOTTOM (clear center hero!). Upgrade/Shop uses strict left-60% hero / right-40% styled panel with high-contrast text, stat bars, prices! Victory uses dark translucent dimmer + centered high-contrast result card + alpha-billboard celebratory particles + unclipped hero.\n"
-                        "   - Preserve all 4 distinct states and working 3D rendering.\n"
-                        "3. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
+                        f"INSTRUCTIONS (DOMAIN-ISOLATED VISUAL POLISH `{skey}` -> >= 8.5/10 & 0 CRITICAL BUGS):\n"
+                        f"STRICT FILE SCOPE — ONLY modify files inside: {json.dumps(allowed_scope)}\n"
+                        "DO NOT rewrite or touch unrelated working scripts outside your scope!\n"
+                        "1. DO NOT call `list_files` on `assets/` — EVERY real `.glb` and `res://assets/textures/` file is listed ABOVE with zero truncation! NEVER invent filenames.\n"
+                        "2. Read ONLY the 1–3 exact files you will modify (max 5 read calls per turn), then immediately edit via `patch_file` or `write_file` (watch `godot_syntax_ok`/`godot_syntax_errors`!).\n"
+                        "3. Apply real AAA craft for your domain:\n"
+                        "   - `ui_ux_audio`: Keep `ScreenBuilder`/UI root INSIDE `CanvasLayer` with `anchors_preset = 15`, `anchor_right = 1.0`, `anchor_bottom = 1.0` (NEVER a 0x0 `Control` under `Node3D` — collapses every screen to top-left `(0,0)`!). NEVER set dark `.modulate` on a parent `Control`/`Panel` (turns child text invisible black!). Keep `modulate = Color.WHITE` and use `StyleBoxFlat` `bg_color = Color(0.05,0.08,0.14,0.84)` with rounded corners & accent border + bright text `Color(0.96,0.97,1.0)`! NEVER assign `.anchors_preset = ...` at runtime — AND ALWAYS call `parent.add_child(node)` FIRST **before** calling `node.set_anchors_and_offsets_preset(...)` (and never call `add_child()` twice on the same node!). Guard `build_all_screens()` with `if _built: return; _built = true` (hide old nodes with `visible = false`, NEVER `queue_free()`!) and hide ALL inactive panels on every state switch! Match EVERY `LocaleManager.t(\"KEY\")` call to real human-readable English & Hindi strings in `locale_manager.gd`! Home: title banner TOP, buttons BOTTOM, open center hero! Upgrade/Shop: left 60% open hero viewport, right 40% high-contrast styled panel with stat bars & prices! Gameplay HUD: compact dark-glass corner clusters (speed/score TOP-LEFT, nitro/controls BOTTOM-RIGHT) leaving center clear! Victory/Result: dark translucent dimmer + centered (`CenterContainer`) result card + earned rewards!\n"
+                        "   - `tech_vfx_artist`: NEVER leave `%UniqueName` null lookups or pitch-black/empty voids! Build/attach textured PBR ground/road (`PlaneMesh` with proportional `uv1_scale = Vector3(size.x / 10.0, size.y / 10.0, 1.0)` so textures NEVER stretch into grainy noise! + REAL `albedo`/`normal`/`roughness` maps from `res://assets/textures/` listed above, KEEP `albedo_color = Color.WHITE` whenever `albedo_texture` is set!, at `y = 0.0` directly under hero!). Load & place REAL environment `.glb` props (barriers, arches, lamps, trees, billboards) IN FRONT of camera (`z < 0`) flanking the path — attach any temporary `.instantiate()` template node under a hidden child node (`visible = false`) so zero ObjectDB/RID leaks occur! Use vibrant dusk/golden-hour/daylight lighting (`sky_top_color` e.g. `(0.22,0.42,0.78)`, warm bright `sky_horizon_color` `(0.85,0.58,0.42)`, `ambient_light_energy = 0.85–1.15`, `DirectionalLight3D` energy `1.3–1.8`, `TONE_MAPPER_ACES`) so rendered `mean_luma` is `55–155`, alpha-billboard celebratory `CPUParticles3D` for Victory, and preserve embedded hero `.glb` PBR materials (never flat-tint or add floating detached wheels!). Hide old nodes with `visible = false` instead of `queue_free()`!\n"
+                        "   - `gameplay_engineer`: Frame `Camera3D` cleanly via `look_at(hero_pos, Vector3.UP)` at low dynamic 3/4 / chase height (`y = 2.0–3.2`, distance `6.0–8.5`, positive `+Z` — NEVER steep top-down or clipping hero at screen top edge!) with 4 VISUALLY DISTINCT camera framings for Home, Upgrade/Shop (shifted so hero sits in left 60%!), Gameplay chase, and Victory celebration!\n"
+                        "4. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` after editing to verify 0 errors."
                     )
                 fix_prompt = (
                     f"Visual QA Round {rnd} scored {score}/10 (target >= {VISUAL_QA_TARGET_SCORE}, 0 critical bugs).\n"
@@ -886,13 +996,14 @@ class StudioOrchestratorV7:
                     f"Actual project code/scene files ({len(code_files)}): {json.dumps(code_files)}\n"
                     f"=== Scene Wiring Warnings ({len(scene_warnings)}) ===\n"
                     + ("\n".join(f"- {w}" for w in scene_warnings) if scene_warnings else "(none)") + "\n\n"
-                    f"=== Available Verified Assets (res://assets/, grouped) ===\n{assets_tree}\n\n"
+                    f"=== COMPLETE Verified Assets Manifest (res://assets/, UNTRUNCATED) ===\n{assets_tree}\n\n"
                     f"Screenshot audit details: {json.dumps(last_audit.get('files', {}))}\n"
                     f"Godot capture log tail:\n{last_audit.get('log_tail', '')[-900:]}\n\n"
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
                     + fix_instructions
                 )
-                use_nim_primary = not (score < VISUAL_QA_TARGET_SCORE and rnd in (2, 4, 6, 8, 10))
+                # Prefer Gemini (paced >= 6.2s, automatic NIM fallback on 429 cooldown) so smaller NIM models do not wipe out UI scenes
+                use_nim_primary = False
                 fix_sess = self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
                     specialist_label=",".join(spec["ccgs_files"]),
@@ -911,9 +1022,9 @@ class StudioOrchestratorV7:
                         system_prompt=spec["system_prompt"],
                         task_prompt=(
                             f"PREVIOUS REPAIR SESSION MADE 0 EDITS for Round {rnd} (score={score}/10).\n"
-                            f"Existing code files: {json.dumps(code_files)}\n"
+                            f"Allowed scope: {json.dumps(allowed_scope)}\n"
                             f"Tickets: {json.dumps(spec_tickets[:4], ensure_ascii=False)}\n"
-                            "On Turn 1 read the main gameplay/controller script, and by Turn 2 apply a real fix using `patch_file` or `write_file`."
+                            "On Turn 1 read the exact target file, and by Turn 2 apply a real fix using `patch_file` or `write_file`."
                         ),
                         tool_belt=tool_belt,
                         max_turns=10,

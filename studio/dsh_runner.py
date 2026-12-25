@@ -378,7 +378,7 @@ class DSHRunnerV7:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
-        timeout_s: float = 45.0,
+        timeout_s: float = 60.0,
     ) -> dict[str, Any]:
         """Convert OpenAI-style messages+tools into Gemini function-calling REST payload."""
         if not self.gemini_api_key:
@@ -603,7 +603,7 @@ class DSHRunnerV7:
                             cooldown = 120.0 if (kind == "gemini" and "quota" in err_body.lower()) else 55.0
                             DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + cooldown
                         elif exc.code in (500, 502, 503, 504, 529):
-                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + (120.0 if exc.code == 529 else 30.0)
+                            DSHRunnerV7._cooldown_until[prov_key] = time.monotonic() + (120.0 if exc.code == 529 else (15.0 if exc.code == 503 else 30.0))
                             time.sleep(1.0)
                     except Exception as exc:
                         last_err = f"{prov_key} {type(exc).__name__}: {exc}"
@@ -678,6 +678,7 @@ class DSHRunnerV7:
                 break
 
             turn_wrote_file = False
+            readonly_this_turn = 0
             for tc in tool_calls:
                 fn = tc.get("function") or {}
                 fn_name = str(fn.get("name") or "")
@@ -722,8 +723,17 @@ class DSHRunnerV7:
                                 "STOP looping read/list calls and apply your edits immediately with `write_file` or `patch_file`!"
                             ),
                         }
+                    elif is_readonly and readonly_this_turn >= 5:
+                        result = {
+                            "ok": False,
+                            "error": (
+                                "BATCH LIMIT: At most 5 read-only tool calls are allowed per turn. "
+                                "Analyze the files already returned and start editing with `patch_file` or `write_file`!"
+                            ),
+                        }
                     else:
                         if is_readonly:
+                            readonly_this_turn += 1
                             seen_readonly_calls.add(call_sig)
                         result = tool_belt.execute_tool(fn_name, args)
 
