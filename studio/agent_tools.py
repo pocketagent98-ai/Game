@@ -391,6 +391,8 @@ class AgentToolBelt:
             return "REJECTED: Viewport/Window has NO `shadow_atlas_size` property in Godot 4.8 — use `positional_shadow_atlas_size` instead!"
         if re.search(r"\.fog_color\s*=", code_kw):
             return "REJECTED: Environment has NO `fog_color` property in Godot 4.8 — use `fog_light_color` instead!"
+        if re.search(r"\bdir[a-z0-9_]*\s*\.\s*close\s*\(", code_kw, flags=re.IGNORECASE):
+            return "REJECTED: DirAccess has NO `.close()` method in Godot 4.8 (it closes automatically when out of scope)! Remove `.close()`."
         if re.search(r"\.fog_depth\s*=", code_kw):
             return "REJECTED: Environment has NO `fog_depth` property in Godot 4.8 — use `fog_density` (and `fog_depth_begin`/`fog_depth_end` if needed)!"
         if re.search(r"\b[a-z0-9_]*(?:lbl|label|title|btn|button)[a-z0-9_]*\s*\.\s*font\s*=(?!=)", code_kw, flags=re.IGNORECASE):
@@ -889,6 +891,21 @@ class AgentToolBelt:
             if not re.search(r"\.(?:glb|gltf)\b", combined_main, flags=re.IGNORECASE):
                 warnings.append(
                     f"NO_3D_MODELS_IN_MAIN_SCENE: `{main_rel}` and its attached scripts reference ZERO `.glb`/`.gltf` 3D models — viewport will only show empty sky! Instance a real hero `.glb` as `PackedScene` (in node header) plus PBR ground/environment."
+                )
+            # Check world/track/environment generator scripts are actually wired into main scene or controller
+            world_dir = self.proj_dir / "scripts" / "world"
+            if world_dir.is_dir():
+                world_gens = [
+                    p.stem for p in world_dir.glob("*.gd")
+                    if any(k in p.stem.lower() for k in ("track", "world", "biome", "environment", "arena", "level"))
+                ]
+                if world_gens and not any(wg in combined_main for wg in world_gens):
+                    warnings.append(
+                        f"UNATTACHED_WORLD_GENERATOR: World script(s) {world_gens} exist under `scripts/world/` but are NOT loaded/instantiated by `{main_rel}` or `main_controller.gd`! Wire them into `_ready()` so textured ground, track/environment, and MultiMesh props render beneath the hero (at y=0.0)."
+                    )
+            if "PlaneMesh" not in combined_main and "SurfaceTool" not in combined_main and "world/" not in combined_main:
+                warnings.append(
+                    f"MISSING_GROUND_MESH: Neither `{main_rel}` nor its attached scripts create a textured ground plane (`PlaneMesh` / road / terrain) — hero 3D model will float in an empty brown sky void!"
                 )
             missing_hooks = [
                 hk for hk in ("SK_SCREENSHOT_AUDIT", "SK_SCREENSHOT_DIR", "SK_SMOKE_TEST", "SK_WALKTHROUGH", "01_home_showroom.png", "04_finish_celebration.png")

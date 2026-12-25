@@ -74,8 +74,8 @@ MANDATORY GODOT 4.8 MOBILE STUDIO INTERFACE CONTRACT (apply to ANY game genre):
      * `MainController` MUST define `func set_screen_state(state_name: String) -> void:` accepting `"home"`, `"upgrade"`, `"gameplay"`, `"victory"` (case-insensitive) so `AuditRunner` switches BOTH 3D camera framing and UI overlay cleanly!
      * `Node.find_child("MainController", true, false)` does NOT return the root node itself! In `AuditRunner`, check `if scene.name == "MainController" or scene.has_method("set_screen_state"): return scene` FIRST before calling `find_child()` or checking BOTH `"MainController"` and `"main_controller"` groups.
      * `Control` Anchor/Offset Lock: On `FULL_RECT` (`anchors_preset = 15`), ALL 4 offsets MUST stay `0.0` (NEVER put negative offsets on `FULL_RECT`!). Only when calling `set_anchors_preset(Control.PRESET_BOTTOM_WIDE)` set a negative `offset_top` AND `offset_bottom`, and only on `PRESET_RIGHT_WIDE`/`PRESET_TOP_RIGHT` set a negative `offset_left` (or use `set_anchors_and_offsets_preset()`).
-     * 3D Visual Craft & PBR Material Lock (ALL genres): NEVER overwrite every mesh inside an imported `.glb` with one flat solid monochrome color — preserve embedded PBR textures (glass, tires, lights, chrome, details). NEVER spawn extra floating wheel/part `.glb` meshes at guessed offsets when the hero `.glb` is already complete! Use `inspect_glb_bounds` or keep the clean complete hero silhouette. Ground/world planes MUST use rich tiled PBR textures from `res://assets/textures/` (`uv1_scale` tiled, dark/rich albedo `<= 0.25` — NEVER blown-out glaring white `mean_luma > 180`!). Use balanced lighting (`ambient_light_energy = 0.5–0.75`, `DirectionalLight3D.light_energy = 0.9–1.2`, rich dusk/twilight/neon or crisp sky gradient, `tonemap_mode = Environment.TONE_MAPPER_ACES` or `FILMIC`). Frame heroes with a low dynamic 3/4 or chase camera angle showing both the hero AND rich horizon/track/props (NEVER a steep top-down view of a blank floor!).
-     * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial`), `DirectionalLight3D`, and active `Camera3D` (`current = true`). (a) Home Showcase frames the real 3D hero clearly in the center with a legible dark-glass title banner at TOP and styled buttons anchored at BOTTOM/SIDE (NEVER covering the 3D hero!); (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% high-contrast styled panel with stat bars, price/currency, upgrade buttons — zero white-on-white unreadable text!); (c) Live Gameplay keeps the center viewport unobstructed with compact dark-glass corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + colorful alpha-billboard celebratory particles + unclipped hero framing.
+     * 3D Visual Craft & PBR Material Lock (ALL genres): NEVER overwrite every mesh inside an imported `.glb` with one flat solid monochrome color — preserve embedded PBR textures (glass, tires, lights, chrome, details). NEVER spawn extra floating wheel/part `.glb` meshes at guessed offsets when the hero `.glb` is already complete! Use `inspect_glb_bounds` or keep the clean complete hero silhouette. Ground/world planes MUST use rich tiled PBR textures from `res://assets/textures/` (`uv1_scale` tiled, dark/rich albedo `<= 0.25` — NEVER blown-out glaring white `mean_luma > 180`!), resting cleanly at `y = 0.0` directly under the hero (NEVER leave `scripts/world/*` unattached or float the hero over an empty brown sky void!). Place scenery props (`MultiMeshInstance3D`, arches, trees, barriers, lamps) IN FRONT of the camera (`z < 0`) and flanking the path/arena (NEVER behind the camera!). Use balanced lighting (`ambient_light_energy = 0.5–0.75`, `DirectionalLight3D.light_energy = 0.9–1.2`, rich dusk/twilight/neon or crisp sky gradient, `tonemap_mode = Environment.TONE_MAPPER_ACES` or `FILMIC`). Frame heroes with a low dynamic 3/4 or chase camera angle showing both the hero AND rich horizon/track/props (NEVER a steep top-down view of a blank floor!).
+     * UI & Camera Composition Lock (ALL 4 states): `scenes/main.tscn` (or `main_controller.gd` `_ready()`) MUST create active `WorldEnvironment` (with `ProceduralSkyMaterial`), `DirectionalLight3D`, and active `Camera3D` (`current = true`). MUTUALLY EXCLUSIVE SCREENS: On every state transition, hide ALL non-active screen panels so UI labels from Home/Garage/HUD/Result NEVER stack or overlap! HIGH CONTRAST & READABLE TEXT: ALWAYS use bright light text (`Color(0.96, 0.97, 1.0)`) with subtle dark shadow/outline inside dark translucent `StyleBoxFlat` panels (`Color(0.05, 0.08, 0.14, 0.82)` with rounded corners & accent border) — NEVER dark text on dark panels! `LocaleManager.t(key)` MUST return real human-readable English/Hindi words (NEVER raw keys like `"UI_PLAY"` or `"UI_GARAGE"`!). (a) Home Showcase frames the real 3D hero clearly in the center with a legible dark-glass title banner at TOP and styled buttons anchored at BOTTOM/SIDE (NEVER covering the 3D hero!); (b) Upgrade/Shop uses a strict non-overlapping split layout (left 60% open 3D hero viewport, right 40% high-contrast styled panel with stat bars, price/currency, upgrade buttons — zero white-on-white unreadable text!); (c) Live Gameplay keeps the center viewport unobstructed with compact dark-glass corner HUD and real textured ground/environment + props + hero; (d) Victory/Result uses a full-screen dark translucent dimmer behind a centered high-contrast styled card + colorful alpha-billboard celebratory particles + unclipped hero framing.
      * NEVER call `set_input_as_handled()` directly on `self`/Node (use `get_viewport().set_input_as_handled()`).
      * NEVER call a Signal like a function (e.g. `ready()`); use `await ready` or connect signals properly.
      * In `SK_SCREENSHOT_AUDIT=1`: Register `AuditRunner="*res://scripts/autoloads/audit_runner.gd"` strictly under `[autoload]` in `project.godot` (NEVER under `[export_presets]`!). `AuditRunner` MUST read `OS.get_environment("SK_SCREENSHOT_DIR")` (NEVER hardcode `user://screenshots`!), locate `MainController` lazily/safely (checking `current_scene` itself FIRST, then `find_child("MainController", true, false)`, then case-insensitive group lookup — NEVER calling `get_tree().quit(1)` in `_ready()` before `current_scene` finishes loading!). All 4 PNGs MUST be VISUALLY DISTINCT (different 3D camera/scene + different UI overlay for Home, Upgrade/Shop, Live Gameplay, and Victory/Result), awaiting >= 12 `process_frame` ticks after each state transition before calling `save_png()`. State 3 (`03_race_gameplay.png`) MUST show unobstructed active mid-action gameplay with NO result/defeat/pause popup; State 4 (`04_finish_celebration.png`) MUST explicitly showcase the VICTORY celebration state (1st place / level cleared, positive earned rewards, celebration particles) — NEVER a Defeat screen.
@@ -532,83 +532,88 @@ class StudioOrchestratorV7:
         parts.append({"text": prompt})
 
         last_err = ""
-        for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"):
-            try:
-                url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
-                payload = {
-                    "contents": [{"role": "user", "parts": parts}],
-                    "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
-                    "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
-                }
-                req = urlrequest.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urlrequest.urlopen(req, timeout=120) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                resp_parts = body["candidates"][0]["content"]["parts"]
-                raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
-                parsed = safe_extract_json(raw)
-                if isinstance(parsed, dict) and "overall_score" in parsed:
-                    parsed["round"] = round_idx
-                    parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
-                    parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
-                    parsed["judge_model"] = f"gemini:{model}"
-                    return _ground_ticket_paths(parsed)
-            except Exception as exc:
-                last_err = f"{model}: {exc}"
-                logger.warning("[Phase C Vision Critic] %s failed: %s", model, last_err)
-                time.sleep(1.5)
-
-        # Honest Multimodal Vision Fallback via NVIDIA NIM (30 RPM free tier) when Gemini hits 429/503
         nim_key = os.environ.get("NVIDIA_API_KEY", "").strip()
-        if nim_key:
-            nim_content: list[dict[str, Any]] = []
-            for fn in attached:
-                fp = screenshots_dir / fn
-                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
-                nim_content.append({"type": "text", "text": f"Screenshot `{fn}`:"})
-                nim_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
-            nim_content.append({"type": "text", "text": prompt})
-            for vmodel in ("nvidia/nemotron-3.5-super-vl-120b-a12b",):
+        for attempt in range(2):
+            for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"):
                 try:
-                    self.dsh._wait_nim_gap()
-                    nim_payload = {
-                        "model": vmodel,
-                        "messages": [
-                            {"role": "system", "content": qa_spec["system_prompt"][:2500]},
-                            {"role": "user", "content": nim_content},
-                        ],
-                        "temperature": 0.15,
-                        "max_tokens": 2048,
-                        "chat_template_kwargs": {"enable_thinking": False},
+                    url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
+                    payload = {
+                        "contents": [{"role": "user", "parts": parts}],
+                        "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
+                        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
                     }
-                    nim_req = urlrequest.Request(
-                        "https://integrate.api.nvidia.com/v1/chat/completions",
-                        data=json.dumps(nim_payload).encode("utf-8"),
-                        headers={
-                            "Content-Type": "application/json",
-                            "Authorization": f"Bearer {nim_key}",
-                        },
+                    req = urlrequest.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with urlrequest.urlopen(nim_req, timeout=150) as resp:
+                    with urlrequest.urlopen(req, timeout=120) as resp:
                         body = json.loads(resp.read().decode("utf-8"))
-                    raw = str(body["choices"][0]["message"].get("content") or "")
+                    resp_parts = body["candidates"][0]["content"]["parts"]
+                    raw = "\n".join(p.get("text", "") for p in resp_parts if isinstance(p, dict))
                     parsed = safe_extract_json(raw)
                     if isinstance(parsed, dict) and "overall_score" in parsed:
                         parsed["round"] = round_idx
                         parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
                         parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
-                        parsed["judge_model"] = f"nim:{vmodel}"
-                        logger.info("[Phase C Vision Critic] Scored cleanly via nim:%s (%.2f/10)", vmodel, parsed["overall_score"])
+                        parsed["judge_model"] = f"gemini:{model}"
                         return _ground_ticket_paths(parsed)
                 except Exception as exc:
-                    last_err = f"nim:{vmodel}: {exc}"
-                    logger.warning("[Phase C Vision Critic] nim:%s failed: %s", vmodel, last_err)
+                    last_err = f"{model}: {exc}"
+                    logger.warning("[Phase C Vision Critic] attempt %d %s failed: %s", attempt + 1, model, last_err)
                     time.sleep(2.0)
+
+            # Honest Multimodal Vision Fallback via NVIDIA NIM (30 RPM free tier) when Gemini hits 429/503
+            if nim_key:
+                nim_content: list[dict[str, Any]] = []
+                for fn in attached:
+                    fp = screenshots_dir / fn
+                    b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                    nim_content.append({"type": "text", "text": f"Screenshot `{fn}`:"})
+                    nim_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+                nim_content.append({"type": "text", "text": prompt})
+                for vmodel in ("nvidia/nemotron-3.5-super-vl-120b-a12b",):
+                    try:
+                        self.dsh._wait_nim_gap()
+                        nim_payload = {
+                            "model": vmodel,
+                            "messages": [
+                                {"role": "system", "content": qa_spec["system_prompt"][:2500]},
+                                {"role": "user", "content": nim_content},
+                            ],
+                            "temperature": 0.15,
+                            "max_tokens": 2048,
+                            "chat_template_kwargs": {"enable_thinking": False},
+                        }
+                        nim_req = urlrequest.Request(
+                            "https://integrate.api.nvidia.com/v1/chat/completions",
+                            data=json.dumps(nim_payload).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "Authorization": f"Bearer {nim_key}",
+                            },
+                            method="POST",
+                        )
+                        with urlrequest.urlopen(nim_req, timeout=150) as resp:
+                            body = json.loads(resp.read().decode("utf-8"))
+                        raw = str(body["choices"][0]["message"].get("content") or "")
+                        parsed = safe_extract_json(raw)
+                        if isinstance(parsed, dict) and "overall_score" in parsed:
+                            parsed["round"] = round_idx
+                            parsed["overall_score"] = round(float(parsed["overall_score"]), 2)
+                            parsed["critical_bug_count"] = int(parsed.get("critical_bug_count", 0))
+                            parsed["judge_model"] = f"nim:{vmodel}"
+                            logger.info("[Phase C Vision Critic] Scored cleanly via nim:%s (%.2f/10)", vmodel, parsed["overall_score"])
+                            return _ground_ticket_paths(parsed)
+                    except Exception as exc:
+                        last_err = f"nim:{vmodel}: {exc}"
+                        logger.warning("[Phase C Vision Critic] attempt %d nim:%s failed: %s", attempt + 1, vmodel, last_err)
+                        time.sleep(2.0)
+
+            if attempt == 0:
+                logger.warning("[Phase C Vision Critic] Transient 429/503 across all critics — backing off 20s before retry...")
+                time.sleep(20.0)
 
         return {
             "round": round_idx,
@@ -865,10 +870,10 @@ class StudioOrchestratorV7:
                         "INSTRUCTIONS (VISUAL QA POLISH TO >= 8.5/10 & 0 CRITICAL BUGS — EDIT FILES IMMEDIATELY):\n"
                         "1. DO NOT call `list_files` on `assets/` — read only the exact `target_file` scripts listed in your tickets.\n"
                         "2. Fix EVERY critical and major visual defect directly via `patch_file` or `write_file` (watch `godot_syntax_ok`/`godot_syntax_errors` in the tool response!):\n"
-                        "   - Lighting & Ground: NEVER leave blown-out bright white floors (`mean_luma > 180`!). Use dark rich PBR textured asphalt/terrain (albedo <= 0.25 with tiled `uv1_scale` textures from `res://assets/textures/`), balanced `ambient_light_energy` (0.5–0.75), `DirectionalLight3D` energy (0.9–1.2), and `Environment.TONE_MAPPER_ACES`/`FILMIC` with rich twilight/neon sky.\n"
+                        "   - Lighting & Ground: NEVER leave blown-out bright white floors (`mean_luma > 180`!) or empty brown sky voids! Attach/instantiate `scripts/world/*` (or a dark rich PBR textured road/terrain `PlaneMesh` with `uv1_scale` tiling and albedo <= 0.25 from `res://assets/textures/`) right at `y = 0.0` beneath the hero (`hero.position.y = 0.0`!), flank it with visible props (`MultiMeshInstance3D`, barriers, lamps, trees, arches) IN FRONT of the camera (`z < 0`, NEVER behind the camera!), balanced `ambient_light_energy` (0.5–0.75), `DirectionalLight3D` energy (0.9–1.2), and `Environment.TONE_MAPPER_ACES`/`FILMIC`.\n"
                         "   - Hero 3D Integrity: NEVER attach floating detached wheels/parts at guessed offsets when the hero `.glb` already has them! NEVER overwrite all embedded `.glb` materials with one flat solid color — preserve glass/tire/headlight/chrome PBR textures.\n"
                         "   - Camera Framing: ALWAYS inspect `Camera3D` position/rotation/`look_at()` in `scenes/main.tscn` AND `main_controller.gd`! Place `Camera3D` at a LOW dynamic rear/3-quarter eye height (y = 2.0–3.5, distance = 6.0–9.0, positive `+Z` or explicit `look_at()`) aiming horizontally toward the hero + horizon/environment props (NEVER a steep overhead top-down angle looking down at a flat floor!).\n"
-                        "   - UI Polish: Home puts dark-glass title at TOP + styled buttons at BOTTOM (clear center hero!). Upgrade/Shop uses strict left-60% hero / right-40% styled panel with high-contrast text, stat bars, prices, zero white-on-white! Victory uses dark translucent dimmer + centered high-contrast result card + alpha-billboard celebratory particles + unclipped hero.\n"
+                        "   - UI Polish: Hide ALL inactive screen panels on every state switch so Home/Garage/HUD/Result NEVER stack or overlap! Use bright crisp light text (`Color(0.96,0.97,1.0)`) on dark translucent `StyleBoxFlat` cards (NEVER black text on dark navy!). Ensure `LocaleManager` returns real English/Hindi text (NEVER raw keys like `UI_PLAY`/`UI_GARAGE`!). Home puts dark-glass title at TOP + styled buttons at BOTTOM (clear center hero!). Upgrade/Shop uses strict left-60% hero / right-40% styled panel with high-contrast text, stat bars, prices! Victory uses dark translucent dimmer + centered high-contrast result card + alpha-billboard celebratory particles + unclipped hero.\n"
                         "   - Preserve all 4 distinct states and working 3D rendering.\n"
                         "3. Enforce ZERO `BoxMesh` and ZERO runtime `queue_free()`. Call `run_godot_smoke` to confirm 0 errors."
                     )
