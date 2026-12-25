@@ -509,7 +509,10 @@ class StudioOrchestratorV7:
             "- Black/empty screens, broken lighting, missing PBR textures, or clipped cameras\n"
             "- Overlapping/unreadable UI text, crowded HUD blocking gameplay, or broken proportions\n"
             "- Missing visual polish, weak framing, or unconvincing celebration/result screen\n"
-            "- Godot 4.8 camera convention: -Z is forward, rotation_degrees.x = 0 is horizontal toward the horizon, -5 to -18 is a low rear/3-quarter view, and -60 to -90 is steep top-down — NEVER suggest -60 to -75 for a 3D chase or showroom camera!\n\n"
+            "- Godot 4.8 camera convention: -Z is forward, rotation_degrees.x = 0 is horizontal toward the horizon, -5 to -18 is a low rear/3-quarter view, and -60 to -90 is steep top-down — NEVER suggest -60 to -75 for a 3D chase or showroom camera!\n"
+            "HARD HONEST SCORE CAPS (NEVER VIOLATE):\n"
+            "- If ANY screenshot lacks visible UI text/buttons/HUD, OR shows the hero floating on a plain untextured empty sky/brown void with NO road/floor/props/track geometry, `overall_score` MUST be <= 3.0 and `critical_bug_count` MUST be >= 2!\n"
+            "- Award >= 8.5 ONLY when ALL 4 screenshots show: (a) textured 3D road/ground + visible environment props/barriers/lighting, (b) intact hero 3D model seated cleanly on the ground with PBR materials, (c) mutually-exclusive, high-contrast styled UI panels & human-readable labels (zero raw UI_* keys), and (d) distinct Home, Upgrade split-layout, active Gameplay HUD, and Victory celebration framing.\n\n"
             "Return STRICT JSON ONLY:\n"
             "{\n"
             '  "overall_score": <float 0.0-10.0>,\n'
@@ -534,13 +537,13 @@ class StudioOrchestratorV7:
         last_err = ""
         nim_key = os.environ.get("NVIDIA_API_KEY", "").strip()
         for attempt in range(2):
-            for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"):
+            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
                 try:
                     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                     payload = {
                         "contents": [{"role": "user", "parts": parts}],
                         "systemInstruction": {"parts": [{"text": qa_spec["system_prompt"][:3000]}]},
-                        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048},
+                        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 2048, "thinkingConfig": {"thinkingBudget": 0}},
                     }
                     req = urlrequest.Request(
                         url,
@@ -889,7 +892,7 @@ class StudioOrchestratorV7:
                     f"Your assigned bug tickets:\n{json.dumps(spec_tickets, indent=2, ensure_ascii=False)}\n\n"
                     + fix_instructions
                 )
-                use_nim_primary = not (score < 5.0 and rnd in (3, 6, 9))
+                use_nim_primary = not (score < VISUAL_QA_TARGET_SCORE and rnd in (2, 4, 6, 8, 10))
                 fix_sess = self.dsh.run_agent_session(
                     session_name=f"phase_c_r{rnd}_{skey}",
                     specialist_label=",".join(spec["ccgs_files"]),

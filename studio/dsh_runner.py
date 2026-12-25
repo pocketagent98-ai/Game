@@ -39,8 +39,10 @@ NIM_AGENT_MODELS = [
 ]
 
 GEMINI_AGENT_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
 ]
@@ -450,7 +452,7 @@ class DSHRunnerV7:
         payload: dict[str, Any] = {
             "contents": contents,
             "tools": [{"functionDeclarations": func_decls}],
-            "generationConfig": {"temperature": 0.18, "maxOutputTokens": max_tokens},
+            "generationConfig": {"temperature": 0.18, "maxOutputTokens": max_tokens, "thinkingConfig": {"thinkingBudget": 0}},
         }
         if system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
