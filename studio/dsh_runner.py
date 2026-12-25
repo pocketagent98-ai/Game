@@ -139,8 +139,8 @@ class DSHRunnerV7:
         with self._gemini_lock:
             now = time.monotonic()
             elapsed = now - DSHRunnerV7._last_gemini_ts
-            if elapsed < 2.2:
-                time.sleep(2.2 - elapsed)
+            if elapsed < 6.2:
+                time.sleep(6.2 - elapsed)
             DSHRunnerV7._last_gemini_ts = time.monotonic()
 
     def _get_live_nim_models(self) -> list[str]:
