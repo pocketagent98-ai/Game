@@ -339,7 +339,7 @@ class StudioOrchestratorV7:
                 task_prompt=task_prompt,
                 tool_belt=tool_belt,
                 max_turns=12,
-                prefer_nim=True,
+                prefer_nim=(not is_last_mod),
                 require_write=True,
             )
             missing_targets = [
@@ -370,7 +370,7 @@ class StudioOrchestratorV7:
                     task_prompt=retry_prompt,
                     tool_belt=tool_belt,
                     max_turns=10,
-                    prefer_nim=True,
+                    prefer_nim=(not is_last_mod),
                     require_write=True,
                     skip_models=list(sess.get("models_used") or []) if not sess.get("files_written") else None,
                 )
@@ -421,7 +421,7 @@ class StudioOrchestratorV7:
                 task_prompt=heal_prompt,
                 tool_belt=tool_belt,
                 max_turns=10,
-                prefer_nim=(smoke_heal_rounds == 1),
+                prefer_nim=False,
                 require_write=True,
             )
             import_res = tool_belt.run_godot_import()
@@ -553,7 +553,7 @@ class StudioOrchestratorV7:
         last_err = ""
         nim_key = os.environ.get("NVIDIA_API_KEY", "").strip()
         for attempt in range(2):
-            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+            for model in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"):
                 try:
                     self.dsh._wait_gemini_gap()
                     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"

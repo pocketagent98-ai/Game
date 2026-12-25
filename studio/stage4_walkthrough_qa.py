@@ -424,7 +424,7 @@ def _judge_video_audio_native_gemini(
 
         last_err = ""
         for attempt in range(2):
-            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+            for model in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"):
                 try:
                     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
                     payload = {
@@ -445,10 +445,24 @@ def _judge_video_audio_native_gemini(
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with urlrequest.urlopen(req, timeout=180) as resp:
-                        body = json.loads(resp.read().decode("utf-8"))
+                    try:
+                        with urlrequest.urlopen(req, timeout=180) as resp:
+                            body = json.loads(resp.read().decode("utf-8"))
+                    except Exception as inner_exc:
+                        if "HTTP Error 400" in str(inner_exc):
+                            payload["generationConfig"].pop("thinkingConfig", None)
+                            req2 = urlrequest.Request(
+                                url,
+                                data=json.dumps(payload).encode("utf-8"),
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            with urlrequest.urlopen(req2, timeout=180) as resp:
+                                body = json.loads(resp.read().decode("utf-8"))
+                        else:
+                            raise
                     parts = body["candidates"][0]["content"]["parts"]
-                    raw = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict))
+                    raw = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
                     parsed = safe_extract_json(raw)
                     if isinstance(parsed, dict) and "overall_score" in parsed:
                         score = round(float(parsed["overall_score"]), 2)

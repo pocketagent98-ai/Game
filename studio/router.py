@@ -40,18 +40,16 @@ NIM_CODE_MODELS = [
 
 GEMINI_DECISION_MODELS = [
     "gemini-3.1-flash-lite",
-    "gemini-3-flash-preview",
-    "gemini-4-hydrogen",
-    "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-4-hydrogen",
 ]
 
 GEMINI_VISION_MODELS = [
     "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
 ]
 
@@ -62,16 +60,16 @@ GEMINI_LYRIA_MODELS = [
 ]
 
 GEMINI_STRONG_CODE_MODELS = [
-    "gemini-4-hydrogen",
     "gemini-3-flash-preview",
     "gemini-2.5-flash",
+    "gemini-4-hydrogen",
 ]
 
 GEMINI_QA_JUDGE_MODELS = [
-    "gemini-4-hydrogen",
     "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite",
 ]
 
 

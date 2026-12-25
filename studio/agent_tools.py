@@ -407,6 +407,10 @@ class AgentToolBelt:
             return "REJECTED: RenderingServer.viewport_set_shadow_atlas_size() is invalid static usage in Godot 4.8. Use get_viewport().positional_shadow_atlas_size instead."
         if "RenderingServer.environment_use_sky_fog" in code_only:
             return "REJECTED: RenderingServer.environment_use_sky_fog does not exist in Godot 4.8. Configure sky/fog on WorldEnvironment.environment."
+        if re.search(r"\b(?:bgm|sfx|audio|music|voice|sound)[a-z0-9_]*player[a-z0-9_]*\s*\.\s*loop\s*=(?!=)", code_kw, flags=re.IGNORECASE):
+            return "REJECTED: AudioStreamPlayer has NO `.loop` property in Godot 4.8! Set `stream.loop = true` on `AudioStreamOggVorbis` (or `loop_mode` on `AudioStreamWAV`) before playing."
+        if re.search(r"\.\s*uv1_scale\s*=\s*Vector2\s*\(", code_kw):
+            return "REJECTED: BaseMaterial3D/StandardMaterial3D `.uv1_scale` requires `Vector3(x, y, 1.0)` in Godot 4.8, NOT `Vector2(...)`!"
         if re.search(r"\b(?:ssao_enabled|ssr_enabled|sdfgi_enabled)\s*=\s*true\b", code_only):
             return "REJECTED: Heavy post-FX (SSAO/SSR/SDFGI) are forbidden under gl_compatibility mobile 60 FPS lock. Set them to false."
         if re.search(r"(?<![.\w])set_input_as_handled\s*\(", code_only):
