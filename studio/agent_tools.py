@@ -316,6 +316,14 @@ class AgentToolBelt:
                     return f'REJECTED: Undeclared SubResource("{ref_id}") in .tscn — declare its sub_resource header with id="{ref_id}" first!'
             if re.search(r"^\s*instance\s*=\s*ExtResource\(", content, flags=re.MULTILINE):
                 return 'REJECTED: In Godot 4.8 .tscn files, instance=ExtResource("id") MUST be placed on the node header line (WITHOUT type="..."), NEVER as a body property line (Godot ignores it and spawns an empty invisible Node3D!).'
+            for m_node in re.finditer(r'^\[node\s+[^\]]+\]', content, flags=re.MULTILINE):
+                nh = m_node.group(0)
+                if re.search(r'\s=\s|="\s|\s="', nh):
+                    return f'REJECTED: Spaces around `=` inside node header `{nh}` crash Godot 4.8 _parse_node_tag! Write `attr="val"` / `instance=ExtResource("id")` with NO spaces around `=`.'
+                if re.search(r'\btype="', nh) and re.search(r'\binstance=', nh):
+                    return f'REJECTED: Node header `{nh}` specifies BOTH `type=` and `instance=`. In Godot 4.8, instanced scenes must omit `type=`!'
+                if re.search(r'\bscript=', nh):
+                    return f'REJECTED: Move `script=ExtResource(...)` OUT of node header `{nh}` and onto its own property line in the node body!'
             sub_types = {
                 m.group(2): m.group(1)
                 for m in re.finditer(r'^\[sub_resource\s+[^\]]*type="([^"]+)"[^\]]*id="([^"]+)"', content, flags=re.MULTILINE)
@@ -381,6 +389,10 @@ class AgentToolBelt:
             return "REJECTED: Viewport/Window has NO get_environment() or .environment property in Godot 4.8. Locate the WorldEnvironment node via find_child(\"WorldEnvironment\", true, false) and update its .environment property."
         if re.search(r"\.shadow_atlas_size\s*=", code_kw):
             return "REJECTED: Viewport/Window has NO `shadow_atlas_size` property in Godot 4.8 — use `positional_shadow_atlas_size` instead!"
+        if re.search(r"\.fog_color\s*=", code_kw):
+            return "REJECTED: Environment has NO `fog_color` property in Godot 4.8 — use `fog_light_color` instead!"
+        if re.search(r"\.fog_depth\s*=", code_kw):
+            return "REJECTED: Environment has NO `fog_depth` property in Godot 4.8 — use `fog_density` (and `fog_depth_begin`/`fog_depth_end` if needed)!"
         if re.search(r"\b[a-z0-9_]*(?:lbl|label|title|btn|button)[a-z0-9_]*\s*\.\s*font\s*=(?!=)", code_kw, flags=re.IGNORECASE):
             return 'REJECTED: Label/Button/Control has NO `.font` property in Godot 4.8 — use `add_theme_font_override("font", font_obj)` (or `LabelSettings.font`)!'
         if re.search(r"\b[a-z0-9_]*font[a-z0-9_]*\s*\.\s*size\s*=(?!=)", code_kw, flags=re.IGNORECASE):

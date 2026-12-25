@@ -693,6 +693,8 @@ class StudioOrchestratorV7:
             scene_warnings = list(last_audit.get("scene_warnings") or [])
             if not last_audit.get("all_valid") or not last_audit.get("all_distinct", True):
                 issues_summary = list(last_audit.get("errors") or [])[:4] + scene_warnings[:4]
+                m_err_file = re.search(r"res://([A-Za-z0-9_./-]+\.(?:gd|tscn))", " ".join(issues_summary))
+                blank_target = m_err_file.group(1) if (m_err_file and m_err_file.group(1) in code_files) else ("scenes/main.tscn" if "scenes/main.tscn" in code_files else (code_files[0] if code_files else "project.godot"))
                 last_verdict = {
                     "round": rnd,
                     "overall_score": 0.0,
@@ -705,7 +707,7 @@ class StudioOrchestratorV7:
                         "severity": "critical",
                         "screen": "all",
                         "responsible_specialist": "system_architect",
-                        "target_file": "scenes/main.tscn" if "scenes/main.tscn" in code_files else (code_files[0] if code_files else "project.godot"),
+                        "target_file": blank_target,
                         "issue": "; ".join(issues_summary)[:500] or "One or more audit PNGs are blank/flat or missing.",
                         "fix_instruction": "Fix every scene_warning and Godot error first: ensure single scenes/main.tscn with WorldEnvironment + DirectionalLight3D + active Camera3D + single MainController wired to ScreenBuilder, and robust AuditRunner lookup.",
                     }],

@@ -218,7 +218,7 @@ def run_stage3(
     *,
     upload_hf: bool = True,
     run_godot: bool = True,
-    max_heal_rounds: int = 7,
+    max_heal_rounds: int = 10,
 ) -> dict[str, Any]:
     """Execute v7.0 Autonomous Stage 3: HF Sync -> Multi-Agent Orchestrator -> Anti-Cheat -> HF Upload."""
     tmp_cache = Path(tempfile.mkdtemp(prefix=f"sk_stage3_cache_{game_id}_"))
